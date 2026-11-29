@@ -49,6 +49,20 @@ Mac 需要本版 App 和已安装的声邻虚拟麦克风驱动。在“设置�
 
 撤销授权：`& $shenglin unshare 'peer ID' '输入 ID'`。删除配对：`& $shenglin remove 'peer ID'`。授权按 peer 与输入分别保存；服务重启后保留。
 
+## 远程扬声器
+
+使用包含远程扬声器的构建。Windows 与 Mac 完成配对后，从 `status` 找到该 Mac 的 peer ID。在管理员 PowerShell 执行：
+
+```powershell
+& $shenglin speaker allow '<Mac peer ID>'
+& $shenglin speaker on
+& $shenglin status
+```
+
+在 Mac 主窗口的“远程扬声器”中选择 Windows 并开始投放。Windows 使用开始投放时的默认媒体输出，同时接收一台 Mac 的音频。用 Windows 系统音量调整响度。
+
+执行 `& $shenglin speaker off` 可结束投放并关闭接收，既有授权会保留。执行 `& $shenglin speaker deny '<Mac peer ID>'` 撤销单台 Mac 的授权。接收开关与授权均默认关闭，启用后随服务重启保留，独立于自动协同和麦克风授权。
+
 ## 升级与卸载
 
 升级前退出使用远端输入的录音应用。在管理员 PowerShell 中停止服务，保存原 EXE，再复制新包文件并启动；不要删除 ProgramData，以保留配对和授权：

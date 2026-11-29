@@ -253,7 +253,7 @@ private struct MainPanel: View {
                         LabeledContent("状态", value: model.speakerStatus)
                         Button("停止投放", action: model.stopSpeaker)
                     } else if model.speakerTargets.isEmpty {
-                        Text("先配对一台 Android 手机或 iPad。").foregroundStyle(.secondary)
+                        Text("先配对一台 Android、iPad 或 Windows 设备。").foregroundStyle(.secondary)
                     } else {
                         Picker("接收设备", selection: $speakerTarget) {
                             Text("请选择设备").tag(nil as String?)

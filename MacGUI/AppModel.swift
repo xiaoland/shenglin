@@ -833,16 +833,16 @@ struct PeerDisplay: Identifiable, Equatable {
     }
 
     var speakerTargets: [PeerDisplay] {
-        let mobileIDs = Set(macPeerDisplays.filter { $0.platform == .android || $0.platform == .ipad }.map(\.id))
+        let outputIDs = Set(macPeerDisplays.filter { $0.platform == .android || $0.platform == .ipad || $0.platform == .windows }.map(\.id))
             .union(padPeerDisplays.map(\.id))
-        return peerDisplays.filter { !$0.pending && mobileIDs.contains($0.id) }
+        return peerDisplays.filter { !$0.pending && outputIDs.contains($0.id) }
     }
 
     func startSpeaker(_ id: String) {
         guard !speakerActive, !quitting else { return }
         do {
             guard let peer = try MacCredentials.peers().first(where: {
-                ($0.platform == .ipad || $0.platform == .android) && sourceID(for: $0.key) == id
+                ($0.platform == .ipad || $0.platform == .android || $0.platform == .windows) && sourceID(for: $0.key) == id
             }) else { throw audioFailure("设备已取消配对") }
             speaker.start(peer: peer, id: id)
         } catch { speakerStatus = error.localizedDescription }

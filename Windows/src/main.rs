@@ -29,7 +29,7 @@ fn run() -> Result<()> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str).unwrap_or("help") {
         "help" | "--help" | "-h" => {
-            println!("声邻 Windows {}\nserve | pair [设备名称 验证码] | discover | status | sources | networks\nshare|unshare <peer ID> <输入 ID> | remove <peer ID> | enabled on|off | scope lan|wifi | gain <0..0.5> | name <名称>\nprobe <输入 ID> <秒数> | version\n选项：--data <私有数据目录> --bind <本机物理网络 IPv4>", env!("CARGO_PKG_VERSION"));
+            println!("声邻 Windows {}\nserve | pair [设备名称 验证码] | discover | status | sources | networks\nshare|unshare <peer ID> <输入 ID> | remove <peer ID> | enabled on|off | scope lan|wifi | gain <0..0.5> | name <名称>\nspeaker on|off | speaker allow|deny <Mac peer ID>\nprobe <输入 ID> <秒数> | version\n选项：--data <私有数据目录> --bind <本机物理网络 IPv4>", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
         "version" | "--version" | "-V" => {
@@ -66,6 +66,7 @@ fn run() -> Result<()> {
             println!("{}", audio::probe(&args[1], seconds)?);
         }
         "status" => print_status(&store)?,
+        "speaker" => set_speaker(&store, &args[1..])?,
         "share" | "unshare" => {
             ensure!(args.len() == 3, "用法：share|unshare <peer ID> <输入 ID>");
             if command == "share" {
@@ -192,6 +193,43 @@ fn run() -> Result<()> {
     }
     Ok(())
 }
+fn set_speaker(store: &Store, args: &[String]) -> Result<()> {
+    match args.first().map(String::as_str) {
+        Some(action @ ("on" | "off")) if args.len() == 1 => {
+            store.change(|config| {
+                config.speaker_enabled = action == "on";
+                Ok(())
+            })?;
+            println!(
+                "{}",
+                if action == "on" {
+                    "扬声器接收已开启"
+                } else {
+                    "扬声器接收已关闭"
+                }
+            );
+        }
+        Some(action @ ("allow" | "deny")) if args.len() == 2 => {
+            store.change(|config| {
+                let peer = config
+                    .peers
+                    .iter_mut()
+                    .find(|peer| {
+                        peer.id() == args[1]
+                            && peer.platform == "mac"
+                            && peer.pending_until.is_none()
+                    })
+                    .ok_or_else(|| anyhow::anyhow!("找不到已激活的 Mac 配对"))?;
+                peer.speaker_shared = action == "allow";
+                Ok(())
+            })?;
+            println!("扬声器授权已更新");
+        }
+        _ => bail!("用法：speaker on|off 或 speaker allow|deny <Mac peer ID>"),
+    }
+    Ok(())
+}
+
 fn print_status(store: &Store) -> Result<()> {
     let c = store.load()?;
     let path = store.0.join("status.json");
@@ -210,8 +248,8 @@ fn print_status(store: &Store) -> Result<()> {
     );
     println!(
         "{}",
-        json!({"version":env!("CARGO_PKG_VERSION"),"name":c.name,"enabled":c.enabled,"gain":c.gain,"networkScope":c.network_scope,
-        "peers":c.peers.iter().map(|p|json!({"id":p.id(),"name":p.name,"platform":p.platform,"pending":p.pending_until.is_some(),"sources":p.sources})).collect::<Vec<_>>(),"runtime":runtime})
+        json!({"version":env!("CARGO_PKG_VERSION"),"name":c.name,"enabled":c.enabled,"gain":c.gain,"networkScope":c.network_scope,"speakerEnabled":c.speaker_enabled,
+        "peers":c.peers.iter().map(|p|json!({"id":p.id(),"name":p.name,"platform":p.platform,"pending":p.pending_until.is_some(),"sources":p.sources,"speakerShared":p.speaker_granted()})).collect::<Vec<_>>(),"runtime":runtime})
     );
     Ok(())
 }
@@ -230,6 +268,7 @@ fn take_option(args: &mut Vec<String>, name: &str) -> Result<Option<String>> {
 enum WorkerKind {
     State,
     Microphone,
+    Speaker,
 }
 
 fn serve(store: Store, net: network::Network) -> Result<()> {
@@ -276,6 +315,9 @@ fn serve(store: Store, net: network::Network) -> Result<()> {
                 if p.pending_until.is_none() && !p.sources.is_empty() {
                     desired.insert((id.clone(), WorkerKind::Microphone), p);
                 }
+                if config.speaker_enabled && p.speaker_granted() {
+                    desired.insert((id.clone(), WorkerKind::Speaker), p);
+                }
                 desired.insert((id, WorkerKind::State), p);
             }
             workers.retain(|key, (stop, handle)| {
@@ -302,6 +344,13 @@ fn serve(store: Store, net: network::Network) -> Result<()> {
                             stop.clone(),
                         ),
                         WorkerKind::Microphone => peer::spawn_microphone(
+                            p.clone(),
+                            net.clone(),
+                            store.clone(),
+                            live.clone(),
+                            stop.clone(),
+                        ),
+                        WorkerKind::Speaker => peer::spawn_speaker(
                             p.clone(),
                             net.clone(),
                             store.clone(),
@@ -356,7 +405,7 @@ fn serve(store: Store, net: network::Network) -> Result<()> {
                 atomic(
                     &store.0.join("status.json"),
                     &serde_json::to_vec_pretty(
-                        &json!({"pid":std::process::id(),"updatedAt":wire::now(),"known":known,"recordingPIDs":pids,"online":l.online,"microphoneStreams":l.streams,"remoteDemands":ledger.active_count(wire::now()),"volume":response,"error":applied.err().map(|e|e.to_string()).or_else(||observation.err().map(|e|e.to_string()))}),
+                        &json!({"pid":std::process::id(),"updatedAt":wire::now(),"known":known,"recordingPIDs":pids,"online":l.online,"microphoneStreams":l.streams,"speakerPeer":l.speaker,"remoteDemands":ledger.active_count(wire::now()),"volume":response,"error":applied.err().map(|e|e.to_string()).or_else(||observation.err().map(|e|e.to_string()))}),
                     )?,
                 )?;
                 last_status = Instant::now();
@@ -443,6 +492,7 @@ mod tests {
             role: "initiator".into(),
             pending_until: None,
             sources: vec![],
+            speaker_shared: false,
         };
         let mut config = store::Config::default();
         config.peers.push(p.clone());
@@ -495,6 +545,7 @@ mod tests {
             role: "initiator".into(),
             pending_until: None,
             sources: vec![],
+            speaker_shared: false,
         };
         let mut c = store::Config::default();
         c.peers.push(p.clone());
