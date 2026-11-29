@@ -90,6 +90,9 @@ struct PeerDisplay: Identifiable, Equatable {
 
 @MainActor final class AppModel: ObservableObject {
     let iPadInstallation = IPadInstallationModel()
+    private let speaker = RemoteSpeaker()
+    @Published private(set) var speakerStatus = "Mac 本地播放"
+    @Published private(set) var speakerActive = false
     @Published private(set) var lastAction = "尚无音量操作"
     @Published private(set) var lastAckSequence: UInt64?
     @Published private(set) var sources = [SourceCandidate]()
@@ -279,6 +282,11 @@ struct PeerDisplay: Identifiable, Equatable {
             self.persistPeerLedger()
             self.lastAction = "已解除本轮应用衰减，保留手动音量"
         }
+        speaker.changed = { [weak self] status, active in
+            self?.speakerStatus = status
+            self?.speakerActive = active
+        }
+        speaker.routingChanged = { [weak self] in self?.updateOutputQuiet() }
         input = InputActivity { [weak self] observation in
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -462,6 +470,7 @@ struct PeerDisplay: Identifiable, Equatable {
         do { try MacCredentials.removePeer(key) }
         catch { errorMessage = "无法取消配对：\(error.localizedDescription)"; return }
         // Persist first: a Keychain failure must leave the live relationship intact.
+        if speaker.peerID == id { speaker.stop() }
         savedMacPeers.removeAll { $0.key == key }
         removePadSession(for: key)
         macWifiPeers.removeValue(forKey: id)?.stop()
@@ -823,6 +832,24 @@ struct PeerDisplay: Identifiable, Equatable {
         updateOutputQuiet()
     }
 
+    var speakerTargets: [PeerDisplay] {
+        let mobileIDs = Set(macPeerDisplays.filter { $0.platform == .android || $0.platform == .ipad }.map(\.id))
+            .union(padPeerDisplays.map(\.id))
+        return peerDisplays.filter { !$0.pending && mobileIDs.contains($0.id) }
+    }
+
+    func startSpeaker(_ id: String) {
+        guard !speakerActive, !quitting else { return }
+        do {
+            guard let peer = try MacCredentials.peers().first(where: {
+                ($0.platform == .ipad || $0.platform == .android) && sourceID(for: $0.key) == id
+            }) else { throw audioFailure("设备已取消配对") }
+            speaker.start(peer: peer, id: id)
+        } catch { speakerStatus = error.localizedDescription }
+    }
+
+    func stopSpeaker() { speaker.stop() }
+
     func localDuckingTargetEditChanged(_ editing: Bool) {
         if !editing {
             preferences.set(localDuckingTarget, forKey: "localApplicationGain")
@@ -841,7 +868,7 @@ struct PeerDisplay: Identifiable, Equatable {
         outputQuiet = target != nil
         let result = localOutput?.update(requested: target, protected: input?.protectedIdentities ?? [],
                                          inputKnown: input?.lastObservation.error == nil && (input?.protectedPIDs.allSatisfy { !sourceIdentities(pid: $0).isEmpty } ?? true),
-                                         manualOverride: remote != nil && peerLedger.manualTakeover) ?? "outputUnsupported"
+                                         manualOverride: remote != nil && peerLedger.manualTakeover, outputRouted: speaker.routing) ?? "outputUnsupported"
         let nextStatus = localOutput?.status ?? "应用输出暂不可用"
         if outputStatus != nextStatus { outputStatus = nextStatus }
         let nextNotice: String?
@@ -1567,7 +1594,7 @@ struct PeerDisplay: Identifiable, Equatable {
                 case "microphone.remote.sources", "microphone.remote.mount":
                     guard let id = request.value else { throw MicrophoneProtocol.failure("缺少 peer ID") }
                     let peer = try RemoteMicrophoneMount.peer(id)
-                    let sources = try await Task.detached { try PeerMicrophoneConnection.sources(peer: peer) }.value
+                    let sources = try await Task.detached { try MicrophoneProtocol.sources(peer: peer) }.value
                     if request.command == "microphone.remote.sources" {
                         return ControlResponse(ok: true, message: nil, status: nil, microphones: sources)
                     }
@@ -1671,6 +1698,7 @@ struct PeerDisplay: Identifiable, Equatable {
 
     func quit() {
         quitting = true
+        speaker.stop()
         cancelMacPairing()
         pairingGeneration += 1
         pairClient?.stop()

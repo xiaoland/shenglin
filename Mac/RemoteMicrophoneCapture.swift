@@ -6,7 +6,7 @@ import ShenglinCore
 final class RemoteMicrophoneCapture {
     private let lock = NSLock()
     private var stopped = false
-    private var connection: PeerMicrophoneConnection?
+    private var connection: PeerAudioConnection?
     private var problem: String?
     var error: String? { lock.lock(); defer { lock.unlock() }; return problem }
 
@@ -15,7 +15,7 @@ final class RemoteMicrophoneCapture {
             while true {
                 lock.lock(); let done = stopped; lock.unlock()
                 if done { return }
-                let stream = PeerMicrophoneConnection()
+                let stream = PeerAudioConnection()
                 lock.lock(); connection = stream; let cancelled = stopped; lock.unlock()
                 if cancelled { stream.cancel(); return }
                 do {

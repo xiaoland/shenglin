@@ -58,6 +58,11 @@ private struct MainView: View {
                 }
 
                 Section {
+                    Toggle("用作远程扬声器", isOn: Binding(get: { server.speakerEnabled }, set: server.setSpeakerEnabled))
+                    Text(server.speakerStatus).foregroundStyle(.secondary)
+                }
+
+                Section {
                     HStack {
                         Text("媒体音量降至")
                         Spacer()
@@ -87,6 +92,10 @@ private struct MainView: View {
                             LabeledContent("空间条件", value: server.enabled ? peer.space : "已暂停")
                             Toggle("允许使用内置麦克风", isOn: Binding(
                                 get: { peer.microphoneShared }, set: { server.setMicrophoneShared(peer.id, shared: $0) }))
+                            if peer.canSendToSpeaker {
+                                Toggle("允许投放音频", isOn: Binding(
+                                    get: { peer.speakerShared }, set: { server.setSpeakerShared(peer.id, shared: $0) }))
+                            }
                             Button("取消配对", role: .destructive) {
                                 removingPeer = peer
                                 confirmPeerRemoval = true
@@ -111,7 +120,7 @@ private struct MainView: View {
                 }
                 Button("保留配对", role: .cancel) { removingPeer = nil }
             } message: {
-                Text("移除此设备在本机的配对，并撤销其麦克风授权。")
+                Text("移除此设备在本机的配对，并撤销其麦克风和扬声器授权。")
             }
             .navigationTitle("声邻")
             .toolbar {

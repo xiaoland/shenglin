@@ -61,8 +61,17 @@ Android 的 `PeerTransport` 唯一持有配对、物理网络和 Keystore 存储
 Android 使用 AudioRecord 以 48 kHz 单声道 PCM16 采集，转换为协议中的 Float32LE；每次选择并验证内置输入路由，不跟随外接麦克风。没有客户端时释放 AudioRecord；仅实际采集时持有 CPU/Wi-Fi 锁。API29 起检查系统静音状态，输入竞争、权限失败或路由变化会结束当前流并报告原因。Mac 接收端显示受限长度的已认证 `error` 控制响应；仍有客户端时沿既有新会话重试逻辑恢复。录音器停止或释放抛异常时仍清除自身 session、释放两把锁并更新状态。
 
 
-iPad 的 `BLEServer` 继续持有配对和授权，`PairedPeer.microphoneShared` 缺失时拒绝共享，授权与密钥一起写入 Keychain 后才应用；取消配对同时撤销授权。`MicrophoneSharing` 独立于自动协同开关，以 `_shenglin-mic._tcp` 发布已授权关系，复用 `PeerMicrophoneConnection` 的认证、记录上限及读写期限，最多八条连接。输入 ID 为 `ipad.builtin`，同一时刻仅允许一条采集流；没有消费者时释放 AVAudioEngine 和 AVAudioSession。
+iPad 的 `BLEServer` 继续持有配对和授权，`PairedPeer.microphoneShared` 缺失时拒绝共享，授权与密钥一起写入 Keychain 后才应用；取消配对同时撤销授权。`MicrophoneSharing` 独立于自动协同开关，以 `_shenglin-mic._tcp` 发布已授权关系，复用 `PeerAudioConnection` 的认证、记录上限及读写期限，最多八条连接。输入 ID 为 `ipad.builtin`，同一时刻仅允许一条采集流；没有消费者时释放 AVAudioEngine 和 AVAudioSession。
 
 前台开启共享会请求系统麦克风权限，但不立即录音。仅在前台收到实际 stream 请求时，以 `playAndRecord/default/mixWithOthers` 激活会话，选定并核验内置输入；读取实际硬件格式，经 AVAudioConverter 转为 48 kHz 单声道 Float32。tap 只写有界缓冲，不等待网络；积压超过 200 ms 或两秒没有音频即结束流。音频后台模式仅维持已有供音，后台无客户端时撤下发现服务，回前台重新待用；中断或输入路由变化关闭共享，用户须重新开启。此边界依据 Apple 对[后台启动录音失败](https://developer.apple.com/documentation/coreaudiotypes/avaudiosession/errorcode/cannotstartrecording)的限制，不通过无人消费的持续采集保活。
 
 iPad 系统录音读数没有 owner，声邻自身采集期间本地保护输出，对外发送 `known=false/quiet=false`，避免反馈，也不假报其他应用空闲。激活音频会话前立即恢复声邻持有的音量快照；开始与停止会话后，在媒体音量未被用户改变的前提下更新自身路由基准，避免将自身切换路由误判为用户接管。会话混音不保证可与任意其他录音应用并发。
+
+
+## 远程扬声器
+
+授权跟随已激活的 Mac 配对关系保存，旧关系的 `speakerShared` 默认关闭。接收开关属于当前进程。Android 复用麦克风的 LAN 绑定、NSD 和工作连接管理，以媒体播放前台服务承载。iPad 仅在前台接受新会话，有实际播放时可进入后台。iPad 的远端麦克风采集与扬声器播放共用系统音频会话，两个操作互斥。
+
+接收端在 `_shenglin-spk._tcp` 发布 `serviceName(pairKey)-接收端配对角色`。扬声器 v1 复用麦克风 v1 的有界 JSON 行、会话密钥和加密记录格式，认证签名消息改为 `speaker-open|1` 和 `speaker-ready|1`。Mac 发送控制记录 `{"operation":"play"}`。接收端完成播放器初始化后回复 `{"ready":true}`，随后接收类型 2 的 48 kHz 立体声交错 Float32LE，每包 960 帧。接收端校验包长和有限样本，每接收并排入播放器四包后返回单字节记录 `0x03`。发送端在收到该回执前暂停发送，接收方也限制播放缓冲。
+
+Mac 只在远端确认后启动私有 Core Audio 全局立体声 Tap，采集系统播放混音并自动切离本地扬声器。开始采集前释放本机原生应用调音 Tap，结束时立即释放投放 Tap，以恢复本地声音和应用调音。Mac 在音频回调之外完成重采样和网络发送；未取得确认、累积超限、流断开或用户停止时结束该次投放。

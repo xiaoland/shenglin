@@ -52,7 +52,7 @@ struct RemoteMicrophonePanel: View {
         loading = true
         Task {
             do {
-                let values = try await Task.detached { try PeerMicrophoneConnection.sources(peer: peer) }.value
+                let values = try await Task.detached { try MicrophoneProtocol.sources(peer: peer) }.value
                 microphones = values
                 message = values.isEmpty ? "对端尚未向本机授权麦克风。" : ""
             } catch { message = error.localizedDescription }

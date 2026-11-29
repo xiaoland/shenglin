@@ -19,7 +19,11 @@ public final class RuntimeChecks extends Instrumentation {
     @Override public void onStart() {
         Bundle result = new Bundle();
         try {
-            if ("microphone".equals(mode)) { MicrophoneRuntimeChecks.run(this, result); finish(Activity.RESULT_OK, result); return; }
+            if ("microphone".equals(mode) || "speaker".equals(mode)) {
+                AudioRuntimeChecks.run(this, result, "speaker".equals(mode));
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
             Context context = getTargetContext();
             Context isolated = new ContextWrapper(context) {
                 @Override public File getNoBackupFilesDir() {

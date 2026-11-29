@@ -130,6 +130,11 @@ private struct QuickPanel: View {
                 Label("本机正在录音", systemImage: "mic.fill")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            if model.speakerActive {
+                Divider()
+                Label(model.speakerStatus, systemImage: "speaker.wave.2")
+                Button("停止投放", action: model.stopSpeaker)
+            }
             let microphones = model.sources.filter { $0.microphoneName != nil }
             if !microphones.isEmpty {
                 Divider()
@@ -186,6 +191,7 @@ private struct MainPanel: View {
     @Environment(\.openWindow) private var openWindow
     @ObservedObject var model: AppModel
     @State private var showingPairing = false
+    @State private var speakerTarget: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -241,6 +247,22 @@ private struct MainPanel: View {
                     }
                 } header: {
                     Text("设备")
+                }
+                Section("远程扬声器") {
+                    if model.speakerActive {
+                        LabeledContent("状态", value: model.speakerStatus)
+                        Button("停止投放", action: model.stopSpeaker)
+                    } else if model.speakerTargets.isEmpty {
+                        Text("先配对一台 Android 手机或 iPad。").foregroundStyle(.secondary)
+                    } else {
+                        Picker("接收设备", selection: $speakerTarget) {
+                            Text("请选择设备").tag(nil as String?)
+                            ForEach(model.speakerTargets) { peer in Text(peer.name).tag(Optional(peer.id)) }
+                        }
+                        Button("开始投放") { if let speakerTarget { model.startSpeaker(speakerTarget) } }
+                            .disabled(!model.speakerTargets.contains { $0.id == speakerTarget })
+                        Text(model.speakerStatus).foregroundStyle(.secondary)
+                    }
                 }
                 let microphones = model.sources.filter { $0.microphoneName != nil }
                 if !microphones.isEmpty {

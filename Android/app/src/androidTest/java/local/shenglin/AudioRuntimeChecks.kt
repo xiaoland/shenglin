@@ -2,6 +2,8 @@ package local.shenglin
 
 import android.app.Instrumentation
 import android.content.*
+import android.media.AudioAttributes
+import android.media.AudioManager
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Bundle
@@ -24,8 +26,8 @@ import uniffi.shenglin_core.audioSeal
 import uniffi.shenglin_core.audioSessionKey
 
 /** 临时配对只用于本机认证客户端；保留原有关系，不保存音频或输出密钥。 */
-object MicrophoneRuntimeChecks {
-    @JvmStatic fun run(test: Instrumentation, result: Bundle) {
+object AudioRuntimeChecks {
+    @JvmStatic fun run(test: Instrumentation, result: Bundle, speaker: Boolean) {
         val context = test.targetContext
         val preferences = context.getSharedPreferences("preferences", Context.MODE_PRIVATE)
         val wasEnabled = preferences.getBoolean("enabled", false)
@@ -37,7 +39,8 @@ object MicrophoneRuntimeChecks {
         val root = saved?.let { JSONObject(String(it, Charsets.UTF_8)) } ?: JSONObject()
         val peers = root.optJSONArray("peers") ?: JSONArray().also { root.put("peers", it) }
         peers.put(JSONObject().put("id", id).put("key", Crypto.base64(key)).put("role", "responder")
-            .put("name", "麦克风验收客户端").put("platform", "mac").put("pending", false).put("microphoneShared", true))
+            .put("name", "音频验收客户端").put("platform", "mac").put("pending", false)
+            .put("microphoneShared", !speaker).put("speakerShared", speaker))
         store.write(root.toString().toByteArray(Charsets.UTF_8))
         var service: PeerService? = null
         val bound = CountDownLatch(1)
@@ -50,6 +53,10 @@ object MicrophoneRuntimeChecks {
             val activity = test.startActivitySync(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             context.bindService(Intent(context, PeerService::class.java), binding, Context.BIND_AUTO_CREATE)
             check(bound.await(5, TimeUnit.SECONDS)) { "服务绑定超时" }
+            if (speaker) {
+                checkSpeaker(test, result, service!!, id, key)
+                return
+            }
             fun state() = service!!.state.value
             test.runOnMainSync { context.startForegroundService(Intent(context, PeerService::class.java).setAction("START_MICROPHONE")) }
             await { state().microphoneEnabled }
@@ -89,7 +96,11 @@ object MicrophoneRuntimeChecks {
             result.putString("stream", "麦克风前台服务、列表不采集、后台首次/再次采集、并发占用拒绝、Float32帧、自身录音排除、暂停协同不断流、撤销/重授与停止释放通过。音频能量未作为此平台测试的断言。\n")
         } finally {
             client?.close()
-            test.runOnMainSync { service?.stopMicrophone(); service?.forget(id); service?.pause() }
+            test.runOnMainSync {
+                if (speaker) service?.stopSpeaker() else service?.stopMicrophone()
+                service?.forget(id)
+                service?.pause()
+            }
             context.unbindService(binding)
             preferences.edit().putBoolean("enabled", wasEnabled).commit()
             if (service == null) {
@@ -99,11 +110,46 @@ object MicrophoneRuntimeChecks {
             }
         }
     }
+    private fun checkSpeaker(test: Instrumentation, result: Bundle, service: PeerService, id: String, key: ByteArray) {
+        val context = test.targetContext
+        val audio = context.getSystemService(AudioManager::class.java)
+        fun mediaPlayers() = audio.activePlaybackConfigurations.count { it.audioAttributes.usage == AudioAttributes.USAGE_MEDIA }
+        val baseline = mediaPlayers()
+        test.runOnMainSync { context.startForegroundService(Intent(context, PeerService::class.java).setAction("START_SPEAKER")) }
+        await { service.state.value.speakerEnabled }
+        check(!service.state.value.enabled && !service.state.value.microphoneEnabled)
+        val nsd = context.getSystemService(NsdManager::class.java)
+        val name = "${Crypto.serviceName(key)}-responder"
+        var endpoint = resolve(nsd, name, "_shenglin-spk._tcp.")
+        check(mediaPlayers() == baseline) { "待机时启动了播放" }
+        Client(endpoint, key, "speaker").use { client ->
+            client.startPlayback()
+            client.playPackets(16)
+            await { mediaPlayers() > baseline && service.state.value.speakerStatus.startsWith("正在播放") }
+            Client(endpoint, key, "speaker").use { busy ->
+                busy.request(JSONObject().put("operation", "play"))
+                check(busy.json().getString("error").contains("正在投放"))
+            }
+            test.runOnMainSync { service.setSpeakerShared(id, false) }
+            await { mediaPlayers() == baseline && service.state.value.speakerStatus.contains("授权") }
+            check(runCatching { client.playPackets(4) }.exceptionOrNull() is java.io.IOException)
+        }
+        test.runOnMainSync { service.setSpeakerShared(id, true) }
+        endpoint = resolve(nsd, name, "_shenglin-spk._tcp.")
+        Client(endpoint, key, "speaker").use { client ->
+            client.startPlayback()
+            client.playPackets(8)
+            test.runOnMainSync { service.stopSpeaker() }
+            await { mediaPlayers() == baseline && !service.state.value.speakerEnabled }
+        }
+        result.putString("stream", "远程扬声器通过真实 NSD、加密立体声包、播放回执、系统媒体播放状态、并发拒绝、撤销和停止验证。\n")
+    }
+
     private fun await(condition: () -> Boolean) {
         val deadline = SystemClock.elapsedRealtime() + 7000
         while (!condition()) { check(SystemClock.elapsedRealtime() < deadline) { "状态变化超时" }; SystemClock.sleep(50) }
     }
-    private fun resolve(nsd: NsdManager, name: String): InetSocketAddress {
+    private fun resolve(nsd: NsdManager, name: String, type: String = "_shenglin-mic._tcp."): InetSocketAddress {
         val found = CountDownLatch(1)
         val endpoint = AtomicReference<InetSocketAddress>()
         var resolving = false
@@ -122,17 +168,18 @@ object MicrophoneRuntimeChecks {
                 })
             }
         }
-        nsd.discoverServices("_shenglin-mic._tcp.", NsdManager.PROTOCOL_DNS_SD, listener)
-        try { check(found.await(15, TimeUnit.SECONDS)) { "发现麦克风服务超时" }; return checkNotNull(endpoint.get()) { "麦克风服务解析失败" } }
+        nsd.discoverServices(type, NsdManager.PROTOCOL_DNS_SD, listener)
+        try { check(found.await(15, TimeUnit.SECONDS)) { "发现音频服务超时" }; return checkNotNull(endpoint.get()) { "音频服务解析失败" } }
         finally { nsd.stopServiceDiscovery(listener) }
     }
-    private class Client(endpoint: InetSocketAddress, key: ByteArray) : AutoCloseable {
+    private class Client(endpoint: InetSocketAddress, key: ByteArray, protocol: String = "microphone") : AutoCloseable {
         private val socket = Socket().apply { soTimeout = 5000; connect(endpoint, 3000) }
         private val input = DataInputStream(socket.getInputStream())
         private val output = DataOutputStream(socket.getOutputStream())
         private val tx: ByteArray
         private val rx: ByteArray
         private var received = 0uL
+        private var sent = 0uL
         init {
             fun line(): JSONObject {
                 val bytes = mutableListOf<Byte>()
@@ -143,12 +190,30 @@ object MicrophoneRuntimeChecks {
             check(hello.getInt("version") == 1)
             val server = Crypto.decode(hello.getString("nonce")); val client = Crypto.random(32)
             tx = audioSessionKey(key, server, client, "initiator"); rx = audioSessionKey(key, server, client, "responder")
-            output.write((JSONObject().put("nonce", Crypto.base64(client)).put("proof", Crypto.sign("microphone-open|1", tx)).toString() + "\n").toByteArray())
-            check(Crypto.matches(line().getString("proof"), Crypto.sign("microphone-ready|1", rx)))
+            output.write((JSONObject().put("nonce", Crypto.base64(client)).put("proof", Crypto.sign("$protocol-open|1", tx)).toString() + "\n").toByteArray())
+            check(Crypto.matches(line().getString("proof"), Crypto.sign("$protocol-ready|1", rx)))
         }
-        fun request(value: JSONObject) {
-            val encrypted = audioSeal(tx, 0u, byteArrayOf(1) + value.toString().toByteArray(Charsets.UTF_8))
-            output.writeInt(encrypted.size); output.write(encrypted)
+        fun request(value: JSONObject) = send(byteArrayOf(1) + value.toString().toByteArray(Charsets.UTF_8))
+        private fun send(frame: ByteArray) {
+            val encrypted = audioSeal(tx, sent++, frame)
+            output.writeInt(encrypted.size)
+            output.write(encrypted)
+        }
+        fun startPlayback() {
+            request(JSONObject().put("operation", "play"))
+            check(json().getBoolean("ready"))
+        }
+        fun playPackets(count: Int) {
+            val packet = ByteBuffer.allocate(7681).order(ByteOrder.LITTLE_ENDIAN).put(2)
+            repeat(960) {
+                val wave = kotlin.math.sin(2 * Math.PI * it / 96).toFloat()
+                packet.putFloat(wave * 0.03f).putFloat(wave * 0.015f)
+            }
+            repeat(count) {
+                send(packet.array())
+                if (it % 4 == 3) check(next().contentEquals(byteArrayOf(3))) { "播放回执无效" }
+                SystemClock.sleep(20)
+            }
         }
         private fun next(): ByteArray {
             val size = input.readInt(); check(size in 17..16400)

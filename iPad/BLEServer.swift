@@ -10,6 +10,8 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     let connected: Bool
     let allowsCoordination: Bool
     let microphoneShared: Bool
+    let speakerShared: Bool
+    let canSendToSpeaker: Bool
 
     var summary: String {
         if allowsCoordination { return connected ? "可协同" : "短暂断连，仍可协同" }
@@ -31,6 +33,9 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     @Published private(set) var microphoneEnabled = false
     @Published private(set) var microphoneStatus = "共享已关闭"
     private let microphone = MicrophoneSharing()
+    private let speaker = SpeakerSharing()
+    @Published private(set) var speakerEnabled = false
+    @Published private(set) var speakerStatus = "接收已关闭"
 
     @Published private(set) var status = "正在启动"
     @Published private(set) var startupIssue: String?
@@ -122,7 +127,17 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             self.publishLocalState(); self.publishWiFiState()
         }
         microphone.sessionRouteChanged = { [weak self] in self?.volume?.inputSessionRouteChanged() }
+        speaker.changed = { [weak self] in
+            guard let self else { return }
+            speakerEnabled = speaker.enabled
+            speakerStatus = speaker.status
+        }
+        speaker.beforePlayback = { [weak self] in
+            guard self?.microphone.capturing == false else { throw audioFailure("请先停止使用 iPad 的远程麦克风") }
+        }
+        speaker.sessionRouteChanged = { [weak self] in self?.volume?.inputSessionRouteChanged() }
         microphone.beforeCapture = { [weak self] in
+            guard self?.speaker.playing == false else { throw audioFailure("请先停止在 iPad 上播放远程音频") }
             guard let self, let volume = self.volume else { throw MicrophoneProtocol.failure("音量状态不可用，无法安全开始共享") }
             let result = volume.pauseForLocalInput()
             guard !["restoreFailed", "readFailed", "readFailedAfterSet"].contains(result.0) else { throw MicrophoneProtocol.failure("无法恢复本机媒体音量，请稍后重试") }
@@ -133,6 +148,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             let peers = try PairingStore.all()
             pairedPeers = peers
             microphone.update(peers: peers)
+            speaker.update(peers: peers)
             pairedKeys = peers.map(\.key)
             pairedCount = pairedKeys.count
             do { pendingBLE = try PairingStore.pending() }
@@ -159,6 +175,18 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             status = "无法读取配对密钥：\(error.localizedDescription)"
             startupIssue = status
         }
+    }
+
+    func setSpeakerEnabled(_ value: Bool) { speaker.setEnabled(value) }
+
+    func setSpeakerShared(_ id: String, shared: Bool) {
+        guard let peer = pairedPeers.first(where: { sourceID(for: $0.key) == id }) else { return }
+        do {
+            pairedPeers = try PairingStore.setSpeakerShared(peer.key, shared: shared)
+            speaker.update(peers: pairedPeers)
+            refreshSpace()
+            peerRemovalError = nil
+        } catch { peerRemovalError = "扬声器授权保存失败。\(error.localizedDescription)" }
     }
 
     func setMicrophoneEnabled(_ value: Bool) { microphone.setEnabled(value) }
@@ -268,7 +296,8 @@ struct PairedPeerDisplay: Identifiable, Equatable {
                 link: "\(peer.platform.displayName) · \(ble ? "蓝牙已认证" : wifi ? "局域网已认证" : "未连接")",
                 space: spaceMode == .nearbyAndWiFi && !ble && !allowed ? "等待蓝牙近距验证" :
                     allowed ? (ble || wifi ? "允许协同" : "短断连宽限") : "等待空间条件",
-                connected: ble || wifi, allowsCoordination: allowed, microphoneShared: peer.microphoneShared == true)
+                connected: ble || wifi, allowsCoordination: allowed, microphoneShared: peer.microphoneShared == true,
+                speakerShared: peer.speakerShared == true, canSendToSpeaker: peer.platform == .mac)
         }
         if displays != pairedPeerDisplays { pairedPeerDisplays = displays }
         if !removed.isEmpty { persistPeerLedger() }
@@ -294,6 +323,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             let remaining = try PairingStore.removePeer(peer.key)
             pairedPeers = remaining
             microphone.update(peers: remaining)
+            speaker.update(peers: remaining)
             pairedKeys = remaining.map(\.key)
             pairedCount = remaining.count
             isPaired = !remaining.isEmpty

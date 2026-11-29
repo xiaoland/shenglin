@@ -14,7 +14,6 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
-import local.shenglin.microphone.MicrophonePeer
 import local.shenglin.SecureStore
 import local.shenglin.ble.BleProtocol
 import local.shenglin.ble.BlePeers
@@ -63,6 +62,7 @@ class PeerTransport(context: Context, private val listener: Listener, private va
         @JvmField val spaceEligible: Boolean,
         @JvmField val microphoneShared: Boolean = false,
         @JvmField val pending: Boolean = false,
+        @JvmField val speakerShared: Boolean = false,
     ) {
         constructor(id: String, name: String, platform: String, connected: Boolean) : this(id, name, platform, connected, connected, false, false)
         constructor(id: String, name: String, platform: String, connected: Boolean, lanConnected: Boolean, bleConnected: Boolean) :
@@ -403,13 +403,13 @@ class PeerTransport(context: Context, private val listener: Listener, private va
         return peers.values.map { record ->
             val lan = record.id in verifiedLan
             val ble = record.id in verifiedBle
-            Peer(record.id, record.name, record.platform, lan || ble, lan, ble, spaceEvidence(record.id), record.microphoneShared, record.pending)
+            Peer(record.id, record.name, record.platform, lan || ble, lan, ble, spaceEvidence(record.id), record.microphoneShared, record.pending, record.speakerShared)
         }.sortedBy { it.name.lowercase(Locale.ROOT) }
     }
 
-    internal fun microphoneAddress(): InetAddress? = if (started) lanAddress else null
-    internal fun microphonePeers(): List<MicrophonePeer> = peers.values.filter { !it.pending && it.microphoneShared }
-        .map { MicrophonePeer(it.id, it.key.clone(), it.localRole) }
+    internal fun audioAddress(): InetAddress? = if (started) lanAddress else null
+    internal fun microphonePeers(): List<AudioPeer> = peers.values.filter { !it.pending && it.microphoneShared }
+        .map { AudioPeer(it.id, it.name, it.key.clone(), it.localRole) }
     fun setMicrophoneShared(id: String, shared: Boolean) {
         check(Looper.myLooper() == Looper.getMainLooper())
         val peer = checkNotNull(peers[id]) { "设备已取消配对" }
@@ -417,6 +417,19 @@ class PeerTransport(context: Context, private val listener: Listener, private va
         val previous = peer.microphoneShared
         peer.microphoneShared = shared
         if (!persist()) { peer.microphoneShared = previous; error("无法保存麦克风授权") }
+        publishPeers()
+    }
+
+    internal fun speakerPeers(): List<AudioPeer> = peers.values.filter { !it.pending && it.platform == "mac" && it.speakerShared }
+        .map { AudioPeer(it.id, it.name, it.key.clone(), it.localRole) }
+
+    fun setSpeakerShared(id: String, shared: Boolean) {
+        check(Looper.myLooper() == Looper.getMainLooper())
+        val peer = checkNotNull(peers[id]) { "设备已取消配对" }
+        check(!peer.pending && peer.platform == "mac") { "请先完成与 Mac 的配对" }
+        val previous = peer.speakerShared
+        peer.speakerShared = shared
+        if (!persist()) { peer.speakerShared = previous; error("无法保存扬声器授权") }
         publishPeers()
     }
 
@@ -1011,7 +1024,11 @@ class PeerTransport(context: Context, private val listener: Listener, private va
             val pending = item.optBoolean("pending", false)
             val expiresAt = item.optLong("pendingExpiresAtMillis", 0)
             if (pending && TransportLifecycle.pendingExpired(expiresAt, System.currentTimeMillis())) { expiredPending = true; continue }
-            val peer = PeerRecord(key, item.getString("name"), platform, role, pending).apply { pendingExpiresAtMillis = if (pending) expiresAt else 0; microphoneShared = !pending && item.optBoolean("microphoneShared", false) }
+            val peer = PeerRecord(key, item.getString("name"), platform, role, pending).apply {
+                pendingExpiresAtMillis = if (pending) expiresAt else 0
+                microphoneShared = !pending && item.optBoolean("microphoneShared", false)
+                speakerShared = !pending && platform == "mac" && item.optBoolean("speakerShared", false)
+            }
             if (peer.id != item.getString("id")) throw JSONException("设备标识无效")
             peers[peer.id] = peer
         }
@@ -1053,7 +1070,7 @@ class PeerTransport(context: Context, private val listener: Listener, private va
                 .put("id", peer.id).put("name", peer.name).put("platform", peer.platform)
                 .put("role", peer.localRole).put("key", Crypto.base64(peer.key))
                 .put("pending", peer.pending).put("pendingExpiresAtMillis", peer.pendingExpiresAtMillis)
-                .put("microphoneShared", peer.microphoneShared))
+                .put("microphoneShared", peer.microphoneShared).put("speakerShared", peer.speakerShared))
         }
         root.put("peers", array)
         val records = JSONObject()
@@ -1137,6 +1154,7 @@ class PeerTransport(context: Context, private val listener: Listener, private va
         var name = cleanName(name, platform, 128)
         var pendingExpiresAtMillis = 0L
         var microphoneShared = false
+        var speakerShared = false
     }
 
     private class ResolveRequest(

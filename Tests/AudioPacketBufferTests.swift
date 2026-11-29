@@ -2,9 +2,9 @@ import Foundation
 @testable import ShenglinCore
 import XCTest
 
-final class MicrophoneSamplesTests: XCTestCase {
+final class AudioPacketBufferTests: XCTestCase {
     func testPacketBoundariesPreserveSamples() throws {
-        let samples = MicrophoneSamples()
+        let samples = AudioPacketBuffer()
         let first = Data(repeating: 7, count: 960 * 4)
         let second = Data(repeating: 9, count: 960 * 4)
         samples.append(first.prefix(100))
@@ -13,15 +13,27 @@ final class MicrophoneSamplesTests: XCTestCase {
         XCTAssertEqual(try samples.next(), second)
     }
 
+    func testStereoPacketUsesDistinctChannelsAndRejectsInvalidSamples() throws {
+        var input = Data([2])
+        let stereo: [Float] = [0.75, -0.25]
+        for _ in 0..<960 { input.append(stereo.withUnsafeBytes { Data($0) }) }
+        let pcm = try SpeakerProtocol.pcm(from: input)
+        XCTAssertEqual(pcm.count, 7680)
+        XCTAssertEqual(Array(pcm.prefix(8)), stereo.withUnsafeBytes { Array($0) })
+        XCTAssertThrowsError(try SpeakerProtocol.pcm(from: input.dropLast()))
+        input.replaceSubrange(1..<5, with: withUnsafeBytes(of: Float.nan) { Data($0) })
+        XCTAssertThrowsError(try SpeakerProtocol.pcm(from: input))
+    }
+
     func testSlowReceiverCannotAccumulateUnboundedAudio() {
-        let samples = MicrophoneSamples()
+        let samples = AudioPacketBuffer()
         samples.append(Data(count: 960 * 4 * 10))
         samples.append(Data([0]))
         XCTAssertThrowsError(try samples.next())
     }
 
     func testRevocationDiscardsBufferedAudioAndWakesReader() {
-        let samples = MicrophoneSamples()
+        let samples = AudioPacketBuffer()
         samples.append(Data(count: 100))
         let stopped = expectation(description: "blocked reader released")
         DispatchQueue.global().async {

@@ -3,15 +3,15 @@ import Foundation
 import XCTest
 
 final class ProtocolTests: XCTestCase {
-    func testRemoteMicrophoneReportsOnlyBoundedControlErrors() throws {
+    func testRemoteAudioReportsOnlyBoundedControlErrors() throws {
         let message = Data(#"{"error":"麦克风已被占用"}"#.utf8)
-        XCTAssertThrowsError(try MicrophoneProtocol.checkRemoteError(Data([1]) + message)) {
+        XCTAssertThrowsError(try PeerAudioConnection.checkRemoteError(Data([1]) + message)) {
             XCTAssertEqual($0.localizedDescription, "远端：麦克风已被占用")
         }
-        XCTAssertNoThrow(try MicrophoneProtocol.checkRemoteError(Data([2]) + message))
-        XCTAssertNoThrow(try MicrophoneProtocol.checkRemoteError(Data([1]) + Data(#"{"sampleRate":48000}"#.utf8)))
+        XCTAssertNoThrow(try PeerAudioConnection.checkRemoteError(Data([2]) + message))
+        XCTAssertNoThrow(try PeerAudioConnection.checkRemoteError(Data([1]) + Data(#"{"sampleRate":48000}"#.utf8)))
         let oversized = try JSONSerialization.data(withJSONObject: ["error": String(repeating: "x", count: 513)])
-        XCTAssertNoThrow(try MicrophoneProtocol.checkRemoteError(Data([1]) + oversized))
+        XCTAssertNoThrow(try PeerAudioConnection.checkRemoteError(Data([1]) + oversized))
     }
 
     func testRemoteMountPreservesLocalConfigurationAndRejectsAmbiguousSources() throws {

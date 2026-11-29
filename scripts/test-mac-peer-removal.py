@@ -6,6 +6,7 @@ s=(root/'MacGUI/AppModel.swift').read_text(); handler=s[s.index('    func remove
 source='''import Foundation
 struct Peer { let key: Data }
 final class Link { var stopped=false; func stop(){stopped=true} }
+final class Speaker { var peerID:String?; var stops=0; func stop(){stops += 1; peerID=nil} }
 struct Change { let ended=false; let manualAtEnd=false }
 final class Ledger { var removed=[String](); func stopResponding(to id:String,at:Int64)->Change {removed.append(id);return Change()} }
 enum MacCredentials { static var fail=false; static func removePeer(_ key:Data)throws {if fail {throw NSError(domain:"test",code:1)}} }
@@ -17,6 +18,7 @@ final class Probe {
  var macPeerGates=[String:Bool]()
  var errorMessage:String?,lastAction="before",macPeerCount=2,directMacCount=2
  let peerLedger=Ledger()
+ let speaker=Speaker()
  func sourceID(for key:Data)->String{key.base64EncodedString()}
  func removePadSession(for key:Data){padSessions.removeValue(forKey:sourceID(for:key))}
  func persistPeerLedger(){}
@@ -26,12 +28,13 @@ final class Probe {
 let p=Probe(), android=Peer(key:Data([1])), pad=Peer(key:Data([2]))
 let a=p.sourceID(for:android.key),i=p.sourceID(for:pad.key), al=Link(),il=Link()
 p.savedMacPeers=[android];p.padSessions=[i:pad];p.macWifiPeers=[a:al,i:il]
+p.speaker.peerID=a
 p.directBLEVerified=[a,i];p.macPeerVerified=[a,i];p.macPeerAllowed=[a,i]
 MacCredentials.fail=true;p.removePeer(a)
-assert(p.savedMacPeers.count==1 && !al.stopped && p.peerLedger.removed.isEmpty && p.lastAction=="before")
+assert(p.savedMacPeers.count==1 && !al.stopped && p.peerLedger.removed.isEmpty && p.lastAction=="before" && p.speaker.stops==0)
 MacCredentials.fail=false;p.removePeer(a)
 assert(p.savedMacPeers.isEmpty && al.stopped && !il.stopped && p.padSessions[i] != nil)
-assert(p.directBLEVerified == [i] && p.macPeerAllowed == [i] && p.peerLedger.removed == [a])
+assert(p.directBLEVerified == [i] && p.macPeerAllowed == [i] && p.peerLedger.removed == [a] && p.speaker.stops==1)
 print("Mac peer removal boundaries passed")
 '''
 with tempfile.TemporaryDirectory() as td:

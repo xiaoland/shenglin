@@ -12,7 +12,7 @@ import UIKit
     var sessionRouteChanged: () -> Void = {}
     private var peers = [String: PairedPeer]()
     private var listeners = [String: NWListener]()
-    private struct Client { let peerID: String; let wire: PeerMicrophoneConnection }
+    private struct Client { let peerID: String; let wire: PeerAudioConnection }
     private var clients = [UUID: Client]()
     private var capture: MicrophoneCapture?
     private var captureID: UUID?
@@ -108,7 +108,7 @@ import UIKit
     private func accept(_ connection: NWConnection, peer: PairedPeer) {
         let peerID = MicrophoneProtocol.peerID(peer)
         guard enabled, peers[peerID] != nil, clients.count < 8 else { connection.cancel(); return }
-        let id = UUID(), wire = PeerMicrophoneConnection()
+        let id = UUID(), wire = PeerAudioConnection()
         clients[id] = Client(peerID: peerID, wire: wire)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             defer {
@@ -128,7 +128,7 @@ import UIKit
                         try wire.respond(["sources": [["id": "ipad.builtin", "name": "内置麦克风", "sampleRate": 48000, "channels": 1]]])
                     case "stream":
                         guard request?["sourceID"] == "ipad.builtin" else { throw MicrophoneProtocol.failure("麦克风不存在或未授权") }
-                        let samples: MicrophoneSamples = try DispatchQueue.main.sync {
+                        let samples: AudioPacketBuffer = try DispatchQueue.main.sync {
                             guard let self, self.enabled, self.clients[id] != nil, self.peers[peerID] != nil else { throw MicrophoneProtocol.failure("共享已停止") }
                             guard UIApplication.shared.applicationState == .active else { throw MicrophoneProtocol.failure("请回到 iPad 恢复共享") }
                             guard self.capture == nil else { throw MicrophoneProtocol.failure("内置麦克风正供另一接收设备使用") }
@@ -161,7 +161,7 @@ import UIKit
 }
 
 @MainActor private final class MicrophoneCapture {
-    let samples = MicrophoneSamples()
+    let samples = AudioPacketBuffer()
     private let engine = AVAudioEngine()
     private let session = AVAudioSession.sharedInstance()
     private var tapped = false

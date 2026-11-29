@@ -1,6 +1,8 @@
 package local.shenglin.microphone
 
 import local.shenglin.core.Crypto
+import local.shenglin.transport.AudioKind
+import local.shenglin.transport.PeerAudioWire
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -18,7 +20,11 @@ import uniffi.shenglin_core.audioSessionKey
 
 class MicrophoneWireTest {
     private val key = ByteArray(32) { it.toByte() }
-    private fun exchange(server: (MicrophoneWire) -> Unit, client: (DataInputStream, DataOutputStream) -> Unit): Throwable? {
+    private fun exchange(
+        server: (PeerAudioWire) -> Unit,
+        client: (DataInputStream, DataOutputStream) -> Unit,
+        kind: AudioKind = AudioKind.MICROPHONE,
+    ): Throwable? {
         val executor = Executors.newSingleThreadExecutor()
         try {
             ServerSocketChannel.open().use { listener ->
@@ -28,7 +34,7 @@ class MicrophoneWireTest {
                     listener.accept().use { accepted ->
                         accepted.socket().sendBufferSize = 1024
                         val result = executor.submit<Throwable?> {
-                            try { MicrophoneWire(accepted).use(server); null } catch (error: Exception) { error }
+                            try { PeerAudioWire(accepted, kind).use(server); null } catch (error: Exception) { error }
                         }
                         client(DataInputStream(socket.socket().getInputStream()), DataOutputStream(socket.socket().getOutputStream()))
                         return result.get(5, TimeUnit.SECONDS)
@@ -42,16 +48,16 @@ class MicrophoneWireTest {
         while (true) { val byte = input.readByte(); if (byte == 10.toByte()) break; bytes.add(byte) }
         return JSONObject(String(bytes.toByteArray(), Charsets.UTF_8))
     }
-    private fun authenticate(input: DataInputStream, output: DataOutputStream, valid: Boolean = true): Pair<ByteArray, ByteArray> {
+    private fun authenticate(input: DataInputStream, output: DataOutputStream, valid: Boolean = true, protocol: String = "microphone", expectReady: Boolean = valid): Pair<ByteArray, ByteArray> {
         val hello = line(input)
         assertEquals(1, hello.getInt("version"))
         val server = Crypto.decode(hello.getString("nonce"))
         val client = Crypto.random(32)
         val tx = audioSessionKey(key, server, client, "initiator")
         val rx = audioSessionKey(key, server, client, "responder")
-        val proof = if (valid) Crypto.sign("microphone-open|1", tx) else Crypto.sign("microphone-open|1", ByteArray(32))
+        val proof = if (valid) Crypto.sign("$protocol-open|1", tx) else Crypto.sign("microphone-open|1", ByteArray(32))
         output.writeBytes(JSONObject().put("nonce", Crypto.base64(client)).put("proof", proof).toString() + "\n")
-        if (valid) assertTrue(Crypto.matches(line(input).getString("proof"), Crypto.sign("microphone-ready|1", rx)))
+        if (expectReady) assertTrue(Crypto.matches(line(input).getString("proof"), Crypto.sign("$protocol-ready|1", rx)))
         return tx to rx
     }
     @Test fun desktopCompatibleRequestAndResponse() {
@@ -75,6 +81,14 @@ class MicrophoneWireTest {
             assertEquals(-1, input.read())
         }))
     }
+    @Test fun microphoneProofDoesNotAuthorizeSpeaker() {
+        assertNotNull(exchange(
+            { it.authenticate(key, "responder"); fail("扬声器不得接受麦克风认证") },
+            { input, output -> authenticate(input, output, expectReady = false); assertEquals(-1, input.read()) },
+            AudioKind.SPEAKER,
+        ))
+    }
+
     @Test fun rejectsOversizedRecordBeforeAllocatingBody() {
         assertNotNull(exchange({ it.authenticate(key, "responder"); it.request(); fail("必须拒绝超长记录") }, { input, output ->
             authenticate(input, output); output.writeInt(Int.MAX_VALUE)
