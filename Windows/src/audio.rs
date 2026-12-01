@@ -3,6 +3,7 @@ use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
+    mem::size_of,
     time::{Duration, Instant},
 };
 use wasapi::*;
@@ -83,6 +84,93 @@ pub fn capture(id: &str, mut consume: impl FnMut(Vec<u8>) -> Result<bool>) -> Re
     result?;
     stopped?;
     Ok(())
+}
+
+pub const SPEAKER_PACKET_FRAMES: usize = 960;
+const STEREO_FRAME_BYTES: usize = 2 * size_of::<f32>();
+
+pub struct SpeakerPlayback {
+    writer: AudioRenderClient,
+    client: AudioClient,
+    prefill: usize,
+    queued: usize,
+    started: bool,
+}
+
+impl SpeakerPlayback {
+    pub fn new() -> Result<Self> {
+        let enumerator = DeviceEnumerator::new()?;
+        let device =
+            enumerator.get_default_device_for_role(&Direction::Render, &Role::Multimedia)?;
+        let format = WaveFormat::new(32, 32, &SampleType::Float, 48_000, 2, None);
+        let mut client = device.get_iaudioclient()?;
+        client.initialize_client(
+            &format,
+            &Direction::Render,
+            &StreamMode::PollingShared {
+                autoconvert: true,
+                buffer_duration_hns: 800_000,
+            },
+        )?;
+        let prefill = (client.get_buffer_size()? as usize).min(2 * SPEAKER_PACKET_FRAMES);
+        ensure!(prefill > 0, "默认播放设备未提供音频缓冲");
+        let writer = client.get_audiorenderclient()?;
+        Ok(Self {
+            writer,
+            client,
+            prefill,
+            queued: 0,
+            started: false,
+        })
+    }
+
+    pub fn write(&mut self, data: &[u8]) -> Result<()> {
+        let mut pending = data;
+        let deadline = Instant::now() + Duration::from_millis(300);
+        while !pending.is_empty() {
+            let frames = (self.client.get_available_space_in_frames()? as usize)
+                .min(pending.len() / STEREO_FRAME_BYTES);
+            if frames == 0 {
+                ensure!(Instant::now() < deadline, "播放缓冲已满");
+                std::thread::sleep(Duration::from_millis(4));
+                continue;
+            }
+            let bytes = frames * STEREO_FRAME_BYTES;
+            self.writer
+                .write_to_device(frames, &pending[..bytes], None)?;
+            pending = &pending[bytes..];
+            if !self.started {
+                self.queued += frames;
+                if self.queued >= self.prefill {
+                    self.client.start_stream()?;
+                    self.started = true;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for SpeakerPlayback {
+    fn drop(&mut self) {
+        if self.started {
+            let _ = self.client.stop_stream();
+        }
+    }
+}
+
+pub fn speaker_pcm(packet: &[u8]) -> Result<&[u8]> {
+    ensure!(
+        packet.len() == 1 + SPEAKER_PACKET_FRAMES * STEREO_FRAME_BYTES && packet[0] == 2,
+        "扬声器音频包格式无效"
+    );
+    let data = &packet[1..];
+    ensure!(
+        data.chunks_exact(size_of::<f32>())
+            .all(|sample| f32::from_le_bytes(sample.try_into().unwrap()).is_finite()),
+        "扬声器音频包含无效样本"
+    );
+    Ok(data)
 }
 
 pub fn probe(id: &str, seconds: u64) -> Result<serde_json::Value> {
@@ -299,6 +387,17 @@ impl Volume {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn speaker_packets_require_complete_finite_stereo_frames() {
+        let mut packet = vec![2; 1 + SPEAKER_PACKET_FRAMES * STEREO_FRAME_BYTES];
+        packet[1..5].copy_from_slice(&0.75f32.to_le_bytes());
+        packet[5..9].copy_from_slice(&(-0.25f32).to_le_bytes());
+        assert_eq!(&speaker_pcm(&packet).unwrap()[..8], &packet[1..9]);
+        assert!(speaker_pcm(&packet[1..]).is_err());
+        packet[1..5].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(speaker_pcm(&packet).is_err());
+    }
+
     #[test]
     fn failed_gain_change_preserves_both_possible_owned_volumes() {
         let path = std::env::temp_dir().join(format!(

@@ -20,10 +20,15 @@ pub struct Peer {
     pub pending_until: Option<i64>,
     #[serde(default)]
     pub sources: Vec<String>,
+    #[serde(default)]
+    pub speaker_shared: bool,
 }
 impl Peer {
     pub fn id(&self) -> String {
         shenglin_core::service_name(self.key.clone())
+    }
+    pub fn speaker_granted(&self) -> bool {
+        self.speaker_shared && self.pending_until.is_none() && self.platform == "mac"
     }
     pub fn remote_role(&self) -> &str {
         if self.role == "initiator" {
@@ -40,6 +45,8 @@ pub struct Config {
     pub enabled: bool,
     pub gain: f32,
     pub network_scope: String,
+    #[serde(default)]
+    pub speaker_enabled: bool,
     pub peers: Vec<Peer>,
 }
 impl Default for Config {
@@ -49,6 +56,7 @@ impl Default for Config {
             enabled: true,
             gain: 0.2,
             network_scope: "lan".into(),
+            speaker_enabled: false,
             peers: vec![],
         }
     }

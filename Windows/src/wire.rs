@@ -12,7 +12,33 @@ use std::{
 
 pub const PAIR_SERVICE: &str = "_shenglin-pair4._tcp.local.";
 pub const STATE_SERVICE: &str = "_shenglin._tcp.local.";
-pub const MIC_SERVICE: &str = "_shenglin-mic._tcp.local.";
+
+#[derive(Clone, Copy)]
+pub enum AudioKind {
+    Microphone,
+    Speaker,
+}
+impl AudioKind {
+    pub fn service(self) -> &'static str {
+        match self {
+            Self::Microphone => "_shenglin-mic._tcp.local.",
+            Self::Speaker => "_shenglin-spk._tcp.local.",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Microphone => "麦克风",
+            Self::Speaker => "扬声器",
+        }
+    }
+    fn proof(self, stage: &str) -> String {
+        let kind = match self {
+            Self::Microphone => "microphone",
+            Self::Speaker => "speaker",
+        };
+        format!("{kind}-{stage}|1")
+    }
+}
 pub fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -166,6 +192,7 @@ pub fn pair_server(d: &ServiceDaemon, ip: Ipv4Addr, name: &str) -> Result<Peer> 
                             role: "responder".into(),
                             pending_until: Some(now() + 300),
                             sources: vec![],
+                            speaker_shared: false,
                         };
                         writeln!(s, "{}", encode_pairing(finish))?;
                         Ok(peer)
@@ -216,6 +243,7 @@ pub fn pair_client(ip: Ipv4Addr, addr: SocketAddr, name: &str, code: &str) -> Re
         role: "initiator".into(),
         pending_until: Some(now() + 300),
         sources: vec![],
+        speaker_shared: false,
     })
 }
 
@@ -227,7 +255,7 @@ pub struct AudioWire {
     received: u64,
 }
 impl AudioWire {
-    pub fn accept(mut stream: TcpStream, p: &Peer) -> Result<Self> {
+    pub fn accept(mut stream: TcpStream, p: &Peer, kind: AudioKind) -> Result<Self> {
         setup(&stream)?;
         let server = random_bytes(32)?;
         send(
@@ -246,13 +274,14 @@ impl AudioWire {
         ensure!(
             authentication_matches(
                 open["proof"].as_str().unwrap_or("").into(),
-                authentication_sign("microphone-open|1".into(), rx.clone())
+                authentication_sign(kind.proof("open"), rx.clone())
             ),
-            "麦克风认证失败"
+            "{}认证失败",
+            kind.label()
         );
         send(
             &mut stream,
-            &json!({"proof":authentication_sign("microphone-ready|1".into(),tx.clone())}),
+            &json!({"proof":authentication_sign(kind.proof("ready"),tx.clone())}),
         )?;
         Ok(Self {
             stream,
@@ -309,8 +338,12 @@ mod tests {
                 role: "responder".into(),
                 pending_until: None,
                 sources: vec![],
+                speaker_shared: false,
             };
-            assert!(AudioWire::accept(listener.accept().unwrap().0, &peer).is_err());
+            assert!(
+                AudioWire::accept(listener.accept().unwrap().0, &peer, AudioKind::Microphone)
+                    .is_err()
+            );
         });
         let mut client = connect_from("127.0.0.1".parse().unwrap(), address).unwrap();
         setup(&client).unwrap();

@@ -24,13 +24,16 @@ final class PairingTests: XCTestCase {
         XCTAssertFalse(modified.valid(key: key))
     }
 
-    func testMicrophoneGrantDefaultsToDeniedAndSurvivesRoundTrip() throws {
+    func testAudioGrantsDefaultToDeniedAndPersistIndependently() throws {
         let oldRecord = Data(#"{"key":"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=","name":"iPad","platform":"ipad","localRole":"responder"}"#.utf8)
         var peer = try JSONDecoder().decode(PairedPeer.self, from: oldRecord)
         XCTAssertNil(peer.microphoneShared)
+        XCTAssertNil(peer.speakerShared)
         peer.microphoneShared = true
+        peer.speakerShared = false
         let restored = try JSONDecoder().decode(PairedPeer.self, from: JSONEncoder().encode(peer))
         XCTAssertEqual(restored.microphoneShared, true)
+        XCTAssertEqual(restored.speakerShared, false)
         XCTAssertEqual(restored.key, peer.key)
     }
 

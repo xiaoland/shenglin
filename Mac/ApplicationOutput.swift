@@ -19,7 +19,7 @@ func isBrowser(_ identities: Set<String>) -> Bool {
         || identities.contains { $0.contains("/Safari.app/") || $0.contains("/Helium.app/") }
 }
 
-private func outputAddress(_ selector: AudioObjectPropertySelector,
+func outputAddress(_ selector: AudioObjectPropertySelector,
                            scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> AudioObjectPropertyAddress {
     AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
 }
@@ -49,7 +49,7 @@ private struct OutputRoute {
 private func outputError(_ message: String) -> NSError {
     NSError(domain: "ShenglinOutput", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
 }
-private func outputCheck(_ status: OSStatus, _ operation: String) throws {
+func outputCheck(_ status: OSStatus, _ operation: String) throws {
     if status != noErr { throw outputError("\(operation)失败（\(status)）") }
 }
 
@@ -209,7 +209,7 @@ private final class NativeOutputRelay {
     init(onManual: @escaping () -> Void) { self.onManual = onManual }
 
     var yielded: Bool { manual }
-    func update(requested: Float?, protected: Set<String>, inputKnown: Bool, manualOverride: Bool = false) -> String {
+    func update(requested: Float?, protected: Set<String>, inputKnown: Bool, manualOverride: Bool = false, outputRouted: Bool = false) -> String {
         guard let requested else {
             let hadRelay = relay != nil
             relay = nil; selected = []; gain = nil; baseline = nil; manual = false; failed = false
@@ -217,6 +217,11 @@ private final class NativeOutputRelay {
             return hadRelay ? "restored" : "alreadyRestored"
         }
         if manualOverride { manual = true }
+        if outputRouted {
+            relay = nil; selected = []; gain = nil
+            status = "远程扬声器接管期间暂停本机应用调音"
+            return "outputRouted"
+        }
         do {
             let route = try OutputRoute.current()
             if let baseline, route.uid != baseline.uid ||

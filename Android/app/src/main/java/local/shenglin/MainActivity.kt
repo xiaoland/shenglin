@@ -57,7 +57,7 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xFF065E6E), secondary = Color(0xFF47676C), tertiary = Color(0xFF535F7D))) {
                 val current = service
                 val state = current?.state?.collectAsState()?.value ?: ServiceUiState()
-                ShenglinApp(state, current, getSharedPreferences("preferences", MODE_PRIVATE), ::toggleEnabled, ::toggleMicrophone, ::requestBluetooth)
+                ShenglinApp(state, current, getSharedPreferences("preferences", MODE_PRIVATE), ::toggleEnabled, ::toggleMicrophone, ::toggleSpeaker, ::requestBluetooth)
                 permissionMessage?.let { message ->
                     AlertDialog(onDismissRequest = { permissionMessage = null }, title = { Text("权限") }, text = { Text(message) },
                         confirmButton = { TextButton(onClick = { permissionMessage = null }) { Text("知道了") } })
@@ -81,6 +81,12 @@ class MainActivity : ComponentActivity() {
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         startForegroundService(Intent(this, PeerService::class.java).setAction("START_MICROPHONE"))
     }
+    private fun toggleSpeaker(enabled: Boolean) {
+        if (!enabled) { service?.stopSpeaker(); return }
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        startForegroundService(Intent(this, PeerService::class.java).setAction("START_SPEAKER"))
+    }
     private fun requestBluetooth() {
         val permissions = if (Build.VERSION.SDK_INT >= 31) arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_ADVERTISE)
         else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
@@ -95,7 +101,8 @@ class MainActivity : ComponentActivity() {
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable private fun ShenglinApp(state: ServiceUiState, service: PeerService?, prefs: SharedPreferences, toggle: (Boolean) -> Unit, microphone: (Boolean) -> Unit, bluetooth: () -> Unit) {
+@Composable private fun ShenglinApp(state: ServiceUiState, service: PeerService?, prefs: SharedPreferences, toggle: (Boolean) -> Unit, microphone: (Boolean) -> Unit, speaker: (Boolean) -> Unit, bluetooth: () -> Unit) {
+    val connectionsEnabled = state.enabled || state.microphoneEnabled || state.speakerEnabled
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     var page by rememberSaveable { mutableStateOf("home") }
@@ -152,6 +159,16 @@ class MainActivity : ComponentActivity() {
                         } }
                     }
                     item {
+                        Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text("用作远程扬声器", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                                Switch(state.speakerEnabled, onCheckedChange = speaker, enabled = service != null,
+                                    modifier = Modifier.semantics { contentDescription = "用作远程扬声器" })
+                            }
+                            Text(state.speakerStatus)
+                        } }
+                    }
+                    item {
                         val eligible = state.peers.count { it.spaceEligible }
                         ListItem(headlineContent = { Text(if (state.peers.isEmpty()) "添加你的第一台设备" else "${state.peers.size} 台已配对设备") },
                             supportingContent = { Text(if (state.peers.isEmpty()) "支持 Mac、Windows、iPad 与 Android" else "$eligible 台符合协同空间条件") },
@@ -182,11 +199,16 @@ class MainActivity : ComponentActivity() {
                                 trailingContent = { Switch(peer.microphoneShared, onCheckedChange = { act { service?.setMicrophoneShared(peer.id, it) } }, enabled = !peer.pending,
                                     modifier = Modifier.semantics { contentDescription = "允许使用内置麦克风" }) })
                         }
+                        if (peer.platform == "mac") item {
+                            ListItem(headlineContent = { Text("允许投放音频") },
+                                trailingContent = { Switch(peer.speakerShared, onCheckedChange = { act { service?.setSpeakerShared(peer.id, it) } }, enabled = !peer.pending,
+                                    modifier = Modifier.semantics { contentDescription = "允许投放音频" }) })
+                        }
                         item { OutlinedButton(onClick = { forget = peer }, Modifier.fillMaxWidth()) { Text("取消配对", color = MaterialTheme.colorScheme.error) } }
                     }
                 }
                 "add" -> {
-                    if (!state.enabled && !state.microphoneEnabled) item { InfoCard("先开启设备连接", "开启自动协同或麦克风共享后，可以添加设备。"); Button(onClick = { toggle(true) }) { Text("开启自动协同") } }
+                    if (!connectionsEnabled) item { InfoCard("先开启设备连接", "开启自动协同、麦克风共享或远程扬声器后，可以添加设备。"); Button(onClick = { toggle(true) }) { Text("开启自动协同") } }
                     item { Text("让另一台设备输入本机码", style = MaterialTheme.typography.titleMedium) }
                     item {
                         OutlinedCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -194,13 +216,13 @@ class MainActivity : ComponentActivity() {
                                 Text(state.pairingCode, style = MaterialTheme.typography.displaySmall, fontFamily = FontFamily.Monospace)
                                 Text("两分钟内有效。在另一台设备的声邻中选择「${prefs.getString("name", Build.MODEL)}」并输入此码。")
                                 TextButton(onClick = { service?.cancelPairing() }) { Text("取消本机配对码") }
-                            } else Button(onClick = { act { service?.beginPairing() } }, enabled = state.enabled || state.microphoneEnabled) { Text("显示本机配对码") }
+                            } else Button(onClick = { act { service?.beginPairing() } }, enabled = connectionsEnabled) { Text("显示本机配对码") }
                             pairingMessage(state.pairingStatus)?.let { Text(it, color = if (state.pairingStatus == "failed") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant) }
                         } }
                     }
                     item { Text("或输入另一台设备的码", style = MaterialTheme.typography.titleMedium); Text("先在 Mac、iPad 或 Android 的声邻中显示验证码，并连接同一局域网。") }
                     items(state.discovered, key = { it.id }) { peer ->
-                        OutlinedCard(onClick = { pairId = peer.id; code = "" }, enabled = state.enabled || state.microphoneEnabled, modifier = Modifier.fillMaxWidth()) {
+                        OutlinedCard(onClick = { pairId = peer.id; code = "" }, enabled = connectionsEnabled, modifier = Modifier.fillMaxWidth()) {
                             ListItem(headlineContent = { Text(peer.name) }, supportingContent = { Text(platform(peer.platform)) }, trailingContent = { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null) })
                         }
                     }
@@ -211,6 +233,7 @@ class MainActivity : ComponentActivity() {
                     item { InfoCard("设备连接", state.connectionSummary(), "最近事件 · ${state.status}") }
                     item { InfoCard("系统录音状态", when (state.recording) { true -> "正在录音"; false -> "本机空闲"; null -> "未知，保护本机输出" }) }
                     item { InfoCard("麦克风共享", state.microphoneStatus) }
+                    item { InfoCard("远程扬声器", state.speakerStatus) }
                     item { InfoCard("最近一次音量操作", state.volumeStatus) }
                     item { Text("Android 12 以下的蓝牙扫描需要系统定位开启。部分设备无法确认媒体输出路由时，声邻会保持音量并显示原因。", style = MaterialTheme.typography.bodySmall) }
                 }

@@ -571,3 +571,15 @@ GitHub 已公开预发布，注释标签指向 `e383f054ac9fda7c2cce5a09042fe47a
 Swift 36 项、浏览器扩展 16 项、Android 35 项、共享核心 9 项和 Windows 6 项自动化测试通过，Android lint 通过。Windows 构建机核验了发布程序的版本、隔离数据目录下的状态和 WASAPI 设备枚举。本轮验收覆盖构建、归档及上述检查，未重跑跨设备端到端音频传输。
 
 Mac DMG 完整性与只读挂载检查通过，应用和内置驱动通过严格签名验证。Mac 使用 Apple Development 签名，未经公证。Android APK 的签名证书与 beta.2 一致，包含两种 ARM ABI。iPad IPA 为 arm64，无签名，须自行签名。Windows x64 EXE 未作 Authenticode 签名。公开前后分别重新下载四个安装包与 SHA-256 清单，五个附件均与本地逐字节一致。证据位于 `local/release-0.2.1-beta.3/`。
+
+## 远程扬声器（2026-11-29）
+
+- Mac 构建通过。实际 Core Audio Tap 从 `afplay` 读到合成立体声。44.1 kHz 输入转换为 48 kHz 后保留测试信号 4:1 的左右幅度比。通过本机隔离的 Bonjour 接收端走完整发送路径，验证发现、双向认证、加密立体声和播放回执。接收端关闭连接后，发送端释放投放 Tap 并退出投放状态。
+- Android API 34 模拟器通过接收开关和授权提示的界面检查。`RuntimeChecks` 的 `speaker` 模式通过真实 NSD、加密音频、播放回执与 Android 系统的媒体播放状态检查，覆盖等待时不创建播放器、并发拒绝、撤销授权、恢复授权和停止释放。`microphone` 模式也通过。
+- Swift 37 项与 Android 34 项主机测试全部通过，Mac 和 iPad 的取消配对回归通过。iPad 真机目标构建通过。iPad 真机未连接，未完成跨物理设备的听感、锁屏和路由切换验收。
+
+### Windows 接收验证
+
+在 `win-ws.localhost` 原生构建 x64 Windows 程序，7 项测试通过。隔离实例以 LocalSystem 在 Windows 会话 0 运行，沿用正式服务的物理以太网。Mac 通过 Bonjour 发现该实例并投放 Core Audio Tap 采集的合成双声道音频。Windows 默认输出 `Speakers (High Definition Audio Device)` 的 WASAPI 回环在左右声道分别检出 997 Hz 和 331 Hz，两路目标频率都高于串入同一声道的测试频率。播放中执行 `speaker deny` 后，Windows 状态清除活动会话，Mac 结束投放并释放 Tap。验证使用隔离配对，测试后移除临时任务和防火墙规则。
+
+补查 Android 时，历史 ADB 日志包含两台 Android 真机。验收窗口内 Mac 的 USB 与无线 ADB 列表为空，Windows ADB 只枚举模拟器，本轮没有取得 Android 真机播放证据。

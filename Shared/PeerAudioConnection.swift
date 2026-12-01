@@ -10,44 +10,86 @@ public enum MicrophoneProtocol {
     public static func failure(_ message: String) -> NSError {
         NSError(domain: "ShenglinMicrophone", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
     }
-    static func checkRemoteError(_ frame: Data) throws {
-        if frame.first == 1,
-           let object = try? JSONSerialization.jsonObject(with: frame.dropFirst()) as? [String: Any],
-           let message = object["error"] as? String, !message.isEmpty, message.utf8.count <= 512 {
-            throw failure("远端：\(message)")
+
+    public static func sources(peer: PairedPeer) throws -> [PeerMicrophone] {
+        let connection = PeerAudioConnection(); defer { connection.cancel() }
+        try connection.connect(peer: peer); try connection.request(["operation": "list"])
+        struct List: Decodable { let sources: [PeerMicrophone] }
+        let sources = try JSONDecoder().decode(List.self, from: connection.response()).sources
+        guard sources.count <= 64, sources.allSatisfy({ !$0.id.isEmpty && $0.id.utf8.count <= 512 &&
+            !$0.name.isEmpty && $0.name.utf8.count <= 256 && $0.sampleRate == 48000 && $0.channels == 1 }) else {
+            throw failure("远端麦克风列表无效")
         }
+        return sources
     }
 }
 
-/// Blocking transport runs on a worker, while Network callbacks have their own serial queue.
-public final class PeerMicrophoneConnection {
-    private let queue = DispatchQueue(label: "Shenglin.PeerMicrophone.Network")
+public func audioFailure(_ message: String) -> NSError {
+    NSError(domain: "ShenglinAudio", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+}
+
+public enum PeerAudioKind: String, Sendable {
+    case microphone, speaker
+
+    public var service: String { self == .microphone ? MicrophoneProtocol.service : "_shenglin-spk._tcp" }
+    public var label: String { self == .microphone ? "共享麦克风" : "远程扬声器" }
+    public func instanceName(for peer: PairedPeer, role: PeerRole) -> String { "\(serviceName(key: peer.key))-\(role.rawValue)" }
+}
+
+public enum SpeakerProtocol {
+    public static let sampleRate = 48000
+    public static let channels = 2
+    public static let packetFrames = 960
+    public static let packetBytes = packetFrames * channels * MemoryLayout<Float>.size
+    public static let acknowledgementInterval = 4
+    public static let acknowledgement = Data([3])
+
+    public static func pcm(from frame: Data) throws -> Data {
+        guard frame.first == 2, frame.count == packetBytes + 1 else { throw audioFailure("扬声器音频包格式无效") }
+        let pcm = frame.dropFirst()
+        let finite = pcm.withUnsafeBytes { bytes in
+            stride(from: 0, to: bytes.count, by: 4).allSatisfy { bytes.loadUnaligned(fromByteOffset: $0, as: Float.self).isFinite }
+        }
+        guard finite else { throw audioFailure("扬声器音频包含无效样本") }
+        return Data(pcm)
+    }
+}
+
+/// One worker owns handshake, keys and sequence counters. Cancel may be called from
+/// another thread. Network callbacks publish their results on the private serial queue.
+public final class PeerAudioConnection: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "Shenglin.PeerAudio.Network")
     private let lock = NSLock()
     private var connection: NWConnection?
+    private var browser: NWBrowser?
     private var cancelled = false
     private var tx = Data(), rx = Data()
     private var sent: UInt64 = 0, received: UInt64 = 0
 
-    public init() {}
+    private let kind: PeerAudioKind
+
+    public init(kind: PeerAudioKind = .microphone) { self.kind = kind }
     deinit { cancel() }
     public func cancel() {
-        lock.lock(); cancelled = true; let connection = connection; lock.unlock()
+        lock.lock(); cancelled = true; let connection = connection; let browser = browser; lock.unlock()
         connection?.cancel()
+        browser?.cancel()
     }
     private func checkCancelled() throws {
         lock.lock(); let value = cancelled; lock.unlock()
-        if value { throw MicrophoneProtocol.failure("麦克风连接已关闭") }
+        if value { throw audioFailure("音频连接已关闭") }
     }
     public func connect(peer: PairedPeer) throws {
         try checkCancelled()
         let parameters = NWParameters.tcp
+        if kind == .speaker { (parameters.defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options)?.noDelay = true }
         parameters.prohibitedInterfaceTypes = [.cellular, .other, .loopback]
         parameters.includePeerToPeer = false
-        let browser = NWBrowser(for: .bonjour(type: MicrophoneProtocol.service, domain: nil), using: parameters)
+        let browser = NWBrowser(for: .bonjour(type: kind.service, domain: nil), using: parameters)
         let found = DispatchSemaphore(value: 0)
         var endpoint: NWEndpoint?
         var browseFailure: Error?
-        let expected = "\(MicrophoneProtocol.peerID(peer))-\(peer.localRole.remote.rawValue)"
+        let expected = kind.instanceName(for: peer, role: peer.localRole.remote)
         browser.browseResultsChangedHandler = { results, _ in
             guard endpoint == nil else { return }
             for result in results {
@@ -59,35 +101,45 @@ public final class PeerMicrophoneConnection {
             }
         }
         browser.stateUpdateHandler = { state in
-            if case .failed(let error) = state { browseFailure = error; found.signal() }
+            switch state {
+            case .failed(let error): browseFailure = error; found.signal()
+            case .cancelled: found.signal()
+            default: break
+            }
         }
+        lock.lock()
+        if cancelled { lock.unlock(); throw audioFailure("音频连接已关闭") }
+        self.browser = browser
         browser.start(queue: queue)
+        lock.unlock()
         let discovered = found.wait(timeout: .now() + 5) == .success
         browser.cancel()
+        lock.lock(); self.browser = nil; lock.unlock()
+        try checkCancelled()
         let selected = try queue.sync { if let browseFailure { throw browseFailure }; return endpoint }
-        guard discovered, let selected else { throw MicrophoneProtocol.failure("未发现共享麦克风；请确认对端在线并已向本机授权") }
+        guard discovered, let selected else { throw audioFailure("未发现\(kind.label)。请确认对端在线、已开启功能并授权本机") }
         try checkCancelled()
         if case .service(_, _, _, let interface) = selected { parameters.requiredInterface = interface }
         let candidate = NWConnection(to: selected, using: parameters)
         try start(candidate)
         let hello = try readJSONLine()
         guard hello["version"] as? Int == 1, let raw = hello["nonce"] as? String,
-              let server = Data(base64Encoded: raw), server.count == 32 else { throw MicrophoneProtocol.failure("麦克风协议版本或挑战无效") }
+              let server = Data(base64Encoded: raw), server.count == 32 else { throw audioFailure("音频协议版本或挑战无效") }
         let client = Data((0..<32).map { _ in UInt8.random(in: .min ... .max) })
         tx = try audioSessionKey(key: peer.key, serverNonce: server, clientNonce: client, role: peer.localRole.rawValue)
         rx = try audioSessionKey(key: peer.key, serverNonce: server, clientNonce: client, role: peer.localRole.remote.rawValue)
         try write(JSONSerialization.data(withJSONObject: ["nonce": client.base64EncodedString(),
-            "proof": authenticationSign(message: "microphone-open|1", key: tx)]) + Data([10]))
+            "proof": authenticationSign(message: "\(kind.rawValue)-open|1", key: tx)]) + Data([10]))
         let proof = try readJSONLine()
         guard let signature = proof["proof"] as? String,
-              authenticationMatches(supplied: signature, expected: authenticationSign(message: "microphone-ready|1", key: rx)) else {
-            throw MicrophoneProtocol.failure("共享麦克风身份认证失败")
+              authenticationMatches(supplied: signature, expected: authenticationSign(message: "\(kind.rawValue)-ready|1", key: rx)) else {
+            throw audioFailure("\(kind.label)身份认证失败")
         }
     }
 
     private func start(_ candidate: NWConnection) throws {
         lock.lock(); connection = candidate; let stopped = cancelled; lock.unlock()
-        if stopped { candidate.cancel(); throw MicrophoneProtocol.failure("麦克风连接已关闭") }
+        if stopped { candidate.cancel(); throw audioFailure("音频连接已关闭") }
         let ready = DispatchSemaphore(value: 0)
         var result: Result<Void, Error>?
         candidate.stateUpdateHandler = { state in
@@ -95,12 +147,12 @@ public final class PeerMicrophoneConnection {
             switch state {
             case .ready: result = .success(()); ready.signal()
             case .failed(let error): result = .failure(error); ready.signal()
-            case .cancelled: result = .failure(MicrophoneProtocol.failure("麦克风连接已关闭")); ready.signal()
+            case .cancelled: result = .failure(audioFailure("音频连接已关闭")); ready.signal()
             default: break
             }
         }
         candidate.start(queue: queue)
-        guard ready.wait(timeout: .now() + 5) == .success else { cancel(); throw MicrophoneProtocol.failure("麦克风连接超时") }
+        guard ready.wait(timeout: .now() + 5) == .success else { cancel(); throw audioFailure("音频连接超时") }
         try queue.sync { try result!.get() }
     }
 
@@ -109,23 +161,23 @@ public final class PeerMicrophoneConnection {
         try start(candidate)
         guard let path = candidate.currentPath,
               path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet) else {
-            throw MicrophoneProtocol.failure("麦克风仅允许局域网连接")
+            throw audioFailure("音频仅允许局域网连接")
         }
         let server = Data((0..<32).map { _ in UInt8.random(in: .min ... .max) })
         try write(JSONSerialization.data(withJSONObject: ["version": 1, "nonce": server.base64EncodedString()]) + Data([10]))
         let hello = try readJSONLine()
         guard let raw = hello["nonce"] as? String, let client = Data(base64Encoded: raw), client.count == 32,
-              let proof = hello["proof"] as? String else { throw MicrophoneProtocol.failure("麦克风认证消息无效") }
+              let proof = hello["proof"] as? String else { throw audioFailure("音频认证消息无效") }
         tx = try audioSessionKey(key: peer.key, serverNonce: server, clientNonce: client, role: peer.localRole.rawValue)
         rx = try audioSessionKey(key: peer.key, serverNonce: server, clientNonce: client, role: peer.localRole.remote.rawValue)
-        guard authenticationMatches(supplied: proof, expected: authenticationSign(message: "microphone-open|1", key: rx)) else {
-            throw MicrophoneProtocol.failure("共享麦克风身份认证失败")
+        guard authenticationMatches(supplied: proof, expected: authenticationSign(message: "\(kind.rawValue)-open|1", key: rx)) else {
+            throw audioFailure("\(kind.label)身份认证失败")
         }
-        try write(JSONSerialization.data(withJSONObject: ["proof": authenticationSign(message: "microphone-ready|1", key: tx)]) + Data([10]))
+        try write(JSONSerialization.data(withJSONObject: ["proof": authenticationSign(message: "\(kind.rawValue)-ready|1", key: tx)]) + Data([10]))
     }
 
     public func send(_ frame: Data) throws {
-        guard (1...16384).contains(frame.count) else { throw MicrophoneProtocol.failure("音频帧长度无效") }
+        guard (1...16384).contains(frame.count) else { throw audioFailure("音频帧长度无效") }
         let record = try audioSeal(key: tx, sequence: sent, plaintext: frame); sent += 1
         var size = UInt32(record.count).bigEndian
         try write(withUnsafeBytes(of: &size) { Data($0) } + record, timeout: frame.first == 2 ? 0.3 : 2)
@@ -136,25 +188,25 @@ public final class PeerMicrophoneConnection {
 
     private func write(_ data: Data, timeout: Double = 2) throws {
         try checkCancelled()
-        guard let connection else { throw MicrophoneProtocol.failure("麦克风未连接") }
+        guard let connection else { throw audioFailure("音频未连接") }
         let done = DispatchSemaphore(value: 0)
         var failure: NWError?
         connection.send(content: data, completion: .contentProcessed { error in failure = error; done.signal() })
-        guard done.wait(timeout: .now() + timeout) == .success else { cancel(); throw MicrophoneProtocol.failure("麦克风发送超时") }
+        guard done.wait(timeout: .now() + timeout) == .success else { cancel(); throw audioFailure("音频发送超时") }
         if let failure = queue.sync(execute: { failure }) { throw failure }
     }
     private func read(_ length: Int, timeout: Double = 3) throws -> Data {
         try checkCancelled()
-        guard let connection else { throw MicrophoneProtocol.failure("麦克风未连接") }
+        guard let connection else { throw audioFailure("音频未连接") }
         let done = DispatchSemaphore(value: 0)
         var output = Data(), failure: Error?
         connection.receive(minimumIncompleteLength: length, maximumLength: length) { data, _, _, error in
             output = data ?? Data(); failure = error; done.signal()
         }
-        guard done.wait(timeout: .now() + timeout) == .success else { cancel(); throw MicrophoneProtocol.failure("麦克风音频超时") }
+        guard done.wait(timeout: .now() + timeout) == .success else { cancel(); throw audioFailure("音频接收超时") }
         return try queue.sync {
             if let failure { throw failure }
-            guard output.count == length else { throw MicrophoneProtocol.failure("麦克风连接中断") }
+            guard output.count == length else { throw audioFailure("音频连接中断") }
             return output
         }
     }
@@ -163,7 +215,7 @@ public final class PeerMicrophoneConnection {
         let deadline = ProcessInfo.processInfo.systemUptime + 3
         while data.count <= 1024 {
             let remaining = deadline - ProcessInfo.processInfo.systemUptime
-            guard remaining > 0 else { throw MicrophoneProtocol.failure("麦克风认证超时") }
+            guard remaining > 0 else { throw audioFailure("音频认证超时") }
             let byte = try read(1, timeout: remaining)
             if byte[0] == 10 {
                 guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { break }
@@ -171,34 +223,32 @@ public final class PeerMicrophoneConnection {
             }
             data.append(byte)
         }
-        throw MicrophoneProtocol.failure("麦克风控制消息无效")
+        throw audioFailure("音频控制消息无效")
     }
     public func request(_ value: [String: String]) throws {
         try respond(value)
     }
-    public func next() throws -> Data {
-        let header = try read(4)
+    public func next(timeout: Double = 3) throws -> Data {
+        let header = try read(4, timeout: timeout)
         let count = header.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
-        guard (17...16400).contains(count) else { throw MicrophoneProtocol.failure("音频帧长度无效") }
-        let result = try audioOpen(key: rx, sequence: received, ciphertext: read(Int(count)))
+        guard (17...16400).contains(count) else { throw audioFailure("音频帧长度无效") }
+        let result = try audioOpen(key: rx, sequence: received, ciphertext: read(Int(count), timeout: timeout))
         received += 1
-        try MicrophoneProtocol.checkRemoteError(result)
+        try Self.checkRemoteError(result)
         return result
     }
+    static func checkRemoteError(_ frame: Data) throws {
+        if frame.first == 1,
+           let object = try? JSONSerialization.jsonObject(with: frame.dropFirst()) as? [String: Any],
+           let message = object["error"] as? String, !message.isEmpty, message.utf8.count <= 512 {
+            throw audioFailure("远端：\(message)")
+        }
+    }
+
     public func response() throws -> Data {
         let frame = try next()
-        guard frame.first == 1 else { throw MicrophoneProtocol.failure("麦克风响应无效") }
+        guard frame.first == 1 else { throw audioFailure("音频响应无效") }
         return frame.dropFirst()
     }
-    public static func sources(peer: PairedPeer) throws -> [PeerMicrophone] {
-        let connection = PeerMicrophoneConnection(); defer { connection.cancel() }
-        try connection.connect(peer: peer); try connection.request(["operation": "list"])
-        struct List: Decodable { let sources: [PeerMicrophone] }
-        let sources = try JSONDecoder().decode(List.self, from: connection.response()).sources
-        guard sources.count <= 64, sources.allSatisfy({ !$0.id.isEmpty && $0.id.utf8.count <= 512 &&
-            !$0.name.isEmpty && $0.name.utf8.count <= 256 && $0.sampleRate == 48000 && $0.channels == 1 }) else {
-            throw MicrophoneProtocol.failure("远端麦克风列表无效")
-        }
-        return sources
-    }
+
 }

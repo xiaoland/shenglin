@@ -30,6 +30,7 @@ pub struct Live {
     reserved: u64,
     pub online: HashSet<String>,
     pub streams: HashSet<String>,
+    pub speaker: Option<String>,
 }
 impl Live {
     pub fn load(store: &Store) -> Result<Self> {
@@ -317,7 +318,7 @@ fn microphone_session(
     stop: &AtomicBool,
 ) -> Result<()> {
     wasapi::initialize_mta().ok()?;
-    let mut wire = AudioWire::accept(s, p)?;
+    let mut wire = AudioWire::accept(s, p, AudioKind::Microphone)?;
     let data = wire.read()?;
     ensure!(data.first() == Some(&1), "麦克风请求无效");
     let request: Value = serde_json::from_slice(&data[1..])?;
@@ -374,12 +375,112 @@ fn microphone_session(
     result
 }
 
+fn speaker_session(
+    s: TcpStream,
+    p: &Peer,
+    store: &Store,
+    live: &Mutex<Live>,
+    stop: &AtomicBool,
+) -> Result<()> {
+    let mut wire = AudioWire::accept(s, p, AudioKind::Speaker)?;
+    wire.stream
+        .set_write_timeout(Some(Duration::from_millis(300)))?;
+    let result = (|| {
+        let frame = wire.read()?;
+        ensure!(frame.first() == Some(&1), "扬声器请求无效");
+        let request: Value = serde_json::from_slice(&frame[1..])?;
+        ensure!(request["operation"] == "play", "不支持的扬声器操作");
+        let config = store.load()?;
+        ensure!(
+            config.speaker_enabled
+                && config
+                    .peers
+                    .iter()
+                    .any(|saved| saved.key == p.key && saved.speaker_granted())
+                && !stop.load(Ordering::Relaxed),
+            "接收已关闭或 Mac 尚未获得授权"
+        );
+        {
+            let mut live = live.lock().unwrap();
+            ensure!(live.speaker.is_none(), "另一台 Mac 正在投放");
+            live.speaker = Some(p.id());
+        }
+        let played = (|| -> Result<()> {
+            wasapi::initialize_mta().ok()?;
+            let mut output = crate::audio::SpeakerPlayback::new()?;
+            wire.json(json!({"ready":true}))?;
+            let mut packets = 0;
+            while !stop.load(Ordering::Relaxed) {
+                let frame = wire.read()?;
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                output.write(crate::audio::speaker_pcm(&frame)?)?;
+                packets += 1;
+                if packets == 4 {
+                    wire.write(vec![3])?;
+                    packets = 0;
+                }
+            }
+            Ok(())
+        })();
+        live.lock().unwrap().speaker = None;
+        played
+    })();
+    if let Err(error) = &result {
+        if !stop.load(Ordering::Relaxed) {
+            let _ = wire.json(
+                json!({"error":format!("播放失败：{error}").chars().take(120).collect::<String>()}),
+            );
+        }
+    }
+    result
+}
+
 pub fn spawn_microphone(
     p: Peer,
     net: Network,
     store: Store,
     live: Arc<Mutex<Live>>,
     stop: Arc<AtomicBool>,
+) -> thread::JoinHandle<()> {
+    spawn_audio_listener(
+        p,
+        net,
+        store,
+        live,
+        stop,
+        AudioKind::Microphone,
+        microphone_session,
+    )
+}
+
+pub fn spawn_speaker(
+    p: Peer,
+    net: Network,
+    store: Store,
+    live: Arc<Mutex<Live>>,
+    stop: Arc<AtomicBool>,
+) -> thread::JoinHandle<()> {
+    spawn_audio_listener(
+        p,
+        net,
+        store,
+        live,
+        stop,
+        AudioKind::Speaker,
+        speaker_session,
+    )
+}
+
+fn spawn_audio_listener(
+    p: Peer,
+    net: Network,
+    store: Store,
+    live: Arc<Mutex<Live>>,
+    stop: Arc<AtomicBool>,
+    kind: AudioKind,
+    session: fn(TcpStream, &Peer, &Store, &Mutex<Live>, &AtomicBool) -> Result<()>,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         let run = with_daemon(net.ip, |d| {
@@ -388,7 +489,7 @@ pub fn spawn_microphone(
             advertise(
                 d,
                 net.ip,
-                MIC_SERVICE,
+                kind.service(),
                 &format!("{}-{}", p.id(), p.role),
                 listener.local_addr()?.port(),
             )?;
@@ -402,8 +503,10 @@ pub fn spawn_microphone(
                             let (p, store, live, stop) =
                                 (p.clone(), store.clone(), live.clone(), stop.clone());
                             let handle = thread::spawn(move || {
-                                if let Err(e) = microphone_session(s, &p, &store, &live, &stop) {
-                                    eprintln!("麦克风 {}：{e}", p.name);
+                                if let Err(e) = session(s, &p, &store, &live, &stop) {
+                                    if !stop.load(Ordering::Relaxed) {
+                                        eprintln!("{} {}：{e}", kind.label(), p.name);
+                                    }
                                 }
                             });
                             sessions.push((handle, socket));
@@ -423,7 +526,7 @@ pub fn spawn_microphone(
             result
         });
         if let Err(e) = run {
-            eprintln!("麦克风共享失败：{e}");
+            eprintln!("{}服务失败：{e}", kind.label());
         }
     })
 }

@@ -11,6 +11,7 @@ source = r'''import Foundation
 struct Peer { let key: Data }
 struct Proof { let key: Data }
 final class Link { var stopped = false; func stop() { stopped = true } }
+final class AudioSharing { var keys: [Data]?; func update(peers: [Peer]) { keys = peers.map(\.key) } }
 enum PairingStore {
  static var failure = false
  static var remaining: [Peer] = []
@@ -20,11 +21,8 @@ enum PairingStore {
  }
 }
 final class Probe {
- final class Microphone {
-  var peers = [Peer]()
-  func update(peers: [Peer]) { self.peers = peers }
- }
- let microphone = Microphone()
+ let microphone = AudioSharing()
+ let speaker = AudioSharing()
  var pairedPeers: [Peer] = []
  var pairedKeys: [Data] = []
  var pairedCount = 0
@@ -53,6 +51,7 @@ let aLink = Link(), mLink = Link()
 let probe = Probe()
 probe.pairedPeers = [android, mac]; probe.pairedKeys = [android.key, mac.key]; probe.pairedCount = 2
 probe.microphone.update(peers: probe.pairedPeers)
+probe.speaker.update(peers: probe.pairedPeers)
 probe.wifiPeers = [a:aLink, m:mLink]
 probe.wifiVerifiedSources = [a,m]; probe.wifiEvidenceSources = [a,m]
 probe.bleProofs = [aCentral:Proof(key: android.key), mCentral:Proof(key:mac.key)]
@@ -62,19 +61,19 @@ probe.spaceGates = [a:true,m:true]
 PairingStore.failure = true
 probe.removePeer(a)
 assert(probe.pairedCount == 2 && probe.pairedKeys == [android.key,mac.key])
-assert(probe.microphone.peers.map(\.key) == [android.key,mac.key])
+assert(probe.microphone.keys == [android.key,mac.key] && probe.speaker.keys == [android.key,mac.key])
 assert(!aLink.stopped && !mLink.stopped && probe.refreshed == 0 && probe.persisted == 0)
 assert(probe.bleProofs.count == 2 && probe.peerRemovalError != nil)
 PairingStore.failure = false; PairingStore.remaining = [mac]
 probe.removePeer(a)
 assert(probe.pairedCount == 1 && probe.pairedKeys == [mac.key] && probe.isPaired)
-assert(probe.microphone.peers.map(\.key) == [mac.key])
 assert(aLink.stopped && !mLink.stopped && probe.wifiPeers[m] === mLink)
 assert(probe.wifiVerifiedSources == [m] && probe.wifiEvidenceSources == [m])
 assert(probe.bleProofs[aCentral] == nil && probe.bleProofs[mCentral]?.key == mac.key)
 assert(probe.readSnapshots[aCentral] == nil && probe.readSnapshots[mCentral] != nil)
 assert(probe.lastAckByCentral[aCentral] == nil && probe.spaceGates[a] == nil && probe.spaceGates[m] == true)
 assert(probe.refreshed == 1 && probe.persisted == 1 && probe.peerRemovalError == nil)
+assert(probe.speaker.keys == [mac.key] && probe.microphone.keys == [mac.key])
 print("iPad 单设备取消配对：存储失败保留关系，成功仅撤销指定设备，其他配对和链路保留。")
 '''
 with tempfile.TemporaryDirectory() as temp:

@@ -39,20 +39,20 @@ public enum PeerName {
     }
 }
 
-public enum PeerPlatform: String, Codable {
+public enum PeerPlatform: String, Codable, Sendable {
     case mac, ipad, android, windows
     public var displayName: String { switch self { case .mac: "Mac"; case .ipad: "iPad"; case .android: "Android"; case .windows: "Windows" } }
 }
 
-public enum PeerTransport: String, Codable { case wifiDirect }
+public enum PeerTransport: String, Codable, Sendable { case wifiDirect }
 
-public enum PeerRole: String, Codable {
+public enum PeerRole: String, Codable, Sendable {
     case initiator, responder
     public var remote: PeerRole { self == .initiator ? .responder : .initiator }
 }
 
 /// An authenticated relationship. The key identifies the relationship; a platform is a transport capability.
-public struct PairedPeer: Codable {
+public struct PairedPeer: Codable, Sendable {
     public let key: Data
     public var name: String
     public let platform: PeerPlatform
@@ -60,6 +60,7 @@ public struct PairedPeer: Codable {
     public var peripheralID: UUID?
     public let transport: PeerTransport?
     public var microphoneShared: Bool?
+    public var speakerShared: Bool?
 
     public init(key: Data, name: String, platform: PeerPlatform, localRole: PeerRole,
                 peripheralID: UUID? = nil, transport: PeerTransport? = nil) throws {
