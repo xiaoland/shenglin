@@ -130,11 +130,6 @@ private struct QuickPanel: View {
                 Label("本机正在录音", systemImage: "mic.fill")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            if model.speakerActive {
-                Divider()
-                Label(model.speakerStatus, systemImage: "speaker.wave.2")
-                Button("停止投放", action: model.stopSpeaker)
-            }
             let microphones = model.sources.filter { $0.microphoneName != nil }
             if !microphones.isEmpty {
                 Divider()
@@ -191,7 +186,6 @@ private struct MainPanel: View {
     @Environment(\.openWindow) private var openWindow
     @ObservedObject var model: AppModel
     @State private var showingPairing = false
-    @State private var speakerTarget: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -249,19 +243,23 @@ private struct MainPanel: View {
                     Text("设备")
                 }
                 Section("远程扬声器") {
-                    if model.speakerActive {
-                        LabeledContent("状态", value: model.speakerStatus)
-                        Button("停止投放", action: model.stopSpeaker)
-                    } else if model.speakerTargets.isEmpty {
-                        Text("先配对一台 Android、iPad 或 Windows 设备。").foregroundStyle(.secondary)
-                    } else {
-                        Picker("接收设备", selection: $speakerTarget) {
-                            Text("请选择设备").tag(nil as String?)
-                            ForEach(model.speakerTargets) { peer in Text(peer.name).tag(Optional(peer.id)) }
+                    if #available(macOS 14.2, *) {
+                        if model.speakerDriverReady {
+                            Text("接收设备开启并授权后，在「系统设置 → 声音 → 输出」中选择。")
+                            Button("打开声音设置") {
+                                if let url = URL(string: "x-apple.systempreferences:com.apple.Sound-Settings.extension") {
+                                    NSWorkspace.shared.open(url)
+                                }
+                            }
+                            Text(model.speakerStatus).foregroundStyle(.secondary)
+                        } else {
+                            Button("更新声邻驱动…", action: model.installDriver).disabled(model.driverInstalling)
+                            if !model.driverInstallStatus.isEmpty {
+                                Text(model.driverInstallStatus).foregroundStyle(.secondary)
+                            }
                         }
-                        Button("开始投放") { if let speakerTarget { model.startSpeaker(speakerTarget) } }
-                            .disabled(!model.speakerTargets.contains { $0.id == speakerTarget })
-                        Text(model.speakerStatus).foregroundStyle(.secondary)
+                    } else {
+                        Text("需要 macOS 14.2 或更新版本。").foregroundStyle(.secondary)
                     }
                 }
                 let microphones = model.sources.filter { $0.microphoneName != nil }

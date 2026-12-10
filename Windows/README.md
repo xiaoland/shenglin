@@ -59,7 +59,7 @@ Mac 需要本版 App 和已安装的声邻虚拟麦克风驱动。在“设置�
 & $shenglin status
 ```
 
-在 Mac 主窗口的“远程扬声器”中选择 Windows 并开始投放。Windows 使用开始投放时的默认媒体输出，同时接收一台 Mac 的音频。用 Windows 系统音量调整响度。
+在 Mac 的「系统设置 → 声音 → 输出」选择「声邻 · Windows 设备名」。Windows 使用开始投放时的默认媒体输出，同时接收一台 Mac 的音频。用 Windows 系统音量调整响度。
 
 执行 `& $shenglin speaker off` 可结束投放并关闭接收，既有授权会保留。执行 `& $shenglin speaker deny '<Mac peer ID>'` 撤销单台 Mac 的授权。接收开关与授权均默认关闭，启用后随服务重启保留，独立于自动协同和麦克风授权。
 

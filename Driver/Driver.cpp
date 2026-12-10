@@ -25,9 +25,11 @@ constexpr UInt32 LatencyFrames = MaxPushFrames;
 constexpr AudioObjectPropertySelector AudioPush = 'NAMP';
 constexpr AudioObjectPropertySelector DeviceMute = 'NAMD';
 constexpr AudioObjectPropertySelector DeviceList = 'NADS';
+constexpr AudioObjectPropertySelector SpeakerList = 'NASS';
 constexpr AudioObjectPropertySelector Diagnostics = 'NAMT';
 constexpr AudioObjectPropertySelector ClientDiagnostics = 'NAMC';
 constexpr AudioObjectPropertySelector AudioTrace = 'NAMA';
+constexpr const char* SpeakerPrefix = "local.shenglin.remote-speaker.";
 constexpr const char* DevicePrefix = "local.shenglin.virtual-microphone.";
 constexpr UInt32 TraceSlots = 128;
 
@@ -314,6 +316,15 @@ private:
     uint64_t expiryTicks_ = 0;
 };
 
+AudioStreamBasicDescription FloatPCM(UInt32 sampleRate, UInt32 channels) {
+    return { .mSampleRate = Float64(sampleRate), .mFormatID = kAudioFormatLinearPCM,
+                      .mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagsNativeEndian |
+                                      kAudioFormatFlagIsPacked,
+                      .mBytesPerPacket = channels * UInt32(sizeof(Float32)), .mFramesPerPacket = 1,
+                      .mBytesPerFrame = channels * UInt32(sizeof(Float32)), .mChannelsPerFrame = channels,
+                      .mBitsPerChannel = 32 };
+}
+
 std::shared_ptr<aspl::Device> CreateDevice(std::shared_ptr<aspl::Context> context,
                                            const std::string& bundle, const std::string& name,
                                            UInt32 sampleRate = SampleRate, UInt32 channels = Channels) {
@@ -328,12 +339,7 @@ std::shared_ptr<aspl::Device> CreateDevice(std::shared_ptr<aspl::Context> contex
     auto device = std::make_shared<aspl::Device>(context, parameters);
     aspl::StreamParameters stream;
     stream.Direction = aspl::Direction::Input;
-    stream.Format = { .mSampleRate = Float64(sampleRate), .mFormatID = kAudioFormatLinearPCM,
-                      .mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagsNativeEndian |
-                                      kAudioFormatFlagIsPacked,
-                      .mBytesPerPacket = channels * UInt32(sizeof(Float32)), .mFramesPerPacket = 1,
-                      .mBytesPerFrame = channels * UInt32(sizeof(Float32)), .mChannelsPerFrame = channels,
-                      .mBitsPerChannel = 32 };
+    stream.Format = FloatPCM(sampleRate, channels);
     device->AddStreamAsync(stream);
     device->SetCanBeDefaultDevice(false);
     device->SetCanBeDefaultSystemDevice(false);
@@ -371,6 +377,25 @@ std::shared_ptr<aspl::Device> CreateDevice(std::shared_ptr<aspl::Context> contex
     return device;
 }
 
+std::shared_ptr<aspl::Device> CreateSpeakerDevice(const std::shared_ptr<aspl::Context>& context,
+                                                  const std::string& id, const std::string& name) {
+    aspl::DeviceParameters parameters;
+    parameters.Name = "声邻 · " + name;
+    parameters.Manufacturer = "声邻";
+    parameters.DeviceUID = std::string(SpeakerPrefix) + id;
+    parameters.ModelUID = parameters.DeviceUID;
+    parameters.SampleRate = 48000;
+    parameters.ChannelCount = 2;
+    parameters.CanBeDefault = true;
+    parameters.CanBeDefaultForSystemSounds = true;
+    auto device = std::make_shared<aspl::Device>(context, parameters);
+    aspl::StreamParameters stream;
+    stream.Direction = aspl::Direction::Output;
+    stream.Format = FloatPCM(parameters.SampleRate, parameters.ChannelCount);
+    device->AddStreamAsync(stream);
+    return device;
+}
+
 class MicrophonePlugin final : public aspl::Plugin {
 public:
     struct DeviceSpec {
@@ -386,6 +411,53 @@ public:
                 std::lock_guard lock(mutex_);
                 return CFDataCreate(nullptr, configuration_.data(), configuration_.size());
             }, [](CFPropertyListRef) {});
+        RegisterCustomProperty(SpeakerList,
+            []() -> CFPropertyListRef { return CFDataCreate(nullptr, nullptr, 0); },
+            [](CFPropertyListRef) {});
+    }
+
+    OSStatus ConfigureSpeakers(CFPropertyListRef value) {
+        if (!value || CFGetTypeID(value) != CFDataGetTypeID()) return kAudioHardwareIllegalOperationError;
+        auto data = static_cast<CFDataRef>(value);
+        if (CFDataGetLength(data) > 16384) return kAudioHardwareBadPropertySizeError;
+        auto list = CFPropertyListCreateWithData(nullptr, data, kCFPropertyListImmutable, nullptr, nullptr);
+        if (!list) return kAudioHardwareIllegalOperationError;
+        std::map<std::string, std::string> requested;
+        bool valid = CFGetTypeID(list) == CFDictionaryGetTypeID();
+        if (valid) {
+            auto dictionary = static_cast<CFDictionaryRef>(list);
+            const auto count = CFDictionaryGetCount(dictionary);
+            valid = count <= 32;
+            if (valid) {
+                std::array<const void*, 32> keys{}, names{};
+                CFDictionaryGetKeysAndValues(dictionary, keys.data(), names.data());
+                for (CFIndex index = 0; valid && index < count; ++index) {
+                    auto id = String(keys[index], 64);
+                    auto name = String(names[index], 160);
+                    valid = !id.empty() && !name.empty() &&
+                        id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") == std::string::npos &&
+                        requested.emplace(id, name).second;
+                }
+            }
+        }
+        CFRelease(list);
+        if (!valid) return kAudioHardwareIllegalOperationError;
+        std::lock_guard lock(mutex_);
+        for (auto it = speakers_.begin(); it != speakers_.end();) {
+            const auto wanted = requested.find(it->first);
+            if (wanted == requested.end() || wanted->second != it->second.name) {
+                it->second.device->SetIsAlive(false);
+                RemoveDevice(it->second.device);
+                it = speakers_.erase(it);
+            } else ++it;
+        }
+        for (const auto& [id, name] : requested) {
+            if (speakers_.count(id)) continue;
+            auto device = CreateSpeakerDevice(context_, id, name);
+            speakers_.emplace(id, SpeakerDevice{name, device});
+            AddDevice(device);
+        }
+        return noErr;
     }
 
     OSStatus Configure(CFPropertyListRef value, bool persist) {
@@ -461,9 +533,10 @@ public:
     OSStatus SetPropertyData(AudioObjectID objectID, pid_t pid,
         const AudioObjectPropertyAddress* address, UInt32 qualifierSize, const void* qualifier,
         UInt32 size, const void* data) override {
-        if (address && address->mSelector == DeviceList) {
+        if (address && (address->mSelector == DeviceList || address->mSelector == SpeakerList)) {
             if (size != sizeof(CFPropertyListRef) || !data) return kAudioHardwareBadPropertySizeError;
-            return Configure(*static_cast<const CFPropertyListRef*>(data), true);
+            const auto value = *static_cast<const CFPropertyListRef*>(data);
+            return address->mSelector == SpeakerList ? ConfigureSpeakers(value) : Configure(value, true);
         }
         return aspl::Plugin::SetPropertyData(objectID, pid, address, qualifierSize, qualifier, size, data);
     }
@@ -480,6 +553,11 @@ private:
     std::map<std::string, std::shared_ptr<aspl::Device>> devices_;
     std::map<std::string, DeviceSpec> specs_;
     std::vector<UInt8> configuration_;
+    struct SpeakerDevice {
+        std::string name;
+        std::shared_ptr<aspl::Device> device;
+    };
+    std::map<std::string, SpeakerDevice> speakers_;
 };
 
 class MicrophoneDriver final : public aspl::Driver {

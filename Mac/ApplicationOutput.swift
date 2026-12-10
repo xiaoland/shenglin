@@ -24,10 +24,12 @@ func outputAddress(_ selector: AudioObjectPropertySelector,
     AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
 }
 
-private struct OutputRoute {
+struct OutputRoute {
+    static let remoteSpeakerPrefix = "local.shenglin.remote-speaker."
     let id: AudioObjectID
     let uid: String
     let volume: Float?
+    var isRemoteSpeaker: Bool { uid.hasPrefix(Self.remoteSpeakerPrefix) }
 
     static func current() throws -> Self {
         guard let id = audioProperty(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultOutputDevice), id != 0 else {
@@ -209,7 +211,7 @@ private final class NativeOutputRelay {
     init(onManual: @escaping () -> Void) { self.onManual = onManual }
 
     var yielded: Bool { manual }
-    func update(requested: Float?, protected: Set<String>, inputKnown: Bool, manualOverride: Bool = false, outputRouted: Bool = false) -> String {
+    func update(requested: Float?, protected: Set<String>, inputKnown: Bool, manualOverride: Bool = false) -> String {
         guard let requested else {
             let hadRelay = relay != nil
             relay = nil; selected = []; gain = nil; baseline = nil; manual = false; failed = false
@@ -217,13 +219,13 @@ private final class NativeOutputRelay {
             return hadRelay ? "restored" : "alreadyRestored"
         }
         if manualOverride { manual = true }
-        if outputRouted {
-            relay = nil; selected = []; gain = nil
-            status = "远程扬声器接管期间暂停本机应用调音"
-            return "outputRouted"
-        }
         do {
             let route = try OutputRoute.current()
+            if route.isRemoteSpeaker {
+                relay = nil; selected = []; gain = nil
+                status = "远程扬声器接管期间暂停本机应用调音"
+                return "outputRouted"
+            }
             if let baseline, route.uid != baseline.uid ||
                 (route.volume != nil && baseline.volume != nil && abs(route.volume! - baseline.volume!) > 0.005) {
                 if !manual { manual = true; onManual() }

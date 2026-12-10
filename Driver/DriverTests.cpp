@@ -44,6 +44,30 @@ int main() {
     assert(configure("<plist><array><dict><key>bundle</key><string>test.a</string><key>name</key><string>A</string></dict></array></plist>") == noErr);
     assert(plugin->GetDeviceCount() == 1 && plugin->GetDeviceByIndex(0)->GetDeviceUID() == device->GetDeviceUID());
 
+    auto configureSpeakers = [&](const char* xml) {
+        CFPropertyListRef value = CFDataCreate(nullptr, reinterpret_cast<const UInt8*>(xml), std::strlen(xml));
+        AudioObjectPropertyAddress address{SpeakerList, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+        auto result = plugin->SetPropertyData(plugin->GetID(), 0, &address, 0, nullptr, sizeof(value), &value);
+        CFRelease(value);
+        return result;
+    };
+    const char* speakerList = "<plist><dict><key>paired-responder</key><string>Windows</string></dict></plist>";
+    assert(configureSpeakers(speakerList) == noErr);
+    assert(plugin->GetDeviceCount() == 2);
+    auto speaker = plugin->GetDeviceByIndex(1);
+    assert(speaker->GetDeviceUID() == std::string(SpeakerPrefix) + "paired-responder");
+    assert(speaker->GetStreamCount(aspl::Direction::Input) == 0);
+    assert(speaker->GetStreamCount(aspl::Direction::Output) == 1);
+    assert(speaker->GetCanBeDefaultDevice());
+    assert(speaker->GetCanBeDefaultSystemDevice());
+    auto format = speaker->GetStreamByIndex(aspl::Direction::Output, 0)->GetPhysicalFormat();
+    assert(format.mSampleRate == 48000 && format.mChannelsPerFrame == 2 && format.mBytesPerFrame == 8);
+    assert(configureSpeakers(speakerList) == noErr && plugin->GetDeviceByIndex(1)->GetID() == speaker->GetID());
+    assert(configureSpeakers("<plist><array/></plist>") != noErr && plugin->GetDeviceCount() == 2);
+    assert(configureSpeakers("<plist><dict/></plist>") == noErr);
+    assert(!speaker->GetIsAlive() && plugin->GetDeviceCount() == 1);
+    assert(plugin->GetDeviceByIndex(0)->GetDeviceUID() == device->GetDeviceUID());
+
     Microphone mono(44100, 1);
     mono.SetMute(false);
     std::array<Float32, 1024> monoSamples;

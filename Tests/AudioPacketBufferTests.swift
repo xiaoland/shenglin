@@ -13,6 +13,15 @@ final class AudioPacketBufferTests: XCTestCase {
         XCTAssertEqual(try samples.next(), second)
     }
 
+    func testSpeakerCanWaitThroughSilenceWithoutDiscardingPartialAudio() throws {
+        let packet = Data(repeating: 7, count: SpeakerProtocol.packetBytes)
+        let samples = AudioPacketBuffer(packetBytes: packet.count)
+        samples.append(packet.prefix(100))
+        XCTAssertNil(try samples.read(until: .distantPast))
+        samples.append(packet.dropFirst(100))
+        XCTAssertEqual(try samples.read(until: .distantPast), packet)
+    }
+
     func testStereoPacketUsesDistinctChannelsAndRejectsInvalidSamples() throws {
         var input = Data([2])
         let stereo: [Float] = [0.75, -0.25]

@@ -79,12 +79,47 @@ public final class PeerAudioConnection: @unchecked Sendable {
         lock.lock(); let value = cancelled; lock.unlock()
         if value { throw audioFailure("音频连接已关闭") }
     }
-    public func connect(peer: PairedPeer) throws {
+    public static func lanEndpoint(for result: NWBrowser.Result) -> NWEndpoint? {
+        guard case .service(let name, let type, let domain, _) = result.endpoint,
+              let interface = result.interfaces.first(where: { $0.type == .wifi || $0.type == .wiredEthernet }) else {
+            return nil
+        }
+        return .service(name: name, type: type, domain: domain, interface: interface)
+    }
+
+    public func connect(peer: PairedPeer, discoveredEndpoint: NWEndpoint? = nil) throws {
         try checkCancelled()
         let parameters = NWParameters.tcp
         if kind == .speaker { (parameters.defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options)?.noDelay = true }
         parameters.prohibitedInterfaceTypes = [.cellular, .other, .loopback]
         parameters.includePeerToPeer = false
+        let selected = try discoveredEndpoint ?? discover(peer: peer, parameters: parameters)
+        guard case .service(let name, let type, _, let interface?) = selected,
+              name == kind.instanceName(for: peer, role: peer.localRole.remote),
+              type.trimmingCharacters(in: CharacterSet(charactersIn: ".")) == kind.service,
+              interface.type == .wifi || interface.type == .wiredEthernet else {
+            throw audioFailure("音频服务与配对设备不匹配")
+        }
+        parameters.requiredInterface = interface
+        try checkCancelled()
+        let candidate = NWConnection(to: selected, using: parameters)
+        try start(candidate)
+        let hello = try readJSONLine()
+        guard hello["version"] as? Int == 1, let raw = hello["nonce"] as? String,
+              let server = Data(base64Encoded: raw), server.count == 32 else { throw audioFailure("音频协议版本或挑战无效") }
+        let client = Data((0..<32).map { _ in UInt8.random(in: .min ... .max) })
+        tx = try audioSessionKey(key: peer.key, serverNonce: server, clientNonce: client, role: peer.localRole.rawValue)
+        rx = try audioSessionKey(key: peer.key, serverNonce: server, clientNonce: client, role: peer.localRole.remote.rawValue)
+        try write(JSONSerialization.data(withJSONObject: ["nonce": client.base64EncodedString(),
+            "proof": authenticationSign(message: "\(kind.rawValue)-open|1", key: tx)]) + Data([10]))
+        let proof = try readJSONLine()
+        guard let signature = proof["proof"] as? String,
+              authenticationMatches(supplied: signature, expected: authenticationSign(message: "\(kind.rawValue)-ready|1", key: rx)) else {
+            throw audioFailure("\(kind.label)身份认证失败")
+        }
+    }
+
+    private func discover(peer: PairedPeer, parameters: NWParameters) throws -> NWEndpoint {
         let browser = NWBrowser(for: .bonjour(type: kind.service, domain: nil), using: parameters)
         let found = DispatchSemaphore(value: 0)
         var endpoint: NWEndpoint?
@@ -93,9 +128,9 @@ public final class PeerAudioConnection: @unchecked Sendable {
         browser.browseResultsChangedHandler = { results, _ in
             guard endpoint == nil else { return }
             for result in results {
-                if case .service(let name, let type, let domain, _) = result.endpoint, name == expected,
-                   let interface = result.interfaces.first(where: { $0.type == .wifi || $0.type == .wiredEthernet }) {
-                    endpoint = .service(name: name, type: type, domain: domain, interface: interface)
+                if case .service(let name, _, _, _) = result.endpoint, name == expected,
+                   let candidate = Self.lanEndpoint(for: result) {
+                    endpoint = candidate
                     found.signal(); break
                 }
             }
@@ -118,23 +153,7 @@ public final class PeerAudioConnection: @unchecked Sendable {
         try checkCancelled()
         let selected = try queue.sync { if let browseFailure { throw browseFailure }; return endpoint }
         guard discovered, let selected else { throw audioFailure("未发现\(kind.label)。请确认对端在线、已开启功能并授权本机") }
-        try checkCancelled()
-        if case .service(_, _, _, let interface) = selected { parameters.requiredInterface = interface }
-        let candidate = NWConnection(to: selected, using: parameters)
-        try start(candidate)
-        let hello = try readJSONLine()
-        guard hello["version"] as? Int == 1, let raw = hello["nonce"] as? String,
-              let server = Data(base64Encoded: raw), server.count == 32 else { throw audioFailure("音频协议版本或挑战无效") }
-        let client = Data((0..<32).map { _ in UInt8.random(in: .min ... .max) })
-        tx = try audioSessionKey(key: peer.key, serverNonce: server, clientNonce: client, role: peer.localRole.rawValue)
-        rx = try audioSessionKey(key: peer.key, serverNonce: server, clientNonce: client, role: peer.localRole.remote.rawValue)
-        try write(JSONSerialization.data(withJSONObject: ["nonce": client.base64EncodedString(),
-            "proof": authenticationSign(message: "\(kind.rawValue)-open|1", key: tx)]) + Data([10]))
-        let proof = try readJSONLine()
-        guard let signature = proof["proof"] as? String,
-              authenticationMatches(supplied: signature, expected: authenticationSign(message: "\(kind.rawValue)-ready|1", key: rx)) else {
-            throw audioFailure("\(kind.label)身份认证失败")
-        }
+        return selected
     }
 
     private func start(_ candidate: NWConnection) throws {

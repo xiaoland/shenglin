@@ -17,5 +17,5 @@
     <key>NSBonjourServices</key><array><string>_shenglin._tcp</string><string>_shenglin-pair4._tcp</string><string>_shenglin-mic._tcp</string><string>_shenglin-spk._tcp</string></array>
     <key>NSMicrophoneUsageDescription</key><string>将物理麦克风声音转发给使用专用麦克风的应用，并在本机诊断目录保存音频供回看。</string>
     <key>NSHighResolutionCapable</key><true/>
-<key>NSAudioCaptureUsageDescription</key><string>处理其他应用的输出以协调音量，或在你开始投放后将系统音频发送到选定的局域网设备。</string>
+<key>NSAudioCaptureUsageDescription</key><string>处理其他应用的输出以协调音量，或将你在系统声音设置中选中的声邻输出发送到对应的局域网设备。</string>
 </dict></plist>

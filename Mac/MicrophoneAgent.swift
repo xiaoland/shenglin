@@ -7,6 +7,7 @@ struct MicrophoneAgentStatus: Codable {
     let updatedAt: Date
     let error: String?
     let diagnostics: CaptureDiagnostics
+    let speaker: String?
     let forensics: [String: ForensicStatus]
 
     static let plistName = "local.shenglin.microphone.plist"
@@ -30,12 +31,14 @@ enum MicrophoneAgent {
                               O_CREAT | O_RDWR, 0o600)
         guard descriptor >= 0, flock(descriptor, LOCK_EX | LOCK_NB) == 0 else { exit(1) }
         let activity = MicrophoneCapture()
+        let speaker = RemoteSpeaker()
         var lastPublished: MicrophoneAgentStatus?
         var forensics = [String: ForensicStatus]()
         var lastForensicCheck = Date.distantPast
         var forensicCheckPending = false
         let timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { _ in
             activity.poll()
+            speaker.poll()
             if !forensicCheckPending && Date().timeIntervalSince(lastForensicCheck) >= 1 {
                 forensicCheckPending = true
                 lastForensicCheck = Date()
@@ -53,10 +56,10 @@ enum MicrophoneAgent {
             let error = activity.error
             let diagnostics = activity.captureDiagnostics
             if let previous = lastPublished, previous.error == error, previous.diagnostics == diagnostics,
-               previous.forensics == forensics, now.timeIntervalSince(previous.updatedAt) < 1 { return }
+               previous.speaker == speaker.status, previous.forensics == forensics, now.timeIntervalSince(previous.updatedAt) < 1 { return }
             if error != lastPublished?.error, let error { NSLog("Shenglin microphone agent: %@", error) }
             let status = MicrophoneAgentStatus(pid: getpid(), updatedAt: now,
-                error: error, diagnostics: diagnostics, forensics: forensics)
+                error: error, diagnostics: diagnostics, speaker: speaker.status, forensics: forensics)
             if let data = try? JSONEncoder().encode(status),
                (try? data.write(to: MicrophoneAgentStatus.url, options: .atomic)) != nil {
                 lastPublished = status

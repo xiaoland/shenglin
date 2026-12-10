@@ -1,0 +1,292 @@
+import CoreAudio
+import Foundation
+import Network
+#if canImport(ShenglinCore)
+import ShenglinCore
+#endif
+
+/// The background agent owns discovery, HAL devices and playback on its main queue.
+final class RemoteSpeaker {
+    private static let list = AudioObjectPropertySelector(0x4e415353) // NASS
+
+    static var driver: AudioObjectID? {
+        guard let plugin = VirtualMicrophone.pluginID else { return nil }
+        var address = outputAddress(list)
+        return AudioObjectHasProperty(plugin, &address) ? plugin : nil
+    }
+
+    private var browser: NWBrowser?
+    private var paired = [String: PairedPeer]()
+    private var advertised = [String: NWEndpoint]()
+    private var published = [String: String]()
+    private var plugin: AudioObjectID?
+    private var localOutputUID: String?
+    private var localSystemOutputID: AudioObjectID?
+    private var selectedUID: String?
+    private var wire: PeerAudioConnection?
+    private var capture: AnyObject?
+    private var pairingObserver: NSObjectProtocol?
+    private var failedSelection: String?
+    private var lastFailure: String?
+    private(set) var status = "等待已授权的接收设备"
+
+    init() {
+        guard #available(macOS 14.2, *) else { return }
+        pairingObserver = DistributedNotificationCenter.default().addObserver(
+            forName: MacCredentials.peersChanged, object: nil, queue: .main
+        ) { [weak self] _ in self?.refreshPeers() }
+        refreshPeers()
+    }
+
+    private func refreshPeers() {
+        paired = Dictionary(((try? MacCredentials.peers()) ?? []).compactMap { peer -> (String, PairedPeer)? in
+            switch peer.platform {
+            case .android, .ipad, .windows:
+                return (PeerAudioKind.speaker.instanceName(for: peer, role: peer.localRole.remote), peer)
+            default: return nil
+            }
+        }, uniquingKeysWith: { first, _ in first })
+        if paired.isEmpty {
+            browser?.cancel()
+            browser = nil
+            advertised.removeAll()
+        } else if browser == nil {
+            let parameters = NWParameters.tcp
+            parameters.prohibitedInterfaceTypes = [.cellular, .other, .loopback]
+            let browser = NWBrowser(for: .bonjour(type: PeerAudioKind.speaker.service, domain: nil), using: parameters)
+            browser.browseResultsChangedHandler = { [weak self, weak browser] results, _ in
+                guard let self, self.browser === browser else { return }
+                self.advertised = Dictionary(results.compactMap { result in
+                    guard case .service(let name, _, _, _) = result.endpoint,
+                          let endpoint = PeerAudioConnection.lanEndpoint(for: result) else { return nil }
+                    return (name, endpoint)
+                }, uniquingKeysWith: { first, _ in first })
+                self.poll()
+            }
+            browser.stateUpdateHandler = { [weak self, weak browser] state in
+                guard let self, self.browser === browser else { return }
+                switch state {
+                case .waiting, .failed:
+                    self.advertised.removeAll()
+                    self.poll()
+                default: break
+                }
+            }
+            self.browser = browser
+            browser.start(queue: .main)
+        }
+        poll()
+    }
+
+    func poll() {
+        guard #available(macOS 14.2, *) else {
+            status = "远程扬声器需要 macOS 14.2 或更新版本"
+            return
+        }
+        let driver = Self.driver
+        let onlineIDs = paired.keys.filter { advertised[$0] != nil }.sorted().prefix(32)
+        let online = Dictionary(uniqueKeysWithValues: onlineIDs.compactMap { id in paired[id].map { (id, $0) } })
+        let names = online.mapValues { peer in
+            let clean = peer.name.replacingOccurrences(of: "\0", with: "")
+            let label = PeerName.display(clean, fallback: peer.platform.displayName)
+            return String(decoding: label.utf8.prefix(156), as: UTF8.self)
+        }
+        let route = try? OutputRoute.current()
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        let systemOutput = audioProperty(system, kAudioHardwarePropertyDefaultSystemOutputDevice)
+        let isRemote = route?.isRemoteSpeaker == true
+        if !isRemote, let route { localOutputUID = route.uid }
+        if let systemOutput, systemOutput != route?.id || !isRemote { localSystemOutputID = systemOutput }
+
+        let peerID = route.map { String($0.uid.dropFirst(OutputRoute.remoteSpeakerPrefix.count)) } ?? ""
+        if let route, isRemote, driver == nil || online[peerID] == nil {
+            stop()
+            restoreOutput(route)
+            lastFailure = "接收设备已离线或收回授权"
+        }
+        if let driver, plugin != driver || names != published ||
+            names.keys.contains(where: { VirtualMicrophone.deviceID(uid: OutputRoute.remoteSpeakerPrefix + $0) == nil }) {
+            do {
+                let data = try PropertyListEncoder().encode(names) as CFData
+                var value = data
+                var address = outputAddress(Self.list)
+                try outputCheck(AudioObjectSetPropertyData(driver, &address, 0, nil,
+                    UInt32(MemoryLayout<CFData>.size), &value), "更新系统声音输出列表")
+                published = names
+                plugin = driver
+            } catch {
+                status = error.localizedDescription
+                return
+            }
+        }
+        guard driver != nil else {
+            stop()
+            plugin = nil
+            published.removeAll()
+            status = "请更新声邻驱动"
+            return
+        }
+        guard let route, isRemote, let peer = online[peerID], let endpoint = advertised[peerID] else {
+            stop()
+            failedSelection = nil
+            status = lastFailure ?? (names.isEmpty ? "等待已授权的接收设备" : "请在系统声音输出中选择设备")
+            return
+        }
+        guard selectedUID != route.uid, failedSelection != route.uid else { return }
+        stop()
+        failedSelection = nil
+        lastFailure = nil
+        start(peer: peer, endpoint: endpoint, uid: route.uid)
+    }
+
+    private func restoreOutput(_ route: OutputRoute) {
+        // A failure from the previous session must not undo a user's more recent selection.
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        let current = audioProperty(system, kAudioHardwarePropertyDefaultOutputDevice)
+        if current == route.id, let localOutputUID,
+           var local = VirtualMicrophone.deviceID(uid: localOutputUID) {
+            var address = outputAddress(kAudioHardwarePropertyDefaultOutputDevice)
+            AudioObjectSetPropertyData(system, &address, 0, nil, UInt32(MemoryLayout<AudioObjectID>.size), &local)
+        }
+        let systemOutput = audioProperty(system, kAudioHardwarePropertyDefaultSystemOutputDevice)
+        if systemOutput == route.id, var local = localSystemOutputID {
+            var address = outputAddress(kAudioHardwarePropertyDefaultSystemOutputDevice)
+            AudioObjectSetPropertyData(system, &address, 0, nil, UInt32(MemoryLayout<AudioObjectID>.size), &local)
+        }
+    }
+
+    @available(macOS 14.2, *)
+    private func start(peer: PairedPeer, endpoint: NWEndpoint, uid: String) {
+        let wire = PeerAudioConnection(kind: .speaker)
+        self.wire = wire
+        selectedUID = uid
+        status = "正在连接 \(peer.name)…"
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            do {
+                try wire.connect(peer: peer, discoveredEndpoint: endpoint)
+                try wire.request(["operation": "play"])
+                let response = try JSONSerialization.jsonObject(with: wire.response()) as? [String: Bool]
+                guard response?["ready"] == true else { throw audioFailure("对端未确认可以播放") }
+                let packets = try DispatchQueue.main.sync {
+                    guard let self, self.wire === wire, (try? OutputRoute.current().uid) == uid else {
+                        throw audioFailure("已切换系统声音输出")
+                    }
+                    let tap = try SpeakerCapture(uid: uid)
+                    try tap.start()
+                    self.capture = tap
+                    return tap.packets
+                }
+                let silence = Data(count: SpeakerProtocol.packetBytes)
+                var acknowledged = false
+                while true {
+                    for _ in 0..<SpeakerProtocol.acknowledgementInterval {
+                        try wire.send(Data([2]) + (try packets.read(until: Date().addingTimeInterval(0.02)) ?? silence))
+                    }
+                    guard try wire.next(timeout: 1) == SpeakerProtocol.acknowledgement else {
+                        throw audioFailure("对端播放回执无效")
+                    }
+                    if !acknowledged {
+                        acknowledged = true
+                        DispatchQueue.main.async { [weak self] in
+                            guard let self, self.wire === wire else { return }
+                            self.status = "正在向 \(peer.name) 播放"
+                        }
+                    }
+                }
+            } catch {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.wire === wire else { return }
+                    self.stop()
+                    self.failedSelection = uid
+                    if let route = try? OutputRoute.current(), route.uid == uid { self.restoreOutput(route) }
+                    let message = "远程播放已结束。\(error.localizedDescription)"
+                    self.lastFailure = message
+                    self.status = message
+                    NSLog("Shenglin remote speaker: %@", message)
+                }
+            }
+        }
+    }
+
+    private func stop() {
+        wire?.cancel()
+        wire = nil
+        selectedUID = nil
+        if #available(macOS 14.2, *), let capture = capture as? SpeakerCapture { capture.stop() }
+        capture = nil
+    }
+}
+
+@available(macOS 14.2, *)
+final class SpeakerCapture {
+    let packets = AudioPacketBuffer(packetBytes: SpeakerProtocol.packetBytes, subject: "系统音频")
+    private var tap: AudioObjectID = 0
+    private var aggregate: AudioObjectID = 0
+    private var io: AudioDeviceIOProcID?
+    private var running = false
+
+    init(uid: String) throws {
+        let description = CATapDescription(excludingProcesses: [], deviceUID: uid, stream: 0)
+        description.name = "声邻远程扬声器"
+        description.isPrivate = true
+
+        var id = AudioObjectID(0)
+        try outputCheck(AudioHardwareCreateProcessTap(description, &id), "创建系统音频 Tap（请检查系统音频录制授权）")
+        do {
+            var stream = AudioStreamBasicDescription()
+            var address = outputAddress(kAudioTapPropertyFormat)
+            var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+            try outputCheck(AudioObjectGetPropertyData(id, &address, 0, nil, &size, &stream), "读取系统音频格式")
+            guard stream.mSampleRate == Double(SpeakerProtocol.sampleRate),
+                  stream.mFormatID == kAudioFormatLinearPCM,
+                  stream.mFormatFlags & kAudioFormatFlagIsFloat != 0,
+                  stream.mFormatFlags & (kAudioFormatFlagIsNonInterleaved | kAudioFormatFlagIsBigEndian) == 0,
+                  stream.mChannelsPerFrame == 2, stream.mBitsPerChannel == 32, stream.mBytesPerFrame == 8 else {
+                throw audioFailure("远程扬声器的系统输出格式无效")
+            }
+            tap = id
+            let composition: [String: Any] = [
+                kAudioAggregateDeviceNameKey: "声邻远程扬声器（临时）",
+                kAudioAggregateDeviceUIDKey: UUID().uuidString, kAudioAggregateDeviceIsPrivateKey: true,
+                kAudioAggregateDeviceTapAutoStartKey: true,
+                kAudioAggregateDeviceTapListKey: [[kAudioSubTapUIDKey: description.uuid.uuidString,
+                                                   kAudioSubTapDriftCompensationKey: true]]]
+            try outputCheck(AudioHardwareCreateAggregateDevice(composition as CFDictionary, &aggregate), "创建系统音频采集设备")
+            let samples = packets
+            try outputCheck(AudioDeviceCreateIOProcIDWithBlock(&io, aggregate, nil) { _, input, _, _, _ in
+                let buffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
+                guard buffers.count == 1, buffers[0].mNumberChannels == 2,
+                      let data = buffers[0].mData else { return }
+                let size = Int(buffers[0].mDataByteSize)
+                if size > 0 && size % 8 == 0 { samples.append(Data(bytes: data, count: size)) }
+            }, "创建系统音频采集回调")
+        } catch {
+            if let io { AudioDeviceDestroyIOProcID(aggregate, io) }
+            if aggregate != 0 { AudioHardwareDestroyAggregateDevice(aggregate) }
+            AudioHardwareDestroyProcessTap(id)
+            io = nil
+            aggregate = 0
+            tap = 0
+            throw error
+        }
+    }
+
+    func start() throws {
+        try outputCheck(AudioDeviceStart(aggregate, io), "启动系统音频采集")
+        running = true
+    }
+
+    func stop() {
+        if running { AudioDeviceStop(aggregate, io) }
+        if let io { AudioDeviceDestroyIOProcID(aggregate, io) }
+        if aggregate != 0 { AudioHardwareDestroyAggregateDevice(aggregate) }
+        if tap != 0 { AudioHardwareDestroyProcessTap(tap) }
+        io = nil
+        aggregate = 0
+        tap = 0
+        running = false
+        packets.close()
+    }
+
+    deinit { stop() }
+}

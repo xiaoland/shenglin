@@ -2,7 +2,7 @@
 { archiveVersion = 1; classes = {}; objectVersion = 56; objects = {
 E00000000000000000000011 = {isa = PBXFileReference; path = ../Shared/AudioPacketBuffer.swift; sourceTree = "<group>"; lastKnownFileType = sourcecode.swift;};
 E00000000000000000000012 = {isa = PBXBuildFile; fileRef = E00000000000000000000011;};
-E00000000000000000000001 = {isa = PBXFileReference; path = RemoteSpeaker.swift; sourceTree = "<group>"; lastKnownFileType = sourcecode.swift;};
+E00000000000000000000001 = {isa = PBXFileReference; path = ../Mac/RemoteSpeaker.swift; sourceTree = "<group>"; lastKnownFileType = sourcecode.swift;};
 E00000000000000000000002 = {isa = PBXBuildFile; fileRef = E00000000000000000000001;};
 B00000000000000000000306 = {isa = PBXFileReference; path = RemoteMicrophonePanel.swift; sourceTree = "<group>"; lastKnownFileType = sourcecode.swift;};
 B00000000000000000000307 = {isa = PBXBuildFile; fileRef = B00000000000000000000306;};

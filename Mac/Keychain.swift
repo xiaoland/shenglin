@@ -10,6 +10,7 @@ enum MacPreferences {
 
 enum MacCredentials {
     private static let service = "local.shenglin.mac"
+    static let peersChanged = Notification.Name("local.shenglin.mac.peers-changed")
     private static let peersAccount = "pairedPeersV3"
     private static let pendingAccount = "pendingPeerV3"
     private static let pendingMacAccount = "pendingMacPeersV3"
@@ -138,6 +139,10 @@ enum MacCredentials {
             guard updated == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(updated)) }
         } else if status != errSecSuccess {
             throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+        }
+        if account == peersAccount {
+            DistributedNotificationCenter.default().postNotificationName(peersChanged, object: nil,
+                                                                          userInfo: nil, deliverImmediately: true)
         }
     }
 
