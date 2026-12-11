@@ -583,3 +583,7 @@ Mac DMG 完整性与只读挂载检查通过，应用和内置驱动通过严格
 在 `win-ws.localhost` 原生构建 x64 Windows 程序，7 项测试通过。隔离实例以 LocalSystem 在 Windows 会话 0 运行，沿用正式服务的物理以太网。Mac 通过 Bonjour 发现该实例并投放 Core Audio Tap 采集的合成双声道音频。Windows 默认输出 `Speakers (High Definition Audio Device)` 的 WASAPI 回环在左右声道分别检出 997 Hz 和 331 Hz，两路目标频率都高于串入同一声道的测试频率。播放中执行 `speaker deny` 后，Windows 状态清除活动会话，Mac 结束投放并释放 Tap。验证使用隔离配对，测试后移除临时任务和防火墙规则。
 
 补查 Android 时，历史 ADB 日志包含两台 Android 真机。验收窗口内 Mac 的 USB 与无线 ADB 列表为空，Windows ADB 只枚举模拟器，本轮没有取得 Android 真机播放证据。
+
+## macOS 系统声音输出中的远程扬声器（2026-12-11）
+
+Mac 安装新版 HAL 驱动后，Windows 开启接收并授权该 Mac。「系统设置 → 声音 → 输出」列出远程设备并显示选中状态。通过 macOS 默认输出播放双声道测试音，Windows 的 WASAPI 回环分别在左、右声道检出 997 Hz 和 331 Hz。切回本机扬声器后，Windows 释放会话。再次选中远程输出并撤销授权后，Mac 恢复本机扬声器，远程设备从系统列表移除。验收结束后恢复接收端原有开关和授权。
