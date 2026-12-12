@@ -383,7 +383,9 @@ private struct SettingsPanel: View {
     var body: some View {
         Form {
             Section("通用") {
-                Toggle("登录时启动", isOn: Binding(get: { model.loginEnabled }, set: model.setLoginEnabled))
+                Toggle("登录时启动", isOn: Binding(get: { model.loginEnabled }, set: { model.updateLoginItem($0) }))
+                    .disabled(model.loginItemBusy)
+                    .help(model.loginItemBusy ? "正在等待系统返回登录项状态" : "登录 Mac 时自动启动声邻")
                 Picker("网络范围", selection: Binding(get: { model.networkScope }, set: model.setNetworkScope)) {
                     Text("同一 Wi-Fi").tag(NetworkScope.wifi)
                     Text("同一局域网").tag(NetworkScope.lan)

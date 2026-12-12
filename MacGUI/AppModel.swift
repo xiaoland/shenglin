@@ -110,6 +110,7 @@ struct PeerDisplay: Identifiable, Equatable {
     @Published private(set) var inputState = InputObservation.active(0, false)
     @Published private(set) var padPeerDisplays = [PadPeerDisplay]()
     @Published private(set) var loginEnabled = false
+    @Published private(set) var loginItemBusy = false
     @Published private(set) var nearbyPads = [NearbyPad]()
     @Published private(set) var pairingStatus = ""
     @Published var pairingCodeInput = ""
@@ -159,6 +160,10 @@ struct PeerDisplay: Identifiable, Equatable {
     private var quitting = false
     private var pairClient: PairClient?
     private var controlServer: ControlServer?
+    // smd 可能长期不回复。所有服务操作串行执行，主线程只消费结果。
+    private let serviceQueue = DispatchQueue(label: "Shenglin.ServiceManagement", qos: .utility)
+    private var microphoneServicePending = false
+    private var microphoneServiceEnabled: Bool?
     private var lastAgentStatusRead = Date.distantPast
     private var pendingKey: Data?
     private var pendingExpiresAt: Date?
@@ -247,7 +252,6 @@ struct PeerDisplay: Identifiable, Equatable {
         localDuckingEnabled = preferences.object(forKey: "localDuckingEnabled") as? Bool ?? true
         localDuckingTarget = preferences.object(forKey: "localApplicationGain") as? Double ?? 0.25
         if CommandLine.arguments.contains(where: { $0.hasPrefix("--microphone-agent") || $0 == "--browser-native-host" || $0 == "--output-validation" }) { return }
-        loginEnabled = SMAppService.mainApp.status == .enabled
         guard runLock != nil else {
             Task { @MainActor in NSApp.terminate(nil) }
             return
@@ -259,6 +263,8 @@ struct PeerDisplay: Identifiable, Equatable {
         guard !started, runLock != nil else { return }
         started = true
         recordConnection("startup")
+        updateLoginItem()
+        checkMicrophoneService(registerIfNeeded: true)
         do {
             controlServer = try ControlServer { [weak self] request in
                 await self?.handleControl(request) ?? ControlResponse(ok: false, message: "应用正在退出", status: nil)
@@ -290,11 +296,6 @@ struct PeerDisplay: Identifiable, Equatable {
             }
         }
         input?.poll()
-        do {
-            if MicrophoneAgentStatus.service.status != .enabled {
-                try MicrophoneAgentStatus.service.register()
-            }
-        } catch { errorMessage = "后台麦克风服务无法启动：\(error.localizedDescription)" }
         timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.refreshMicrophoneAgentStatus()
@@ -892,14 +893,39 @@ struct PeerDisplay: Identifiable, Equatable {
         if physicalInputNames != names { physicalInputNames = names }
     }
 
+    private func performServiceOperation<T: Sendable>(_ operation: @escaping @Sendable () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            serviceQueue.async { continuation.resume(with: Result(catching: operation)) }
+        }
+    }
+
+    private func checkMicrophoneService(registerIfNeeded: Bool) {
+        guard !microphoneServicePending else { return }
+        microphoneServicePending = true
+        Task {
+            defer { microphoneServicePending = false }
+            do {
+                microphoneServiceEnabled = try await performServiceOperation {
+                    let service = MicrophoneAgentStatus.service
+                    if service.status == .enabled { return true }
+                    guard registerIfNeeded else { return false }
+                    try service.register()
+                    return service.status == .enabled
+                }
+            } catch { errorMessage = "后台麦克风服务无法启动：\(error.localizedDescription)" }
+        }
+    }
+
     private func refreshMicrophoneAgentStatus() {
         let now = Date()
         guard now.timeIntervalSince(lastAgentStatusRead) >= 1 else { return }
         lastAgentStatusRead = now
         let status = MicrophoneAgentStatus.current()
+        if started && status == nil { checkMicrophoneService(registerIfNeeded: false) }
         let driverReady = RemoteSpeaker.driver != nil
         if speakerDriverReady != driverReady { speakerDriverReady = driverReady }
-        let speakerMessage = status?.speaker ?? "请在系统设置中允许声邻在后台运行"
+        let speakerMessage = status?.speaker ?? (microphoneServiceEnabled == false
+            ? "请在系统设置中允许声邻在后台运行" : "暂时无法读取后台服务状态")
         if speakerMessage != speakerStatus { speakerStatus = speakerMessage }
         let forensics = status?.forensics ?? [:]
         if forensicStatuses != forensics { forensicStatuses = forensics }
@@ -907,8 +933,8 @@ struct PeerDisplay: Identifiable, Equatable {
         if !sources.contains(where: { $0.microphone != nil }) { error = nil }
         else if let status { error = status.error }
         else {
-            error = MicrophoneAgentStatus.service.status == .enabled
-                ? "暂时无法读取后台麦克风服务状态" : "请在系统设置中允许声邻后台麦克风服务"
+            error = microphoneServiceEnabled == false
+                ? "请在系统设置中允许声邻后台麦克风服务" : "暂时无法读取后台麦克风服务状态"
         }
         if microphoneAgentError != error { microphoneAgentError = error }
     }
@@ -1609,7 +1635,7 @@ struct PeerDisplay: Identifiable, Equatable {
         case "status": refreshSources()
         case "driver.install": installDriver()
         case "microphone.agent.stop":
-            do { try await MicrophoneAgentStatus.service.unregister() }
+            do { try await performServiceOperation { try MicrophoneAgentStatus.service.unregister() } }
             catch { problem = "无法停止后台麦克风服务：\(error.localizedDescription)" }
         case "pair.start":
             beginPairing()
@@ -1666,13 +1692,25 @@ struct PeerDisplay: Identifiable, Equatable {
         }
     }
 
-    func setLoginEnabled(_ value: Bool) {
-        do {
-            if value { try SMAppService.mainApp.register() }
-            else { try SMAppService.mainApp.unregister() }
-            loginEnabled = SMAppService.mainApp.status == .enabled
-            if value && !loginEnabled { errorMessage = "登录启动需要在系统设置的“登录项”中批准。" }
-        } catch { errorMessage = "无法更改登录启动：\(error.localizedDescription)" }
+    func updateLoginItem(_ enabled: Bool? = nil) {
+        guard !loginItemBusy else { return }
+        loginItemBusy = true
+        Task {
+            defer { loginItemBusy = false }
+            do {
+                loginEnabled = try await performServiceOperation {
+                    let service = SMAppService.mainApp
+                    if let enabled {
+                        if enabled { try service.register() }
+                        else { try service.unregister() }
+                    }
+                    return service.status == .enabled
+                }
+                if enabled == true && !loginEnabled {
+                    errorMessage = "登录启动需要在系统设置的“登录项”中批准。"
+                }
+            } catch { errorMessage = "无法更改登录启动：\(error.localizedDescription)" }
+        }
     }
 
     func quit() {
