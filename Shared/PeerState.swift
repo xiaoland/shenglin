@@ -47,9 +47,27 @@ public enum NetworkScope: String, Codable, CaseIterable, Sendable {
 public enum SpaceMode: String, Codable, CaseIterable, Hashable {
     case nearbyOrWiFi
     case nearbyAndWiFi
+    case bluetoothOnly
+    case networkOnly
+
+    public var title: String {
+        switch self {
+        case .nearbyOrWiFi: L("Bluetooth or network")
+        case .nearbyAndWiFi: L("Bluetooth and network")
+        case .bluetoothOnly: L("Bluetooth only")
+        case .networkOnly: L("Network only")
+        }
+    }
+
+    public var requiresBluetooth: Bool { self == .nearbyAndWiFi || self == .bluetoothOnly }
+
+    fileprivate func evidence(_ ble: Bool, _ network: Bool) -> (Bool, Bool) {
+        (self != .networkOnly && ble, self != .bluetoothOnly && network)
+    }
 
     public func allows(ble: Bool, wifi: Bool) -> Bool {
-        spacePredicate(requireBoth: self == .nearbyAndWiFi, ble: ble, network: wifi)
+        let (bluetooth, network) = evidence(ble, wifi)
+        return spacePredicate(requireBoth: self == .nearbyAndWiFi, ble: bluetooth, network: network)
     }
 }
 
@@ -63,7 +81,8 @@ public struct SpaceGate {
     public mutating func allows(_ mode: SpaceMode, ble: Bool, wifi: Bool, at now: Int64) -> Bool {
         let gate = RustSpaceGate()
         gate.loadSnapshot(last: lastAllowedAt)
-        let allowed = gate.allows(requireBoth: mode == .nearbyAndWiFi, ble: ble, network: wifi, now: now)
+        let (bluetooth, network) = mode.evidence(ble, wifi)
+        let allowed = gate.allows(requireBoth: mode == .nearbyAndWiFi, ble: bluetooth, network: network, now: now)
         lastAllowedAt = gate.snapshot()
         return allowed
     }

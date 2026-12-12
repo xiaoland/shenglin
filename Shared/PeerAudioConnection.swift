@@ -145,7 +145,16 @@ public final class PeerAudioConnection: @unchecked Sendable {
         try start(NWConnection(to: selected, using: parameters))
     }
 
-    private func authenticate(_ peer: PairedPeer) throws {
+    func connectControl(_ peer: PairedPeer) throws {
+        guard peer.platform == .ipad, let address = peer.audioAddress,
+              let number = address.controlPort, number > 0, let port = NWEndpoint.Port(rawValue: number)
+        else { throw audioFailure(L("Device port not set")) }
+        try start(NWConnection(host: .init(address.host), port: port, using: tcp))
+        try authenticate(peer, service: "coordination")
+    }
+
+    private func authenticate(_ peer: PairedPeer, service: String? = nil) throws {
+        let domain = service ?? kind.rawValue
         let hello = try readJSONLine()
         guard hello["version"] as? Int == 1, let raw = hello["nonce"] as? String,
               let server = Data(base64Encoded: raw), server.count == 32 else { throw audioFailure(L("Invalid audio protocol version or challenge")) }
@@ -153,11 +162,11 @@ public final class PeerAudioConnection: @unchecked Sendable {
         tx = try audioSessionKey(key: peer.key, serverNonce: server, clientNonce: client, role: peer.localRole.rawValue)
         rx = try audioSessionKey(key: peer.key, serverNonce: server, clientNonce: client, role: peer.localRole.remote.rawValue)
         try write(JSONSerialization.data(withJSONObject: ["nonce": client.base64EncodedString(),
-            "proof": authenticationSign(message: "\(kind.rawValue)-open|1", key: tx)]) + Data([10]))
+            "proof": authenticationSign(message: "\(domain)-open|1", key: tx)]) + Data([10]))
         let proof = try readJSONLine()
         guard let signature = proof["proof"] as? String,
-              authenticationMatches(supplied: signature, expected: authenticationSign(message: "\(kind.rawValue)-ready|1", key: rx)) else {
-            throw audioFailure(L("%@ authentication failed", kind.label))
+              authenticationMatches(supplied: signature, expected: authenticationSign(message: "\(domain)-ready|1", key: rx)) else {
+            throw audioFailure(L("%@ authentication failed", service == nil ? kind.label : L("Device")))
         }
     }
 
@@ -239,6 +248,16 @@ public final class PeerAudioConnection: @unchecked Sendable {
                 throw audioFailure(L("Audio is restricted to LAN connections"))
             }
         }
+        try proveIdentity(peer, domain: kind.rawValue)
+    }
+
+    func acceptControl(_ candidate: NWConnection, peer: PairedPeer) throws {
+        guard peer.platform == .mac, peer.directControlPort != nil else { throw audioFailure(L("Direct connections are not allowed")) }
+        try start(candidate)
+        try proveIdentity(peer, domain: "coordination")
+    }
+
+    private func proveIdentity(_ peer: PairedPeer, domain: String) throws {
         let server = Data((0..<32).map { _ in UInt8.random(in: .min ... .max) })
         try write(JSONSerialization.data(withJSONObject: ["version": 1, "nonce": server.base64EncodedString()]) + Data([10]))
         let hello = try readJSONLine()
@@ -246,10 +265,10 @@ public final class PeerAudioConnection: @unchecked Sendable {
               let proof = hello["proof"] as? String else { throw audioFailure(L("Invalid audio authentication message")) }
         tx = try audioSessionKey(key: peer.key, serverNonce: server, clientNonce: client, role: peer.localRole.rawValue)
         rx = try audioSessionKey(key: peer.key, serverNonce: server, clientNonce: client, role: peer.localRole.remote.rawValue)
-        guard authenticationMatches(supplied: proof, expected: authenticationSign(message: "\(kind.rawValue)-open|1", key: rx)) else {
-            throw audioFailure(L("%@ authentication failed", kind.label))
+        guard authenticationMatches(supplied: proof, expected: authenticationSign(message: "\(domain)-open|1", key: rx)) else {
+            throw audioFailure(L("%@ authentication failed", domain == "coordination" ? L("Device") : kind.label))
         }
-        try write(JSONSerialization.data(withJSONObject: ["proof": authenticationSign(message: "\(kind.rawValue)-ready|1", key: tx)]) + Data([10]))
+        try write(JSONSerialization.data(withJSONObject: ["proof": authenticationSign(message: "\(domain)-ready|1", key: tx)]) + Data([10]))
     }
 
     public func send(_ frame: Data) throws {

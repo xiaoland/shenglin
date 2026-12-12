@@ -5,8 +5,10 @@ import UniformTypeIdentifiers
 @MainActor final class ShenglinAppDelegate: NSObject, NSApplicationDelegate {
     let model = AppModel()
     private var mainWindow: NSWindow?
+    private var statusItem: StatusItemController?
     func applicationDidFinishLaunching(_ notification: Notification) {
         model.start()
+        statusItem = StatusItemController(model: model) { [weak self] in self?.showMainWindow() }
         if NSApp.isActive { showMainWindow() }
     }
     func applicationDidBecomeActive(_ notification: Notification) {
@@ -49,18 +51,9 @@ import UniformTypeIdentifiers
     }
 
     var body: some Scene {
-        MenuBarExtra {
-            QuickPanel(model: delegate.model, showMainWindow: delegate.showMainWindow)
-                .frame(width: 340)
-                .onAppear { delegate.model.refreshSources() }
-        } label: {
-            MenuBarStatus(model: delegate.model)
-        }
-        .menuBarExtraStyle(.window)
-
         Settings {
             SettingsPanel(model: delegate.model)
-                .frame(width: 600, height: 650)
+                .frame(width: 724, height: 590)
             .onAppear { delegate.model.refreshSources() }
         }
 
@@ -72,91 +65,7 @@ import UniformTypeIdentifiers
     }
 }
 
-private struct MenuBarStatus: View {
-    @ObservedObject var model: AppModel
-    private static let templateIcon: NSImage? = {
-        guard let image = Bundle.main.image(forResource: "MenuBarIcon") else { return nil }
-        image.isTemplate = true
-        return image
-    }()
-
-    var body: some View {
-        Group {
-            if model.iconName == "waveform" || model.iconName == "waveform.circle.fill" {
-                if let icon = Self.templateIcon {
-                    Image(nsImage: icon)
-                        .resizable()
-                        .frame(width: 18, height: 18)
-                        .overlay(alignment: .bottomTrailing) {
-                            if model.inputState.localRecording {
-                                Circle().fill(.primary).frame(width: 4, height: 4).offset(x: 2, y: 2)
-                            }
-                        }
-                } else {
-                    Image(systemName: model.iconName)
-                }
-            } else {
-                Image(systemName: model.iconName)
-            }
-        }
-        .accessibilityLabel(L("Shenglin: %@", model.coordinationStatus))
-    }
-}
-
-private struct QuickPanel: View {
-    @ObservedObject var model: AppModel
-    let showMainWindow: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(L("Shenglin")).font(.headline)
-                Spacer()
-                Button(L("Open Main Window…"), action: showMainWindow)
-            }
-            Text(model.coordinationStatus).foregroundStyle(.secondary)
-            Divider()
-            Toggle(isOn: Binding(get: { model.enabled }, set: model.setEnabled)) {
-                Text(L("Auto Coordination")).frame(maxWidth: .infinity, alignment: .leading)
-            }
-            Toggle(isOn: Binding(get: { model.localDuckingEnabled }, set: model.setLocalDuckingEnabled)) {
-                Text(L("Local Coordination")).frame(maxWidth: .infinity, alignment: .leading)
-            }
-                .disabled(!model.enabled)
-                .help(L("Keep audio from apps using the microphone and lower other apps. Use the extension to include individual tabs."))
-            if let error = model.inputError {
-                Text(error).font(.caption).foregroundStyle(.red)
-            } else if model.localInputActive {
-                Label(L("Recording on this device"), systemImage: "mic.fill")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            let microphones = model.sources.filter { $0.microphoneName != nil }
-            if !microphones.isEmpty {
-                Divider()
-                Text(L("Dedicated mic mute")).font(.caption).foregroundStyle(.secondary)
-                ForEach(microphones) { source in
-                    Toggle(isOn: Binding(get: { source.isMuted }, set: { _ in model.toggleMute(source) })) {
-                        Text(source.name).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .accessibilityLabel(L("Mute %@", source.name))
-                    .help(L("Mute or unmute the dedicated microphone for %@", source.name))
-                }
-            }
-            if !model.errorMessage.isEmpty {
-                Text(model.errorMessage).font(.caption).foregroundStyle(.red)
-            }
-            Divider()
-            HStack {
-                Spacer()
-                Button(L("Quit")) { model.quit() }
-            }
-        }
-        .toggleStyle(.switch)
-        .padding(16)
-    }
-}
-
-private struct VolumeTargetControl: View {
+struct VolumeTargetControl: View {
     let title: String
     @Binding var value: Double
     let onEditingChanged: (Bool) -> Void
@@ -172,9 +81,7 @@ private struct VolumeTargetControl: View {
                 Text(relative ? L("Keep %@%%", Int((value * 100).rounded())) : "\(Int((value * 100).rounded()))%")
                     .foregroundStyle(.secondary).monospacedDigit()
             }
-            Slider(value: $value, in: sliderRange, step: 0.05, onEditingChanged: onEditingChanged)
-                .labelsHidden()
-                .accessibilityLabel(relative ? L("%@ background volume", title) : title)
+            NativeSlider(title: title, value: $value, maximum: sliderRange.upperBound, editing: onEditingChanged)
                 .help(relative ? L("Adjust each app relative to its own volume. Keep 25% for a quarter of the original volume, or 100% to leave it unchanged.") : L("Maximum media volume on this device."))
         }
         .frame(maxWidth: .infinity)
@@ -191,94 +98,48 @@ private struct MainPanel: View {
         VStack(spacing: 0) {
             Form {
                 Section {
-                    Toggle(isOn: Binding(get: { model.enabled }, set: model.setEnabled)) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(L("Auto Coordination")).font(.headline)
-                            Text(model.coordinationStatus).font(.subheadline).foregroundStyle(.secondary)
+                    HStack {
+                        Text(L("My Devices")).font(.title2.weight(.semibold))
+                        Spacer()
+                        NativeButton(L("Add Device…"), symbol: "plus") {
+                            model.beginDeviceDiscovery()
+                            showingPairing = true
                         }
                     }
-                    .toggleStyle(.switch)
-                    if let error = model.inputError {
-                        Label(error, systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(.red).font(.caption)
-                    } else {
-                        Label(model.localInputActive ? L("Recording or call detected") : L("No active recordings or calls to coordinate"),
-                              systemImage: model.localInputActive ? "mic.fill" : "mic")
-                            .foregroundStyle(.secondary)
-                            .help(L("Active inputs coordinating across devices: %@. Excluded apps can still trigger local coordination.", model.inputCount))
-                    }
-                }
-                Section {
-                    VolumeTargetControl(title: L("When another device records"), value: $model.macTarget,
-                                        onEditingChanged: model.macTargetEditChanged, relative: true)
-                    Toggle(L("Local Coordination"), isOn: Binding(
-                        get: { model.localDuckingEnabled }, set: model.setLocalDuckingEnabled))
-                        .toggleStyle(.switch)
-                        .help(L("Keep audio from all apps using an input and lower other controllable apps. Browsers require the extension."))
-                    if model.localDuckingEnabled {
-                        VolumeTargetControl(title: L("When this Mac records"), value: $model.localDuckingTarget,
-                                            onEditingChanged: model.localDuckingTargetEditChanged, relative: true)
-                    }
-                    if let notice = model.outputNotice {
-                        Label(notice, systemImage: "info.circle")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                } header: {
-                    Text(L("Background app volume"))
-                } footer: {
-                    Text(L("Recording and calling apps keep their volume. Other apps play at a fraction of their usual volume."))
-                }
-                Section {
                     if model.peerDisplays.isEmpty {
-                        Text(L("Add a nearby device to start coordinating volume.")).foregroundStyle(.secondary)
+                        Text(L("Add a device to share audio or lower volume automatically.")).foregroundStyle(.secondary)
                     }
                     ForEach(model.peerDisplays) { peer in
                         PeerRow(model: model, peer: peer)
                     }
-                    Button(L("Add Device…")) {
-                        model.beginDeviceDiscovery()
-                        showingPairing = true
-                    }
-                } header: {
-                    Text(L("Devices"))
                 }
-                Section(L("Remote Speaker")) {
-                    if #available(macOS 14.2, *) {
-                        if model.speakerDriverReady {
-                            Text(L("Enable reception and grant access on the other device, then select it in System Settings → Sound → Output."))
-                            Button(L("Open Sound Settings")) {
-                                if let url = URL(string: "x-apple.systempreferences:com.apple.Sound-Settings.extension") {
-                                    NSWorkspace.shared.open(url)
-                                }
-                            }
-                            Text(model.speakerStatus).foregroundStyle(.secondary)
-                        } else {
-                            Button(L("Update Shenglin Driver…"), action: model.installDriver).disabled(model.driverInstalling)
-                            if !model.driverInstallStatus.isEmpty {
-                                Text(model.driverInstallStatus).foregroundStyle(.secondary)
-                            }
-                        }
-                    } else {
-                        Text(L("Requires macOS 14.2 or later.")).foregroundStyle(.secondary)
+                Section {
+                    SwitchRow(L("Auto Coordination"), detail: model.coordinationStatus,
+                              isOn: Binding(get: { model.enabled }, set: model.setEnabled))
+                    if let error = model.inputError {
+                        Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+                    } else if model.localInputActive {
+                        Label(L("Recording or calling on this Mac"), systemImage: "mic.fill").foregroundStyle(.secondary)
+                    }
+                    if let notice = model.outputNotice {
+                        Label(notice, systemImage: "info.circle").foregroundStyle(.secondary)
                     }
                 }
+                SpeakerSection(model: model)
                 let microphones = model.sources.filter { $0.microphoneName != nil }
                 if !microphones.isEmpty {
-                    Section(L("Dedicated Microphone")) {
+                    Section(L("Mute microphones")) {
                         ForEach(microphones) { source in
-                            Toggle(isOn: Binding(get: { source.isMuted }, set: { _ in model.toggleMute(source) })) {
-                                HStack(spacing: 10) {
-                                    ApplicationLabel(source: source)
-                                    Spacer(minLength: 8)
-                                    Text(model.sourceActivityUnknown ? L("Usage unknown") :
-                                         source.microphoneInUse ? L("In use") : L("Idle"))
-                                        .font(.caption).foregroundStyle(.secondary)
-                                    Text(L("Mute")).foregroundStyle(.secondary)
-                                }
+                            HStack(spacing: 10) {
+                                ApplicationLabel(source: source)
+                                Spacer(minLength: 8)
+                                Text(model.sourceActivityUnknown ? L("Usage unknown") :
+                                     source.microphoneInUse ? L("In use") : L("Idle"))
+                                    .font(.callout).foregroundStyle(.secondary)
+                                NativeSwitch(L("Mute %@", source.name), isOn: Binding(
+                                    get: { source.isMuted }, set: { _ in model.toggleMute(source) })).fixedSize()
+                                    .help(model.microphoneShortcuts[source.selector]?.title ?? L("Set a shortcut in Settings"))
                             }
-                            .toggleStyle(.switch)
-                            .accessibilityLabel(L("Mute %@", source.name))
-                            .help(model.microphoneShortcuts[source.selector]?.title ?? L("Set a shortcut in Settings"))
                         }
                     }
                 }
@@ -292,8 +153,8 @@ private struct MainPanel: View {
             .formStyle(.grouped)
             Divider()
             HStack {
-                Button(L("Settings…")) { openSettings() }
-                Button(L("Diagnostics…")) { openWindow(id: "diagnostics") }
+                NativeButton(L("Settings…"), symbol: "gearshape") { openSettings() }
+                NativeButton(L("Diagnostics…"), symbol: "stethoscope") { openWindow(id: "diagnostics") }
                 Spacer()
             }
             .padding(.horizontal, 20).padding(.vertical, 12)
@@ -314,49 +175,70 @@ private struct PeerRow: View {
     let peer: PeerDisplay
     @State private var confirmingRemoval = false
     @State private var editingAudio = false
+    @State private var showingMicrophone = false
+    @State private var expanded = false
 
     var body: some View {
-        DisclosureGroup {
-            LabeledContent(L("Connection"), value: peer.link)
-            LabeledContent(L("Proximity requirements"), value: peer.spaceAllowed ? L("Met") : L("Not met"))
-            if !peer.pending {
-                if peer.supportsAudio {
-                    Button(L("Direct Audio…")) { editingAudio = true }
-                        .sheet(isPresented: $editingAudio) { AudioAddressSheet(model: model, peer: peer) }
-                }
-                Button(L("Unpair"), role: .destructive) { confirmingRemoval = true }
-                    .confirmationDialog(L("Unpair %@?", peer.name), isPresented: $confirmingRemoval) {
-                        Button(L("Unpair"), role: .destructive) { model.removePeer(peer.id) }
-                        Button(L("Keep Paired"), role: .cancel) {}
-                    } message: { Text(L("Coordination will stop for this device only.")) }
-            }
+        DisclosureGroup(isExpanded: $expanded) {
             if peer.pending {
                 Text(L("Code verified. Coordination will start once the connection is confirmed.")).foregroundStyle(.secondary)
-            }
-            if let target = model.padPeerDisplays.first(where: { $0.id == peer.id }) {
-                if target.targetKnown {
-                    VolumeTargetControl(title: L("Device volume limit"), value: Binding(
-                        get: { model.padPeerDisplays.first(where: { $0.id == peer.id })?.target ?? target.target },
-                        set: { model.setPadTarget(peer.id, value: $0) }),
-                        onEditingChanged: { model.padTargetEditChanged(peer.id, $0) })
-                } else {
-                    LabeledContent(L("Device volume limit"), value: L("Available when connected"))
-                }
             } else {
-                Text(L("Adjust the volume limit in Shenglin on that device.")).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 11) {
+                    if peer.platform == .ipad {
+                        SwitchRow(L("Let this iPad lower volume remotely"), detail: L("When the iPad records, lower background volume here. To lower iPad volume when this Mac records, allow this Mac on the iPad."),
+                                  isOn: Binding(get: { peer.acceptsRemote }, set: { model.setRemoteDucking($0, for: peer.id) }))
+                    }
+                    HStack {
+                        if peer.supportsAudio {
+                            NativeButton(peer.platform == .ipad ? L("Configure Direct…") : L("Direct Audio…")) { editingAudio = true }
+                                .sheet(isPresented: $editingAudio) { AudioAddressSheet(model: model, peer: peer) }
+                            NativeButton(L("Mount Microphone…")) { showingMicrophone = true }
+                                .disabled(!model.virtualMicrophoneAvailable)
+                                .help(model.virtualMicrophoneAvailable ? L("Choose an authorized microphone") : L("Install the driver in Audio Devices first"))
+                                .sheet(isPresented: $showingMicrophone) {
+                                    RemoteMicrophonePanel(model: model, initialPeer: peer.id)
+                                }
+                        }
+                        Spacer()
+                        NativeButton(L("Unpair…"), flat: true, destructive: true) { confirmingRemoval = true }
+                            .confirmationDialog(L("Unpair %@?", peer.name), isPresented: $confirmingRemoval) {
+                                Button(L("Unpair"), role: .destructive) { model.removePeer(peer.id) }
+                                Button(L("Keep Paired"), role: .cancel) {}
+                            } message: { Text(L("Coordination will stop for this device only.")) }
+                    }
+                    if let target = model.padPeerDisplays.first(where: { $0.id == peer.id }), target.connected || !peer.direct {
+                        if target.targetKnown {
+                            VolumeTargetControl(title: L("Device volume limit"), value: Binding(
+                                get: { model.padPeerDisplays.first(where: { $0.id == peer.id })?.target ?? target.target },
+                                set: { model.setPadTarget(peer.id, value: $0) }),
+                                onEditingChanged: { model.padTargetEditChanged(peer.id, $0) })
+                        } else {
+                            LabeledContent(L("Device volume limit"), value: L("Available when connected"))
+                        }
+                    } else {
+                        Text(L("Adjust the volume limit in Shenglin on that device.")).font(.callout).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.leading, 16).padding(.vertical, 6)
             }
         } label: {
             HStack {
-                Text(peer.name).lineLimit(2)
+                Image(systemName: peer.platform.symbol).font(.title3).frame(width: 24)
+                    .foregroundStyle(peer.connected ? Color.teal : .secondary)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(peer.name).fontWeight(.medium).lineLimit(1)
+                    Text(peer.connected ? L("Connected · %@", peer.route) : peer.route)
+                        .font(.callout).foregroundStyle(.secondary)
+                }.padding(.vertical, 3)
                 Spacer(minLength: 10)
-                Text(peer.summary).font(.subheadline).foregroundStyle(.secondary)
+                Text(peer.activity(enabled: model.enabled)).font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: true, vertical: false)
             }
         }
     }
 }
 
-private struct ApplicationLabel: View {
+struct ApplicationLabel: View {
     let source: SourceCandidate
     @State private var icon: NSImage?
 
@@ -364,7 +246,7 @@ private struct ApplicationLabel: View {
         HStack(spacing: 8) {
             Group {
                 if let icon { Image(nsImage: icon).resizable() }
-                else { Image(systemName: "app").resizable() }
+                else { Image(systemName: source.microphone?.remoteSource == nil ? "mic" : "mic.and.signal.meter").foregroundStyle(.secondary) }
             }
             .frame(width: 24, height: 24).accessibilityHidden(true)
             Text(source.name).lineLimit(2)
@@ -378,134 +260,7 @@ private struct ApplicationLabel: View {
     }
 }
 
-private struct SettingsPanel: View {
-    @ObservedObject var model: AppModel
-    @State private var showingAppPicker = false
-    @State private var addingMicrophone = false
-    @State private var showingIPadInstaller = false
-    @State private var showingRemoteMicrophone = false
-
-    var body: some View {
-        Form {
-            Section(L("General")) {
-                Toggle(L("Open at login"), isOn: Binding(get: { model.loginEnabled }, set: { model.updateLoginItem($0) }))
-                    .disabled(model.loginItemBusy)
-                    .help(model.loginItemBusy ? L("Waiting for the login item status") : L("Start Shenglin when you log in to your Mac"))
-                Picker(L("Network"), selection: Binding(get: { model.networkScope }, set: model.setNetworkScope)) {
-                    Text(L("Same Wi-Fi")).tag(NetworkScope.wifi)
-                    Text(L("Same LAN")).tag(NetworkScope.lan)
-                }
-                Picker(L("Bluetooth requirement"), selection: Binding(get: { model.spaceMode }, set: model.setSpaceMode)) {
-                    Text(L("Bluetooth or selected network")).tag(SpaceMode.nearbyOrWiFi)
-                    Text(L("Bluetooth and selected network")).tag(SpaceMode.nearbyAndWiFi)
-                }
-                Text(L("Same Wi-Fi requires both devices to authenticate over Wi-Fi. LAN also allows Ethernet. Strict mode also requires Bluetooth proximity verification."))
-                    .font(.caption).foregroundStyle(.secondary)
-                if model.macPeerDisplays.contains(where: { $0.platform == .mac }) && model.spaceMode == .nearbyAndWiFi {
-                    Text(L("Bluetooth verification between Macs is unavailable. Macs cannot coordinate with each other in strict mode."))
-                        .font(.caption).foregroundStyle(.orange)
-                }
-            }
-            Section {
-                DisclosureGroup(L("Excluded apps: %@", model.sources.filter(\.isExcluded).count)) {
-                    ForEach(model.sources) { source in
-                        Toggle(isOn: Binding(get: { source.isExcluded }, set: { _ in model.toggleExclusion(source) })) {
-                            HStack {
-                                ApplicationLabel(source: source)
-                                Spacer()
-                                if source.isActive {
-                                    Text(L("Recording")).font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                        .accessibilityLabel(L("Exclude %@", source.name))
-                        .help(source.selector)
-                    }
-                }
-                HStack {
-                    Button(L("Add Exclusion…")) { addingMicrophone = false; showingAppPicker = true }
-                    Button(L("Refresh Apps")) { model.refreshSources() }
-                }
-            } header: {
-                Text(L("Excluded Apps"))
-            } footer: {
-                Text(L("Recording in these apps will not lower volume on other devices. Local coordination still applies."))
-            }
-            Section {
-                if model.virtualMicrophoneAvailable {
-                    ForEach(model.sources.filter { $0.microphone != nil }) { source in
-                        if let device = source.microphone {
-                            MicrophoneConfiguration(model: model, source: source, device: device)
-                        }
-                    }
-                    Button(L("Add App…")) { addingMicrophone = true; showingAppPicker = true }
-                    Button(L("Mount Remote Mic…")) { showingRemoteMicrophone = true }
-                } else {
-                    Button(L("Install Driver…")) { model.installDriver() }.disabled(model.driverInstalling)
-                }
-                if !model.driverInstallStatus.isEmpty {
-                    Text(model.driverInstallStatus).font(.caption).foregroundStyle(.secondary)
-                }
-                if model.virtualMicrophoneAvailable {
-                    DisclosureGroup(L("Driver")) {
-                        Text(L("Driver installed")).foregroundStyle(.secondary)
-                        Button(L("Reinstall Driver…")) { model.installDriver() }.disabled(model.driverInstalling)
-                    }
-                }
-            } header: {
-                Text(L("Dedicated Microphone"))
-            } footer: {
-                Text(L("Add a microphone for each app you want to mute independently, then select it as the input in that app."))
-            }
-            if model.virtualMicrophoneAvailable {
-                Section(L("Keyboard Shortcuts")) {
-                    Toggle(L("Also send the shortcut to the active app"), isOn: Binding(
-                        get: { model.sharedShortcutEnabled }, set: model.setSharedShortcutEnabled))
-                    if model.sharedShortcutEnabled {
-                        if let status = model.sharedShortcutStatus {
-                            Text(status).font(.caption).foregroundStyle(.secondary)
-                        }
-                        if !model.sharedShortcutActive && !model.microphoneShortcuts.isEmpty {
-                            Button(L("Check Access Again")) { model.retrySharedShortcutAuthorization() }
-                        }
-                    }
-                    if !model.shortcutMessage.isEmpty {
-                        Text(model.shortcutMessage).font(.caption).foregroundStyle(.orange)
-                    }
-                }
-            }
-            Section(L("Browser Coordination")) {
-                Button(L("Set Up Browser Extension…"), action: model.installBrowserAdapter)
-                Text(L("Open the extension on each tab. Select “Call” before starting Voice, or “Background” for other audio. Select again after reloading a tab."))
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Section(L("iPad Installation")) {
-                Button(L("Install on iPad…")) { showingIPadInstaller = true }
-            }
-            if !model.errorMessage.isEmpty {
-                Section {
-                    Text(model.errorMessage).font(.caption).foregroundStyle(.red).textSelection(.enabled)
-                }
-            }
-        }
-        .formStyle(.grouped)
-        .sheet(isPresented: $showingRemoteMicrophone) {
-            RemoteMicrophonePanel(model: model)
-        }
-        .sheet(isPresented: $showingIPadInstaller) {
-            IPadInstallationPanel(model: model.iPadInstallation)
-        }
-        .fileImporter(isPresented: $showingAppPicker, allowedContentTypes: [.applicationBundle]) { result in
-            switch result {
-            case .success(let url): model.addApp(url, microphone: addingMicrophone)
-            case .failure(let error): model.errorMessage = L("Could not select the app: %@", error.localizedDescription)
-            }
-        }
-        .onDisappear { model.cancelShortcutRecording() }
-    }
-}
-
-private struct MicrophoneConfiguration: View {
+struct MicrophoneConfiguration: View {
     @ObservedObject var model: AppModel
     let source: SourceCandidate
     let device: DedicatedMicrophone
@@ -518,20 +273,19 @@ private struct MicrophoneConfiguration: View {
                            source.microphoneInUse ? L("In use") : L("Idle"))
             if source.isExcluded { Text(L("Excluded from cross-device coordination")).foregroundStyle(.secondary) }
             if device.remoteSource != nil {
-                Picker(L("Input gain"), selection: Binding(
-                    get: { device.inputGain },
-                    set: { model.setMicrophoneGain(source.selector, gain: $0) }
-                )) {
-                    ForEach(MicrophoneGain.values, id: \.self) { gain in
-                        Text(gain == 1 ? L("Original (1×)") : L("%@×", Int(gain))).tag(gain)
-                    }
+                HStack {
+                    Text(L("Input gain"))
+                    Spacer()
+                    NativePicker(label: L("Input gain"), options: MicrophoneGain.values,
+                                 selection: Binding(get: { device.inputGain }, set: { model.setMicrophoneGain(source.selector, gain: $0) }),
+                                 title: { $0 == 1 ? L("Original (1×)") : L("%@×", Int($0)) }).frame(width: 120)
                 }
             }
             HStack {
                 Text(model.microphoneSourceDescription(device)).foregroundStyle(.secondary)
                 Spacer()
                 if device.remoteSource == nil {
-                    Button(L("Change Source…")) { model.changeMicrophoneSource(source) }
+                    NativeButton(L("Change Input…")) { model.changeMicrophoneSource(source) }
                         .disabled(model.sourceActivityUnknown || source.microphoneInUse)
                 }
             }
@@ -539,18 +293,18 @@ private struct MicrophoneConfiguration: View {
                 Text(model.recordingShortcutFor == source.selector ? L("Press a shortcut or Esc to cancel") :
                      L("Shortcut: %@", model.microphoneShortcuts[source.selector]?.title ?? L("Not set")))
                 Spacer()
-                Button(model.recordingShortcutFor == source.selector ? L("Cancel") : L("Record…")) {
+                NativeButton(model.recordingShortcutFor == source.selector ? L("Cancel") : L("Record…")) {
                     if model.recordingShortcutFor == source.selector { model.cancelShortcutRecording() }
                     else { model.recordShortcut(for: source) }
                 }
                 if model.microphoneShortcuts[source.selector] != nil {
-                    Button(L("Clear")) { model.clearShortcut(for: source.selector) }
+                    NativeButton(L("Clear")) { model.clearShortcut(for: source.selector) }
                 }
             }
             if let warning = model.microphoneShortcuts[source.selector]?.systemShortcutWarning {
                 Text(warning).font(.caption).foregroundStyle(.orange)
             }
-            Button(L("Remove Dedicated Microphone"), role: .destructive) { model.removeMicrophone(source) }
+            NativeButton(L("Remove Dedicated Microphone"), destructive: true) { model.removeMicrophone(source) }
                 .disabled(model.sourceActivityUnknown || source.microphoneInUse)
         } label: {
             ApplicationLabel(source: source)
@@ -573,7 +327,7 @@ private struct DiagnosticsPanel: View {
                     LabeledContent(L("Proximity requirements"), value: model.spaceStatus)
                     LabeledContent(L("Last volume change"), value: model.lastAction)
                     ForEach(model.peerDisplays) { peer in
-                        LabeledContent(peer.name, value: "\(peer.link) · \(peer.summary)")
+                        LabeledContent(peer.name, value: "\(peer.route) · \(peer.activity(enabled: model.enabled))")
                     }
                     if let error = model.inputError {
                         Text(error).font(.caption).foregroundStyle(.red)

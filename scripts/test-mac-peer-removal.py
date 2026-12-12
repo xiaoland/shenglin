@@ -14,6 +14,9 @@ final class Probe {
  var savedMacPeers=[Peer](), padSessions=[String:Peer]()
  var macWifiPeers=[String:Link](),directBLEPeers=[String:Link]()
  var directBLEVerified=Set<String>(),macPeerVerified=Set<String>(),macPeerWiFiEvidence=Set<String>(),macPeerAllowed=Set<String>()
+ var remoteAllowed=Set<String>(),directConfigured=Set<String>()
+ var controlLinks=[String:Link]()
+ func clearRemoteDemand(_ id:String){}
  var macPeerGates=[String:Bool]()
  var errorMessage:String?,lastAction="before",macPeerCount=2,directMacCount=2
  let peerLedger=Ledger()
@@ -27,9 +30,13 @@ let p=Probe(), android=Peer(key:Data([1])), pad=Peer(key:Data([2]))
 let a=p.sourceID(for:android.key),i=p.sourceID(for:pad.key), al=Link(),il=Link()
 p.savedMacPeers=[android];p.padSessions=[i:pad];p.macWifiPeers=[a:al,i:il]
 p.directBLEVerified=[a,i];p.macPeerVerified=[a,i];p.macPeerAllowed=[a,i]
+let control=Link()
+p.controlLinks=[a:control];p.remoteAllowed=[a];p.directConfigured=[a]
 MacCredentials.fail=true;p.removePeer(a)
 assert(p.savedMacPeers.count==1 && !al.stopped && p.peerLedger.removed.isEmpty && p.lastAction=="before")
+assert(!control.stopped && p.remoteAllowed.contains(a))
 MacCredentials.fail=false;p.removePeer(a)
+assert(control.stopped && p.remoteAllowed.isEmpty && p.directConfigured.isEmpty)
 assert(p.savedMacPeers.isEmpty && al.stopped && !il.stopped && p.padSessions[i] != nil)
 assert(p.directBLEVerified == [i] && p.macPeerAllowed == [i] && p.peerLedger.removed == [a])
 print("Mac peer removal boundaries passed")

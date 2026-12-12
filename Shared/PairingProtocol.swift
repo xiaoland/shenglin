@@ -63,6 +63,9 @@ public struct PairedPeer: Codable, Sendable {
     public var speakerShared: Bool?
     /// On the sharing device, the two ports reserved for this Mac. Nil keeps LAN-only access.
     public var directAudioPort: UInt16?
+    /// Separate opt-in. Older media grants never start a control listener.
+    public var directControlPort: UInt16?
+    public var remoteDucking: Bool?
     /// On the Mac, the address to use for this specific pairing.
     public var audioAddress: DirectAudioAddress?
 
@@ -80,16 +83,22 @@ public struct PairedPeer: Codable, Sendable {
 
 public struct DirectAudioAddress: Codable, Equatable, Sendable {
     public static let firstPort: UInt16 = 42470
+    public static let firstControlPort: UInt16 = 42469
     public let host: String
+    public let controlPort: UInt16?
     public let microphonePort: UInt16
     public let speakerPort: UInt16
 
-    public init(host: String, microphonePort: UInt16 = firstPort, speakerPort: UInt16 = firstPort + 1) throws {
+    public init(host: String, microphonePort: UInt16 = firstPort, speakerPort: UInt16 = firstPort + 1, controlPort: UInt16? = nil) throws {
         var name = host.trimmingCharacters(in: .whitespacesAndNewlines)
         if name.first == "[", name.last == "]", name.contains(":") { name = String(name.dropFirst().dropLast()) }
         guard Self.valid(name), microphonePort != 0, speakerPort != 0, microphonePort != speakerPort else {
             throw NSError(domain: "ShenglinAudio", code: 1, userInfo: [NSLocalizedDescriptionKey: L("Enter an IP address or hostname and two different ports (1–65535)")])
         }
+        if let port = controlPort, port == 0 || port == microphonePort || port == speakerPort {
+            throw NSError(domain: "ShenglinAudio", code: 1, userInfo: [NSLocalizedDescriptionKey: L("Choose a device port from 1 to 65535 that differs from the audio ports.")])
+        }
+        self.controlPort = controlPort
         self.host = name
         self.microphonePort = microphonePort
         self.speakerPort = speakerPort

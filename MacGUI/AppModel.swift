@@ -37,6 +37,7 @@ struct PadPeerDisplay: Identifiable, Equatable {
     let spaceAllowed: Bool
     let target: Double
     let targetKnown: Bool
+    var bluetooth = false
 }
 
 struct PeerDisplay: Identifiable, Equatable {
@@ -44,15 +45,40 @@ struct PeerDisplay: Identifiable, Equatable {
     let name: String
     let status: String
     let link: String
-    let connected: Bool
+    var connected: Bool
     let spaceAllowed: Bool
     let pending: Bool
     var supportsAudio = true
+    var platform: PeerPlatform = .ipad
+    var bluetooth = false
+    var direct = false
+    var directConfigured = false
+    var acceptsRemote = false
+    var remoteAccepts = false
 
-    var summary: String {
+    var route: String {
         if pending { return L("Verifying pairing") }
-        if spaceAllowed { return connected ? L("Ready") : L("Reconnection grace period") }
-        return connected ? L("Waiting for proximity requirements") : L("Waiting to connect")
+        if direct { return L("Direct") }
+        if !connected {
+            if directConfigured { return L("Retrying direct connection") }
+            return platform == .ipad ? L("Disconnected · No direct address") : L("Disconnected")
+        }
+        return bluetooth ? L("Bluetooth") : L("LAN")
+    }
+
+    func activity(enabled: Bool) -> String {
+        if pending { return L("Awaiting confirmation") }
+        if !enabled { return L("Paused") }
+        if !connected { return spaceAllowed ? L("Reconnecting") : L("Paired") }
+        if direct && !spaceAllowed {
+            switch (acceptsRemote, remoteAccepts) {
+            case (true, true): return L("Both directions")
+            case (true, false): return L("Respond here")
+            case (false, true): return L("Peer responds")
+            default: return L("Nearby only")
+            }
+        }
+        return spaceAllowed ? L("Ready") : L("Outside proximity rules")
     }
 }
 
@@ -146,6 +172,11 @@ struct PeerDisplay: Identifiable, Equatable {
     private let preferences = MacPreferences.defaults
     private let connectionLog = Logger(subsystem: "local.shenglin.mac", category: "connections")
     private let runLock: RunLock? = CommandLine.arguments.contains(where: { $0.hasPrefix("--microphone-agent") || $0 == "--browser-native-host" || $0 == "--output-validation" }) ? nil : RunLock()
+    private var controlLinks = [String: DirectCoordination]()
+    @Published private var directOnline = Set<String>()
+    @Published private var remoteReceivers = Set<String>()
+    @Published private var remoteAllowed = Set<String>()
+    @Published private var directConfigured = Set<String>()
     private var padSessions = [String: PadPeerSession]()
     private var macPairServer: MacPairServer?
     private var macPairClient: MacPairClient?
@@ -193,20 +224,28 @@ struct PeerDisplay: Identifiable, Equatable {
         (padPeerDisplays.map {
             PeerDisplay(id: $0.id, name: $0.name, status: $0.status, link: $0.link,
                         connected: $0.connected, spaceAllowed: $0.spaceAllowed,
-                        pending: pendingKey.map { sourceID(for: $0) } == $0.id)
+                        pending: pendingKey.map { sourceID(for: $0) } == $0.id, bluetooth: $0.bluetooth)
         } + macPeerDisplays.map {
             PeerDisplay(id: $0.id, name: $0.name, status: $0.status,
                         link: "\($0.platform.displayName) · \($0.link)",
-                        connected: $0.connected, spaceAllowed: $0.spaceAllowed, pending: $0.pending, supportsAudio: $0.platform != .mac)
-        })
+                        connected: $0.connected, spaceAllowed: $0.spaceAllowed, pending: $0.pending, supportsAudio: $0.platform != .mac, platform: $0.platform, bluetooth: $0.bleAuthenticated)
+        }).map { item in
+            var row = item
+            row.direct = directOnline.contains(row.id)
+            row.directConfigured = directConfigured.contains(row.id)
+            row.connected = row.connected || row.direct
+            row.acceptsRemote = remoteAllowed.contains(row.id)
+            row.remoteAccepts = remoteReceivers.contains(row.id)
+            return row
+        }
             .sorted { $0.name == $1.name ? $0.id < $1.id :
                 $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
     var connection: String {
-        let statuses = padPeerDisplays.map(\.status) + macPeerDisplays.map(\.status)
-        return statuses.isEmpty ? L("No devices paired") : statuses.joined(separator: " · ")
+        let statuses = peerDisplays.map { $0.direct ? "\($0.name) · \($0.route) · \($0.activity(enabled: enabled))" : $0.status }
+        return statuses.isEmpty ? L("No devices paired") : statuses.joined(separator: "；")
     }
-    var isConnected: Bool { padPeerDisplays.contains(where: \.connected) || directMacCount > 0 }
+    var isConnected: Bool { peerDisplays.contains(where: \.connected) }
     private func nativePIDs(_ pids: Set<pid_t>) -> Set<pid_t> {
         Set(pids.filter { let identities = sourceIdentities(pid: $0); return !identities.isEmpty && !isBrowser(identities) })
     }
@@ -219,10 +258,11 @@ struct PeerDisplay: Identifiable, Equatable {
     var coordinationStatus: String {
         if !enabled { return L("Auto Coordination paused") }
         let peers = peerDisplays.filter { !$0.pending }
-        let ready = peers.filter { $0.connected && $0.spaceAllowed }.count
+        let ready = peers.filter { $0.connected && ($0.spaceAllowed || ($0.direct && ($0.acceptsRemote || $0.remoteAccepts))) }.count
         if ready > 0 { return L("Devices ready: %@", ready) }
         if pairingPendingActivation { return L("Verifying new pairing") }
         if peers.isEmpty { return localDuckingEnabled ? L("Local Coordination is on") : L("No devices added") }
+        if peers.contains(where: \.direct) { return L("Nearby only") }
         if peers.contains(where: \.spaceAllowed) { return L("Waiting for devices to reconnect") }
         return peers.contains(where: \.connected) ? L("Waiting for proximity requirements") : L("Waiting for devices to connect")
     }
@@ -326,6 +366,7 @@ struct PeerDisplay: Identifiable, Equatable {
                             errorMessage: String?, generation: Int) {
         guard generation == credentialLoadGeneration else { return }
         startMacPeers()
+        for peer in peers where peer.platform == .ipad { configureDirect(peer) }
         for peer in peers where peer.platform == .ipad && peer.transport == nil { startPadPeer(peer) }
         if let pending {
             pendingKey = pending.key
@@ -361,7 +402,7 @@ struct PeerDisplay: Identifiable, Equatable {
                                   link: link,
                                   connected: session.bleReachable || session.wifiVerified,
                                   spaceAllowed: session.spaceAllowed, target: session.target,
-                                  targetKnown: session.targetKnown)
+                                  targetKnown: session.targetKnown, bluetooth: session.bleReachable)
         }.sorted { (left: PadPeerDisplay, right: PadPeerDisplay) in
             let order = left.name.localizedCaseInsensitiveCompare(right.name)
             return order == .orderedSame ? left.id < right.id : order == .orderedAscending
@@ -468,6 +509,10 @@ struct PeerDisplay: Identifiable, Equatable {
         do { try MacCredentials.removePeer(key) }
         catch { errorMessage = L("Could not unpair: %@", error.localizedDescription); return }
         // Persist first: a Keychain failure must leave the live relationship intact.
+        controlLinks.removeValue(forKey: id)?.stop()
+        remoteAllowed.remove(id)
+        directConfigured.remove(id)
+        clearRemoteDemand(id)
         savedMacPeers.removeAll { $0.key == key }
         removePadSession(for: key)
         macWifiPeers.removeValue(forKey: id)?.stop()
@@ -695,7 +740,7 @@ struct PeerDisplay: Identifiable, Equatable {
             let id = sourceID(for: peer.key)
             return MacPeerDisplay(id: id, name: peer.name,
                 authenticated: macPeerVerified.contains(id), spaceAllowed: next.contains(id),
-                pending: pendingMacIDs.contains(id), platform: peer.platform, requiresBLE: spaceMode == .nearbyAndWiFi && !directBLEVerified.contains(id) && !next.contains(id),
+                pending: pendingMacIDs.contains(id), platform: peer.platform, requiresBLE: spaceMode.requiresBluetooth && !directBLEVerified.contains(id) && !next.contains(id),
                 bleAuthenticated: directBLEVerified.contains(id))
         }
         if displays != macPeerDisplays { macPeerDisplays = displays }
@@ -748,11 +793,12 @@ struct PeerDisplay: Identifiable, Equatable {
     }
 
     private func receivePeerState(_ update: PeerQuietUpdate, key: Data,
-                                  expectedOrigin: String, allowed: Bool) -> String {
+                                  expectedOrigin: String, allowed: Bool, direct: Bool = false) -> String {
         let now = Int64(Date().timeIntervalSince1970)
         guard enabled && !quitting else { return "paused" }
         guard allowed else { return "outsideSpace" }
-        let source = sourceID(for: key)
+        let id = sourceID(for: key)
+        let source = direct ? DirectCoordination.source(id) : id
         let change = peerLedger.accept(update, from: source, expectedOrigin: expectedOrigin, key: key, at: now)
         persistPeerLedger()
         if change.ended {
@@ -1723,6 +1769,7 @@ struct PeerDisplay: Identifiable, Equatable {
 
     func quit() {
         quitting = true
+        for link in controlLinks.values { link.stop() }
         cancelMacPairing()
         pairingGeneration += 1
         pairClient?.stop()
@@ -1741,5 +1788,70 @@ struct PeerDisplay: Identifiable, Equatable {
             self?.directBLEPeers.values.forEach { $0.stop() }
             NSApp.terminate(nil)
         }
+    }
+}
+
+extension AppModel {
+    func setDirectAddress(_ address: DirectAudioAddress?, for id: String) throws {
+        var peer = try audioPeer(id)
+        try MacCredentials.setAudioAddress(address, for: peer.key)
+        peer.audioAddress = address
+        if peer.platform == .ipad { configureDirect(peer) }
+    }
+
+    func setRemoteDucking(_ allowed: Bool, for id: String) {
+        do {
+            let peer = try audioPeer(id)
+            try MacCredentials.setRemoteDucking(allowed, for: peer.key)
+            if allowed { remoteAllowed.insert(id) }
+            else {
+                remoteAllowed.remove(id)
+                clearRemoteDemand(id)
+            }
+        } catch { errorMessage = L("Could not save remote coordination. %@", error.localizedDescription) }
+    }
+
+    private func clearRemoteDemand(_ id: String) {
+        let source = DirectCoordination.source(id)
+        guard peerLedger.records[source]?.validUntil != nil else { return }
+        let change = peerLedger.stopResponding(to: source, at: Int64(Date().timeIntervalSince1970))
+        persistPeerLedger()
+        if change.ended { updateOutputQuiet() }
+    }
+
+    private func configureDirect(_ peer: PairedPeer) {
+        let id = sourceID(for: peer.key)
+        controlLinks.removeValue(forKey: id)?.stop()
+        if peer.remoteDucking == true { remoteAllowed.insert(id) }
+        else { remoteAllowed.remove(id) }
+        guard peer.audioAddress?.controlPort != nil else {
+            directConfigured.remove(id)
+            clearRemoteDemand(id)
+            return
+        }
+        directConfigured.insert(id)
+        let link = DirectCoordination(peer: peer, outgoing: { [unowned self] requested in
+            let active = self.enabled && !self.quitting
+            return CoordinationFrame(acceptsRequests: active && self.remoteAllowed.contains(id),
+                                     requestedByPeer: requested && active) {
+                let quiet = self.needsQuiet
+                let known = self.inputKnown
+                guard quiet || !known else { return nil }
+                return PeerQuietUpdate(origin: peer.localRole.rawValue, revision: MacCredentials.nextSequence(),
+                                quiet: quiet, known: known,
+                                validUntil: Int64(Date().timeIntervalSince1970) + PeerTiming.leaseSeconds, key: peer.key)
+            }
+        }, incoming: { [unowned self] update in
+            guard let update else { self.clearRemoteDemand(id); return }
+            _ = self.receivePeerState(update, key: peer.key, expectedOrigin: peer.localRole.remote.rawValue,
+                                      allowed: self.remoteAllowed.contains(id), direct: true)
+        }, state: { [unowned self] online, accepts in
+            if online { self.directOnline.insert(id) }
+            else { self.directOnline.remove(id); self.clearRemoteDemand(id) }
+            if accepts { self.remoteReceivers.insert(id) }
+            else { self.remoteReceivers.remove(id) }
+        })
+        controlLinks[id] = link
+        link.start()
     }
 }

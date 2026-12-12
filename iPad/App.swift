@@ -41,7 +41,7 @@ private struct MainView: View {
         NavigationStack {
             Form {
                 Section {
-                    Toggle(L("Auto Coordination"), isOn: Binding(get: { server.enabled }, set: server.setEnabled))
+                    DeviceSwitch(L("Auto Coordination"), value: Binding(get: { server.enabled }, set: server.setEnabled))
                     Label(status.title, systemImage: status.symbol)
                         .foregroundStyle(.secondary)
                     Label(server.recordingStatus, systemImage: "mic")
@@ -53,12 +53,12 @@ private struct MainView: View {
                 }
 
                 Section {
-                    Toggle(L("Share Built-in Microphone"), isOn: Binding(get: { server.microphoneEnabled }, set: server.setMicrophoneEnabled))
+                    DeviceSwitch(L("Share Built-in Microphone"), value: Binding(get: { server.microphoneEnabled }, set: server.setMicrophoneEnabled))
                     Text(server.microphoneStatus).foregroundStyle(.secondary)
                 }
 
                 Section {
-                    Toggle(L("Use as Remote Speaker"), isOn: Binding(get: { server.speakerEnabled }, set: server.setSpeakerEnabled))
+                    DeviceSwitch(L("Use as Remote Speaker"), value: Binding(get: { server.speakerEnabled }, set: server.setSpeakerEnabled))
                     Text(server.speakerStatus).foregroundStyle(.secondary)
                 }
 
@@ -89,13 +89,24 @@ private struct MainView: View {
                     ForEach(server.pairedPeerDisplays) { peer in
                         DisclosureGroup {
                             LabeledContent(L("Connection"), value: peer.link)
-                            LabeledContent(L("Proximity requirements"), value: server.enabled ? peer.space : L("Paused"))
-                            Toggle(L("Allow microphone access"), isOn: Binding(
+                            LabeledContent(L("Automatic volume reduction"), value: server.enabled ? peer.space : L("Paused"))
+                            if peer.canSendToSpeaker {
+                                DeviceSwitch(L("Allow direct connections"), value: Binding(
+                                    get: { peer.directControlPort != nil },
+                                    set: { server.changeCoordination(peer.id, direct: $0) }))
+                                if let port = peer.directControlPort {
+                                    Text(L("Device TCP %@ · Stays connected with audio sharing off.", String(port))).foregroundStyle(.secondary)
+                                }
+                                DeviceSwitch(L("Let this Mac lower volume here remotely"), value: Binding(
+                                    get: { peer.remoteDucking },
+                                    set: { server.changeCoordination(peer.id, ducking: $0) }))
+                            }
+                            DeviceSwitch(L("Allow microphone access"), value: Binding(
                                 get: { peer.microphoneShared }, set: { server.setMicrophoneShared(peer.id, shared: $0) }))
                             if peer.canSendToSpeaker {
-                                Toggle(L("Allow audio playback"), isOn: Binding(
+                                DeviceSwitch(L("Allow audio playback"), value: Binding(
                                     get: { peer.speakerShared }, set: { server.setSpeakerShared(peer.id, shared: $0) }))
-                                Toggle(L("Allow cross-network audio"), isOn: Binding(
+                                DeviceSwitch(L("Allow cross-network audio"), value: Binding(
                                     get: { peer.directAudioPort != nil }, set: { server.setDirectAudio(peer.id, enabled: $0) }))
                                 if let port = peer.directAudioPort {
                                     Text(L("Microphone TCP %@ · Speaker TCP %@. Only enabled features with permission are available.", String(port), String(Int(port) + 1)))
@@ -111,7 +122,7 @@ private struct MainView: View {
                         } label: {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(peer.name).foregroundStyle(.primary)
-                                Text(server.enabled ? peer.summary : L("Paused"))
+                                Text(server.enabled ? peer.summary : L("%@ · Paused", peer.link))
                                     .font(.subheadline).foregroundStyle(.secondary)
                             }
                             .padding(.vertical, 4)
@@ -176,16 +187,21 @@ private struct SettingsView: View {
                     }
                 }
                 Section {
-                    Picker(L("Network"), selection: Binding(get: { server.networkScope }, set: server.setNetworkScope)) {
-                    Text(L("Same Wi-Fi")).tag(NetworkScope.wifi)
-                    Text(L("Same LAN")).tag(NetworkScope.lan)
-                }
-                Picker(L("Bluetooth requirement"), selection: Binding(get: { server.spaceMode }, set: server.setSpaceMode)) {
-                        Text(L("Bluetooth or selected network")).tag(SpaceMode.nearbyOrWiFi)
-                        Text(L("Bluetooth and selected network")).tag(SpaceMode.nearbyAndWiFi)
+                    LabeledContent(L("Requirement")) {
+                        DeviceMenu(options: [.bluetoothOnly, .networkOnly, .nearbyOrWiFi, .nearbyAndWiFi],
+                                   selection: Binding(get: { server.spaceMode }, set: server.setSpaceMode), title: { $0.title })
                     }
+                    if server.spaceMode != .bluetoothOnly {
+                        LabeledContent(L("Network")) {
+                            DeviceMenu(options: NetworkScope.allCases,
+                                       selection: Binding(get: { server.networkScope }, set: server.setNetworkScope),
+                                       title: { $0 == .wifi ? L("Wi-Fi on both devices") : L("LAN including Ethernet") })
+                        }
+                    }
+                } header: {
+                    Text(L("Nearby devices"))
                 } footer: {
-                    Text(L("Same Wi-Fi requires both devices to authenticate over Wi-Fi. LAN also allows Ethernet. Devices on the same network may be in different rooms."))
+                    Text(L("Only verified local connections count. Set remote access separately for each device."))
                 }
                 Section {
                     NavigationLink(L("Activity Details")) { DiagnosticsView(server: server) }
@@ -297,5 +313,57 @@ private struct DiagnosticsView: View {
         }
         .navigationTitle(L("Activity Details"))
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct DeviceSwitch: View {
+    let label: String
+    @Binding var value: Bool
+    init(_ label: String, value: Binding<Bool>) { self.label = label; _value = value }
+    var body: some View {
+        LabeledContent(label) { Control(label: label, value: $value).fixedSize() }
+    }
+
+    private struct Control: UIViewRepresentable {
+        let label: String
+        @Binding var value: Bool
+        final class Handler: NSObject {
+            var binding: Binding<Bool>
+            init(_ binding: Binding<Bool>) { self.binding = binding }
+            @objc func changed(_ sender: UISwitch) { binding.wrappedValue = sender.isOn }
+        }
+        func makeCoordinator() -> Handler { Handler($value) }
+        func makeUIView(context: Context) -> UISwitch {
+            let control = UISwitch()
+            control.onTintColor = .systemTeal
+            control.addTarget(context.coordinator, action: #selector(Handler.changed), for: .valueChanged)
+            return control
+        }
+        func updateUIView(_ view: UISwitch, context: Context) {
+            context.coordinator.binding = $value
+            view.accessibilityLabel = label
+            view.setOn(value, animated: false)
+        }
+    }
+}
+
+private struct DeviceMenu<Value: Equatable>: UIViewRepresentable {
+    let options: [Value]
+    @Binding var selection: Value
+    let title: (Value) -> String
+
+    func makeUIView(context: Context) -> UIButton {
+        let button = UIButton(type: .system)
+        button.showsMenuAsPrimaryAction = true
+        button.changesSelectionAsPrimaryAction = true
+        button.setContentHuggingPriority(.required, for: .horizontal)
+        return button
+    }
+
+    func updateUIView(_ button: UIButton, context: Context) {
+        button.menu = UIMenu(children: options.map { option in
+            UIAction(title: title(option), state: selection == option ? .on : .off) { _ in selection = option }
+        })
+        button.setTitle(title(selection) + " ⌄", for: .normal)
     }
 }

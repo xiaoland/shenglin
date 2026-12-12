@@ -2,6 +2,7 @@ import SwiftUI
 
 struct RemoteMicrophonePanel: View {
     @ObservedObject var model: AppModel
+    var initialPeer: String?
     @Environment(\.dismiss) private var dismiss
     @State private var peers = [PairedPeer]()
     @State private var selected = ""
@@ -12,20 +13,25 @@ struct RemoteMicrophonePanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text(L("Mount Remote Microphone")).font(.title2)
-            Picker(L("Paired devices"), selection: $selected) {
-                Text(L("Select a device")).tag("")
-                ForEach(peers, id: \.key) { peer in
-                    Text("\(peer.name) (\(peer.platform.displayName))").tag(MicrophoneProtocol.peerID(peer))
-                }
-            }.disabled(loading)
-            Button(loading ? L("Connecting…") : L("List Authorized Microphones"), action: loadSources)
+            HStack {
+                Text(L("Paired devices"))
+                Spacer()
+                NativePicker(label: L("Paired devices"), options: [""] + peers.map { MicrophoneProtocol.peerID($0) },
+                             selection: $selected) { id in
+                    guard let peer = peers.first(where: { MicrophoneProtocol.peerID($0) == id }) else {
+                        return L("Select a device")
+                    }
+                    return peer.name + " · " + peer.platform.displayName
+                }.frame(width: 276).disabled(loading)
+            }
+            NativeButton(loading ? L("Connecting…") : L("List Authorized Microphones"), action: loadSources)
                 .disabled(loading || selected.isEmpty)
             if !microphones.isEmpty {
                 List(microphones) { microphone in
                     HStack {
                         Text(microphone.name)
                         Spacer()
-                        Button(L("Mount")) {
+                        NativeButton(L("Mount")) {
                             do {
                                 let device = try RemoteMicrophoneMount.add(peerID: selected, microphone: microphone)
                                 model.refreshSources()
@@ -38,10 +44,15 @@ struct RemoteMicrophonePanel: View {
             if !message.isEmpty {
                 Text(message).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
             }
-            HStack { Spacer(); Button(L("Done")) { dismiss() }.keyboardShortcut(.defaultAction) }
+            HStack { Spacer(); NativeButton(L("Done"), key: "\r") { dismiss() } }
         }
         .padding(24).frame(width: 520)
-        .task { do { peers = try MacCredentials.peers() } catch { message = error.localizedDescription } }
+        .task {
+            do {
+                peers = try MacCredentials.peers().filter { $0.platform != .mac }
+                if let initialPeer { selected = MicrophoneProtocol.peerID(try model.audioPeer(initialPeer)) }
+            } catch { message = error.localizedDescription }
+        }
         .onChange(of: selected) { _, _ in
             microphones = []
             message = ""

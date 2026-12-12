@@ -10,12 +10,10 @@ views = (root / 'MacGUI/App.swift').read_text()
 pad_views = (root / 'iPad/App.swift').read_text()
 assert 'Button(L("Show Code on LAN")) { server.beginWiFiPairing() }' in pad_views
 assert 'Button(L("Pair with a Mac via Bluetooth")) { server.beginPairing() }' in pad_views
-for settings in (views, pad_views):
-    assert 'Text(L("Same Wi-Fi")).tag(NetworkScope.wifi)' in settings
-    assert 'Text(L("Same LAN")).tag(NetworkScope.lan)' in settings
-    assert 'Text(L("Bluetooth or selected network")).tag(SpaceMode.nearbyOrWiFi)' in settings
-    assert 'Text(L("Bluetooth and selected network")).tag(SpaceMode.nearbyAndWiFi)' in settings
-
+for settings in ((root / 'MacGUI/SettingsPanel.swift').read_text(), pad_views):
+    assert '[.bluetoothOnly, .networkOnly, .nearbyOrWiFi, .nearbyAndWiFi]' in settings
+    assert 'NetworkScope.allCases' in settings
+    assert 'spaceMode != .bluetoothOnly' in settings
 
 
 def member(source, start, end):
@@ -27,7 +25,7 @@ status = member(model, '    var coordinationStatus:', '    var inputError:')
 close = member(model, '    func endDevicePairingPresentation()', '    func offerDevicePairingCode()')
 stop = member(model, '    func cancelMacPairing()', '    private func restorePreviousPairing()')
 code = member(views, '    private var code: String', '    private func findDevices()')
-volume = member(views, 'private struct VolumeTargetControl:', 'private struct MainPanel:')
+volume = member(views, 'struct VolumeTargetControl:', 'private struct MainPanel:')
 volume_range = member(volume, '    private var sliderRange:', '    var body:')
 output = member(model, '    @discardableResult private func updateOutputQuiet(', '    func installBrowserAdapter()')
 notice = member(output, '        let nextNotice:', '        let protectedNames')
@@ -164,14 +162,35 @@ state.peerDisplays = [peer("1", connected: false, allowed: false)]
 assert(state.coordinationStatus == "Waiting for devices to connect")
 state.peerDisplays = [peer("1", connected: false, allowed: true)]
 assert(state.coordinationStatus == "Waiting for devices to reconnect")
-assert(state.peerDisplays[0].summary == "Reconnection grace period")
+assert(state.peerDisplays[0].activity(enabled: true) == "Reconnecting")
 state.peerDisplays += [peer("2", connected: true, allowed: true), peer("3", connected: true, allowed: true, pending: true)]
 assert(state.coordinationStatus == "Devices ready: 1")
-assert(state.peerDisplays[2].summary == "Verifying pairing")
+assert(state.peerDisplays[2].activity(enabled: true) == "Awaiting confirmation")
 state.enabled = false
 assert(state.coordinationStatus == "Auto Coordination paused")
 state.enabled = true; state.peerDisplays = []; state.pendingKey = Data([1])
 assert(state.coordinationStatus == "Verifying new pairing")
+var remote = peer("direct", connected: true, allowed: false)
+remote.direct = true
+assert(remote.route == "Direct" && remote.activity(enabled: true) == "Nearby only")
+remote.acceptsRemote = true
+assert(remote.activity(enabled: true) == "Respond here")
+remote.remoteAccepts = true
+assert(remote.activity(enabled: true) == "Both directions")
+assert(remote.activity(enabled: false) == "Paused")
+remote.acceptsRemote = false
+assert(remote.activity(enabled: true) == "Peer responds")
+state.pendingKey = nil
+state.peerDisplays = [remote]
+assert(state.coordinationStatus == "Devices ready: 1")
+remote.remoteAccepts = false
+state.peerDisplays = [remote]
+assert(state.coordinationStatus == "Nearby only")
+var offline = peer("ipad", connected: false, allowed: false)
+assert(offline.route == "Disconnected · No direct address")
+offline.directConfigured = true
+assert(offline.route == "Retrying direct connection")
+state.pendingKey = Data([1])
 let probe = CodeProbe(model: state)
 for value in ["123456", " 123456\n"] { state.pairingCodeInput = value; assert(probe.acceptsCode) }
 for value in ["", "12345", "1234567", "12345a", "１２３４５６"] {

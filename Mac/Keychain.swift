@@ -96,6 +96,15 @@ enum MacCredentials {
         try save(JSONEncoder().encode(peers), account: peersAccount)
     }
 
+    static func setRemoteDucking(_ enabled: Bool, for key: Data) throws {
+        var records = try peers()
+        guard let index = records.firstIndex(where: { $0.key == key && $0.platform == .ipad }) else {
+            throw PairingError.invalidMessage
+        }
+        records[index].remoteDucking = enabled
+        try save(JSONEncoder().encode(records), account: peersAccount)
+    }
+
     static func setAudioAddress(_ address: DirectAudioAddress?, for key: Data) throws {
         var records = try peers()
         guard let index = records.firstIndex(where: { $0.key == key && $0.platform != .mac }) else {

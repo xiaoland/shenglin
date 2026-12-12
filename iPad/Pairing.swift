@@ -71,6 +71,24 @@ enum PairingStore {
         return peers
     }
 
+    static func changeCoordination(_ key: Data, direct: Bool? = nil, ducking: Bool? = nil) throws -> [PairedPeer] {
+        var peers = try all()
+        guard let i = peers.firstIndex(where: { $0.key == key && $0.platform == .mac }) else {
+            throw PairingError.invalidMessage
+        }
+        if let direct {
+            let used = Set(peers.compactMap(\.directControlPort))
+            if direct && peers[i].directControlPort == nil {
+                guard let port = (42000...DirectAudioAddress.firstControlPort).reversed().first(where: { !used.contains($0) })
+                else { throw PairingError.invalidMessage }
+                peers[i].directControlPort = port
+            } else if !direct { peers[i].directControlPort = nil }
+        }
+        if let ducking { peers[i].remoteDucking = ducking }
+        try save(JSONEncoder().encode(peers), account: peersAccount)
+        return peers
+    }
+
     static func setDirectAudio(_ key: Data, enabled: Bool) throws -> [PairedPeer] {
         var peers = try all()
         guard let index = peers.firstIndex(where: { $0.key == key && $0.platform == .mac }) else { throw PairingError.invalidMessage }

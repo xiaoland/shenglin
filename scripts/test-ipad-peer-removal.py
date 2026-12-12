@@ -31,6 +31,9 @@ final class Probe {
  var wifiVerifiedSources: Set<String> = []
  var wifiEvidenceSources: Set<String> = []
  var wifiIssues: [String: String] = [:]
+ var controlLinks = [String: Link]()
+ var cleared = [String]()
+ func clearRemoteDemand(_ id: String) { cleared.append(id) }
  var wifiVerified = true
  var bleProofs: [UUID: Proof] = [:]
  var readSnapshots: [UUID: Data] = [:]
@@ -74,6 +77,15 @@ assert(probe.readSnapshots[aCentral] == nil && probe.readSnapshots[mCentral] != 
 assert(probe.lastAckByCentral[aCentral] == nil && probe.spaceGates[a] == nil && probe.spaceGates[m] == true)
 assert(probe.refreshed == 1 && probe.persisted == 1 && probe.peerRemovalError == nil)
 assert(probe.speaker.keys == [mac.key] && probe.microphone.keys == [mac.key])
+let control = Link()
+probe.controlLinks = [m:control]
+PairingStore.failure = true
+probe.removePeer(m)
+assert(!control.stopped && probe.cleared == [a])
+PairingStore.failure = false
+PairingStore.remaining = []
+probe.removePeer(m)
+assert(control.stopped && probe.controlLinks.isEmpty && probe.cleared == [a,m])
 print("iPad 单设备取消配对：存储失败保留关系，成功仅撤销指定设备，其他配对和链路保留。")
 '''
 with tempfile.TemporaryDirectory() as temp:
