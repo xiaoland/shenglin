@@ -231,7 +231,10 @@ class PeerTransport(context: Context, private val listener: Listener, private va
             links.values.filter { it.verified }.forEach { it.sendCurrentState(true) }
             val change = ledger.stopResponding(nowSeconds())
             if (change.ended || change.activeCount == 0) persist()
-        } else links.values.filter { it.verified }.forEach(StateLink::sendCurrentState)
+        } else {
+            observeActiveSpaces()
+            links.values.filter { it.verified }.forEach(StateLink::sendCurrentState)
+        }
         blePeers.publish()
         recomputeDemand()
     }
@@ -515,7 +518,7 @@ class PeerTransport(context: Context, private val listener: Listener, private va
         override fun run() {
             if (!started) return
             val now = nowSeconds()
-            if (enabled) peers.values.filterNot(PeerRecord::pending).forEach { spaceEvidence(it.id) }
+            if (enabled) observeActiveSpaces()
             val expired = ledger.expire(now)
             if (expired.ended) { persist(); recomputeDemand() }
             if (enabled) links.values.toList().filter { it.verified }.forEach { link ->
@@ -612,7 +615,7 @@ class PeerTransport(context: Context, private val listener: Listener, private va
         space.clear()
         var shouldPersist = false
         peers.values.forEach { peer ->
-            if (spacePredicate(peer.id)) spaceEvidence(peer.id)
+            if (spacePredicate(peer.id)) observeSpace(peer.id)
             else { ledger.stopResponding(peer.id, nowSeconds()); shouldPersist = true }
         }
         if (shouldPersist) persist()
@@ -901,6 +904,7 @@ class PeerTransport(context: Context, private val listener: Listener, private va
                 if (pairingStatus == "verified") pairingStatus = "activated"
                 syncBlePeers()
             }
+            observeSpace(link.peer.id)
             link.sendCurrentName(); link.sendCurrentState(); blePeers.publish()
         } else linkDisconnected(link)
         publishPeers(); recomputeDemand()
@@ -911,12 +915,14 @@ class PeerTransport(context: Context, private val listener: Listener, private va
         if (link.stopped) { removeLink(link); return }
         if (link.verified) return
         verifiedLan.remove(link.peer.id); verifiedWifi.remove(link.peer.id)
+        observeSpace(link.peer.id)
         blePeers.publish(); publishPeers(); recomputeDemand()
     }
 
     private fun removeLink(link: StateLink) {
         if (!links.remove(link.peer.id, link)) return
         verifiedLan.remove(link.peer.id); verifiedWifi.remove(link.peer.id)
+        observeSpace(link.peer.id)
         blePeers.publish(); publishPeers(); recomputeDemand()
         if (started) main.postDelayed({ startLink(link.peer) }, 2000)
     }
@@ -940,11 +946,12 @@ class PeerTransport(context: Context, private val listener: Listener, private va
 
     private fun acceptRemoteUpdate(peer: PeerRecord, update: PeerState.Update, path: String): PeerState.Ack {
         val now = nowSeconds()
-        val allowed = spaceEvidence(peer.id)
+        val allowed = spaceAllows(peer.id)
         val accepted = if (allowed) update else PeerState.Update.signed(update.origin, update.revision, false, true, update.validUntil, null, peer.key)
         val change = ledger.acceptPersisted(accepted, peer.id, remoteRole(peer.localRole), peer.key, now, ::persist)
         val reason = when {
             change == null -> "storageFailed"
+            !enabled -> "paused"
             !allowed -> "outsideSpace"
             !change.accepted -> "ledgerRejected"
             !update.known -> "remoteStateUnknown"
@@ -955,13 +962,26 @@ class PeerTransport(context: Context, private val listener: Listener, private va
             System.currentTimeMillis(), SystemClock.elapsedRealtime(),
         )
         if (change == null) return PeerState.Ack.signed(peer.localRole, update.revision, update.quiet, reason, null, peer.key)
-        var result = if (!allowed) "outsideSpace" else if (update.known) { if (update.quiet) "applied" else "restored" } else "unknown"
         val volumeResult = dispatchDemand(true)
-        if (allowed && !volumeResult.isNullOrEmpty()) result = volumeResult
+        val result = when {
+            !allowed -> reason
+            !volumeResult.isNullOrEmpty() -> volumeResult
+            !update.known -> "unknown"
+            update.quiet -> "applied"
+            else -> "restored"
+        }
         return PeerState.Ack.signed(peer.localRole, update.revision, update.quiet, result, null, peer.key)
     }
 
-    private fun spaceEvidence(peerId: String): Boolean {
+    private fun observeActiveSpaces() {
+        for (peer in peers.values) if (!peer.pending) observeSpace(peer.id)
+    }
+
+    // Message traffic must not renew grace. With no proof, check expiry even between timer ticks.
+    private fun spaceAllows(peerId: String): Boolean =
+        enabled && (spacePredicate(peerId) || observeSpace(peerId))
+
+    private fun observeSpace(peerId: String): Boolean {
         if (!enabled) return false
         return space.getOrPut(peerId) { TransportLifecycle.SpaceEvidence() }.observe(
             requireBoth, peerId in verifiedBle, selectedNetworkProof(peerId), System.currentTimeMillis(),
@@ -982,7 +1002,7 @@ class PeerTransport(context: Context, private val listener: Listener, private va
         localRevision = incrementRevision(localRevision)
         val update = TransportLifecycle.localUpdate(
             peer.localRole, localRevision, enabled, localRecordingKnown, localRecording,
-            spaceEvidence(peerId), !enabled, nowSeconds(), peer.key,
+            spaceAllows(peerId), !enabled, nowSeconds(), peer.key,
         )
         check(persist()) { "无法保存状态版本" }
         return update
@@ -992,7 +1012,7 @@ class PeerTransport(context: Context, private val listener: Listener, private va
         if (!peers.containsKey(peerId)) return
         val changed = if (verified) verifiedBle.add(peerId) else verifiedBle.remove(peerId)
         if (!changed) return
-        spaceEvidence(peerId)
+        observeSpace(peerId)
         links.values.filter { it.peer.id == peerId && it.verified }.forEach(StateLink::sendCurrentState)
         blePeers.publish(); publishPeers(); recomputeDemand()
     }
@@ -1444,7 +1464,7 @@ class PeerTransport(context: Context, private val listener: Listener, private va
                 localRevision = incrementRevision(localRevision)
                 val update = TransportLifecycle.localUpdate(
                     localOrigin, localRevision, enabled, localRecordingKnown, localRecording,
-                    spaceEvidence(peer.id), paused || !enabled, nowSeconds(), peer.key,
+                    spaceAllows(peer.id), paused || !enabled, nowSeconds(), peer.key,
                 )
                 check(persist()) { "无法保存状态版本" }
                 synchronized(pending) { pending.add(update.revision); if (pending.size > 8) pending.remove(pending.iterator().next()) }
