@@ -180,7 +180,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             pairedPeers = try PairingStore.setDirectAudio(peer.key, enabled: enabled)
             microphone.update(peers: pairedPeers)
             speaker.update(peers: pairedPeers)
-            refreshSpace()
+            refreshPeerDisplays()
             peerRemovalError = nil
         } catch { peerRemovalError = "跨网音频授权保存失败。\(error.localizedDescription)" }
     }
@@ -190,7 +190,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         do {
             pairedPeers = try PairingStore.setSpeakerShared(peer.key, shared: shared)
             speaker.update(peers: pairedPeers)
-            refreshSpace()
+            refreshPeerDisplays()
             peerRemovalError = nil
         } catch { peerRemovalError = "扬声器授权保存失败。\(error.localizedDescription)" }
     }
@@ -202,7 +202,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         do {
             pairedPeers = try PairingStore.setMicrophoneShared(peer.key, shared: shared)
             microphone.update(peers: pairedPeers)
-            refreshSpace()
+            refreshPeerDisplays()
             peerRemovalError = nil
         } catch { peerRemovalError = "麦克风授权保存失败：\(error.localizedDescription)" }
     }
@@ -242,6 +242,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             subscribed.removeAll()
             bleProofs.removeAll()
             readSnapshots.removeAll()
+            spaceGates.removeAll()
             refreshSpace()
             let change = peerLedger.stopResponding(at: Int64(Date().timeIntervalSince1970))
             persistPeerLedger()
@@ -293,6 +294,15 @@ struct PairedPeerDisplay: Identifiable, Equatable {
                 _ = volume?.release(manual: change.manualAtEnd)
             }
         }
+        refreshPeerDisplays()
+        if !removed.isEmpty { persistPeerLedger() }
+        if changed {
+            publishLocalState()
+            publishWiFiState()
+        }
+    }
+
+    private func refreshPeerDisplays() {
         let displays = pairedPeers.map { peer in
             let source = sourceID(for: peer.key)
             let ble = bleProofs.values.contains { $0.key == peer.key }
@@ -306,11 +316,6 @@ struct PairedPeerDisplay: Identifiable, Equatable {
                 speakerShared: peer.speakerShared == true, canSendToSpeaker: peer.platform == .mac, directAudioPort: peer.directAudioPort)
         }
         if displays != pairedPeerDisplays { pairedPeerDisplays = displays }
-        if !removed.isEmpty { persistPeerLedger() }
-        if changed {
-            publishLocalState()
-            publishWiFiState()
-        }
     }
 
     private func sourceID(for key: Data) -> String { Authentication.sign("paired-peer-id", key: key) }

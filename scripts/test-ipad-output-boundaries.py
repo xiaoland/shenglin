@@ -176,6 +176,7 @@ with tempfile.TemporaryDirectory(prefix='shenglin-ipad-output-') as directory:
                     str(root / 'local/rust-bindings/swift/ShenglinRust.swift'),
                     str(root / 'local/rust-target/aarch64-apple-darwin/release/libshenglin_core.a'), '-lc++', '-parse-as-library', str(root / 'Shared/Protocol.swift'),
                     str(root / 'Shared/PeerState.swift'), str(root / 'Shared/PairingProtocol.swift'),
+                    str(root / 'Shared/AudioPacketBuffer.swift'),
                     str(root / 'Shared/PeerAudioConnection.swift'), str(root / 'iPad/RemoteAudioSession.swift'),
                     str(swift), '-o', str(target / 'check')], check=True)
     subprocess.run([str(target / 'check')], check=True)
