@@ -37,14 +37,50 @@ final class AudioForensics {
     private var warnings = [String: String]()
     private var previousMetrics = [String: [UInt64]]()
     private var previousClients = [String: [UInt64: [UInt64]]]()
-    private var coverage = [String: (firstBucket: Int, latestWrite: Date)]()
+    private typealias Coverage = [String: (firstBucket: Int, latestWrite: Date)]
+    private var coverage = Coverage()
     private struct Entry {
         let bytes: Int64
         let modified: Date
     }
-    // Only recorder-owned paths relative to the selected directory are in the inventory.
-    private var inventory: [String: Entry]?
-    private var retainedBytes: Int64 = 0
+    // Built on inventoryQueue, then owned exclusively by the recording queue.
+    // A reference handoff lets us reconcile concurrent writes without copying every path.
+    private final class Inventory {
+        private(set) var sizes = [String: Int64]()
+        private(set) var bytes: Int64 = 0
+        private var audio = [String: (folder: String, bucket: Int, modified: Date)]()
+
+        var coverage: Coverage {
+            var result = Coverage()
+            for (folder, bucket, modified) in audio.values {
+                let previous = result[folder]
+                result[folder] = (min(previous?.firstBucket ?? bucket, bucket),
+                    max(previous?.latestWrite ?? modified, modified))
+            }
+            return result
+        }
+
+        func update(_ key: String, _ entry: Entry?) {
+            guard let entry else {
+                bytes -= sizes.removeValue(forKey: key) ?? 0
+                audio[key] = nil
+                return
+            }
+            let oldSize = sizes.updateValue(entry.bytes, forKey: key) ?? 0
+            bytes += entry.bytes - oldSize
+            guard key.hasSuffix(".bin") else { return }
+            if entry.bytes == 0 {
+                audio[key] = nil
+            } else if oldSize > 0 {
+                audio[key]?.modified = entry.modified
+            } else if let slash = key.lastIndex(of: "/"),
+                      let segment = AudioForensics.segment(key[key.index(after: slash)...]), segment.audio,
+                      let separator = key.firstIndex(of: "/") {
+                audio[key] = (String(key[..<separator]), segment.bucket, entry.modified)
+            }
+        }
+    }
+    private var inventory: Inventory?
     private var inventoryGeneration = 0
     private var writesDuringScan: Set<String>?
     private var needsScan = true
@@ -225,7 +261,7 @@ final class AudioForensics {
             let manager = FileManager.default
             do {
                 try self.requireStorage()
-                let files = try Self.scanInventory(in: self.directory).keys.sorted()
+                let files = try Self.scanInventory(in: self.directory).sizes.keys.sorted()
                 guard !files.isEmpty else {
                     throw NSError(domain: "Shenglin", code: 7,
                         userInfo: [NSLocalizedDescriptionKey: "当前取证目录没有可导出的声邻记录"])
@@ -502,12 +538,12 @@ final class AudioForensics {
             Double(metadata.st_mtimespec.tv_sec) + Double(metadata.st_mtimespec.tv_nsec) / 1_000_000_000))
     }
 
-    private static func scanInventory(in directory: URL) throws -> [String: Entry] {
+    private static func scanInventory(in directory: URL) throws -> Inventory {
         let manager = FileManager.default
         let folderKeys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey]
         let folders = try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(folderKeys),
                                                       options: [.skipsHiddenFiles])
-        var entries = [String: Entry]()
+        let entries = Inventory()
         for folder in folders {
             let properties = try folder.resourceValues(forKeys: folderKeys)
             guard properties.isDirectory == true, properties.isSymbolicLink == false else { continue }
@@ -519,7 +555,7 @@ final class AudioForensics {
                   info["version"] as? Int == 1, info["encoding"] as? String == "interleaved Float32 little-endian",
                   let selector = info["selector"] as? String,
                   selector.replacingOccurrences(of: ":", with: "-") == name else { continue }
-            entries["\(name)/manifest.json"] = metadata
+            entries.update("\(name)/manifest.json", metadata)
             let rolling = folder.appendingPathComponent("rolling", isDirectory: true)
             guard let properties = try? rolling.resourceValues(forKeys: folderKeys),
                   properties.isDirectory == true, properties.isSymbolicLink == false else { continue }
@@ -535,7 +571,7 @@ final class AudioForensics {
                 let filename = file.lastPathComponent
                 if segment(filename[...]) != nil, let info = try? file.resourceValues(forKeys: keys),
                    info.isRegularFile == true, let size = info.fileSize, let modified = info.contentModificationDate {
-                    entries["\(name)/rolling/\(filename)"] = Entry(bytes: Int64(size), modified: modified)
+                    entries.update("\(name)/rolling/\(filename)", Entry(bytes: Int64(size), modified: modified))
                 }
                 return true
             }) {}
@@ -550,15 +586,12 @@ final class AudioForensics {
         let prefixLength = root.count + (root.hasSuffix("/") ? 0 : 1)
         let key = String(url.path.dropFirst(prefixLength))
         writesDuringScan?.insert(key)
-        guard inventory != nil else { return }
-        guard let old = inventory?[key], !replacing else {
-            if let new = Self.entry(at: url) {
-                retainedBytes += new.bytes - (inventory?.updateValue(new, forKey: key)?.bytes ?? 0)
-            }
-            return
+        guard let inventory else { return }
+        if let old = inventory.sizes[key], !replacing {
+            inventory.update(key, Entry(bytes: old + Int64(bytes), modified: Date()))
+        } else if let new = Self.entry(at: url) {
+            inventory.update(key, new)
         }
-        inventory?[key] = Entry(bytes: old.bytes + Int64(bytes), modified: Date())
-        retainedBytes += Int64(bytes)
     }
 
     private func startWatching() {
@@ -604,7 +637,8 @@ final class AudioForensics {
             let directory = directory
             inventoryQueue.async {
                 let entries = try? Self.scanInventory(in: directory)
-                self.queue.async { self.acceptInventory(entries, generation: generation) }
+                let coverage = entries?.coverage ?? [:]
+                self.queue.async { self.acceptInventory(entries, coverage: coverage, generation: generation) }
             }
             return
         }
@@ -614,55 +648,41 @@ final class AudioForensics {
             lastPrune = .distantPast
         }
         let maximum = Int64(limit) * 1_000_000_000
-        guard writesDuringScan == nil, inventory != nil, retainedBytes > maximum,
+        guard writesDuringScan == nil, let inventory, inventory.bytes > maximum,
               now.timeIntervalSince(lastPrune) >= 60, (try? requireStorage()) != nil else { return }
         lastPrune = now
-        prune(to: maximum)
+        prune(inventory, to: maximum)
     }
 
-    private func acceptInventory(_ entries: [String: Entry]?, generation: Int) {
+    private func acceptInventory(_ entries: Inventory?, coverage: Coverage, generation: Int) {
         guard generation == inventoryGeneration, let writes = writesDuringScan else { return }
         writesDuringScan = nil
-        guard var entries, (try? requireStorage()) != nil else {
+        guard let entries, (try? requireStorage()) != nil else {
             needsScan = true
             return
         }
-        for key in writes { entries[key] = Self.entry(at: directory.appendingPathComponent(key)) }
-        retainedBytes = entries.values.reduce(0) { $0 + $1.bytes }
+        for key in writes { entries.update(key, Self.entry(at: directory.appendingPathComponent(key))) }
         inventory = entries
         pruneCandidates = nil
-        rebuildCoverage()
+        // Writes to event logs or manifests cannot change audio coverage.
+        self.coverage = writes.contains { $0.hasSuffix(".bin") } ? entries.coverage : coverage
     }
 
-    private func rebuildCoverage() {
-        coverage.removeAll()
-        guard let inventory else { return }
-        for (key, entry) in inventory where entry.bytes > 0 && key.hasSuffix(".bin") {
-            guard let slash = key.lastIndex(of: "/"),
-                  let segment = Self.segment(key[key.index(after: slash)...]), segment.audio,
-                  let separator = key.firstIndex(of: "/") else { continue }
-            let folder = String(key[..<separator])
-            let previous = coverage[folder]
-            coverage[folder] = (min(previous?.firstBucket ?? segment.bucket, segment.bucket),
-                max(previous?.latestWrite ?? entry.modified, entry.modified))
-        }
-    }
-
-    private func prune(to maximum: Int64) {
+    private func prune(_ inventory: Inventory, to maximum: Int64) {
         if pruneCandidates == nil {
             let bucket = Int(Date().timeIntervalSince1970 / 60)
-            let candidates = inventory?.keys.compactMap { key -> (key: String, bucket: Int)? in
+            let candidates = inventory.sizes.keys.compactMap { key -> (key: String, bucket: Int)? in
                 guard let slash = key.lastIndex(of: "/"),
                       let segment = Self.segment(key[key.index(after: slash)...]), segment.bucket < bucket else { return nil }
                 return (key, segment.bucket)
-            }.sorted { $0.bucket == $1.bucket ? $0.key < $1.key : $0.bucket < $1.bucket } ?? []
+            }.sorted { $0.bucket == $1.bucket ? $0.key < $1.key : $0.bucket < $1.bucket }
             pruneCandidates = candidates[...]
         }
         let root = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
         guard root >= 0 else { return }
         defer { close(root) }
         var removedAudio = false
-        for _ in 0..<256 where retainedBytes > maximum {
+        for _ in 0..<256 where inventory.bytes > maximum {
             guard let (key, _) = pruneCandidates?.popFirst() else { break }
             let parts = key.split(separator: "/")
             let device = openat(root, String(parts[0]), O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
@@ -673,7 +693,7 @@ final class AudioForensics {
             let name = String(parts[2])
             var metadata = stat()
             if fstatat(folder, name, &metadata, AT_SYMLINK_NOFOLLOW) == 0,
-               (metadata.st_mode & S_IFMT != S_IFREG || metadata.st_size != inventory?[key]?.bytes) {
+               (metadata.st_mode & S_IFMT != S_IFREG || metadata.st_size != inventory.sizes[key]) {
                 close(folder)
                 needsScan = true
                 break
@@ -682,14 +702,14 @@ final class AudioForensics {
             let failure = errno
             close(folder)
             if removed == 0 || failure == ENOENT {
-                retainedBytes -= self.inventory?.removeValue(forKey: key)?.bytes ?? 0
+                inventory.update(key, nil)
                 if key.hasSuffix(".bin") { removedAudio = true }
             } else {
                 for selector in known.keys { recordError(selector, POSIXError(POSIXErrorCode(rawValue: failure) ?? .EIO)) }
             }
         }
-        if removedAudio { rebuildCoverage() }
-        if retainedBytes <= maximum {
+        if removedAudio { coverage = inventory.coverage }
+        if inventory.bytes <= maximum {
             pruneCandidates = nil
         } else if pruneCandidates?.isEmpty == true {
             pruneCandidates = nil

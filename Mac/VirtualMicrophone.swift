@@ -437,6 +437,34 @@ final class VirtualMicrophone {
         }
     }
 
+    // AUHAL reuses its planar Float32 buffer as soon as the callback returns.
+    // Copy only the valid frames into storage owned by the asynchronous push.
+    private func interleavedSamples(from buffer: AVAudioPCMBuffer) -> [Float]? {
+        let frames = Int(buffer.frameLength)
+        guard frames > 0, let channels = buffer.floatChannelData else { return nil }
+        let mono = buffer.audioBufferList.pointee.mNumberBuffers == 1
+        let left = channels[0]
+        if mono && outputChannels == 1 {
+            return Array(UnsafeBufferPointer(start: left, count: frames))
+        }
+        let right = channels[mono ? 0 : 1]
+        if outputChannels == 1 {
+            var samples = [Float](repeating: 0, count: frames)
+            for frame in 0..<frames {
+                samples[frame] = (left[frame] + right[frame]) * 0.5
+            }
+            return samples
+        }
+        return Array(unsafeUninitializedCapacity: frames * 2) { samples, count in
+            let stereo = samples.baseAddress!
+            for frame in 0..<frames {
+                stereo[frame * 2] = left[frame]
+                stereo[frame * 2 + 1] = right[frame]
+            }
+            count = samples.count
+        }
+    }
+
     private func forward(_ input: AVAudioPCMBuffer, when: AVAudioTime,
                          converter: AVAudioConverter?, target: AVAudioFormat) {
         let sourceFrames = Int64(input.frameLength)
@@ -468,25 +496,12 @@ final class VirtualMicrophone {
             else { converted = output }
         }
         let output = converter == nil ? input : converted
-        guard let output, output.frameLength > 0,
-              let channels = output.floatChannelData else {
+        guard let output, let samples = interleavedSamples(from: output) else {
             add(sourceFrames, to: Counter.conversion)
             add(-sourceFrames, to: Counter.queued)
             return
         }
-        let frames = Int(output.frameLength)
-        var samples = [Float](repeating: 0, count: frames * outputChannels)
-        for frame in 0..<frames {
-            let left = channels[0][frame]
-            let right = channels[Int(min(output.format.channelCount - 1, 1))][frame]
-            if outputChannels == 1 {
-                samples[frame] = output.format.channelCount == 1 ? left : (left + right) * 0.5
-            }
-            else {
-                samples[frame * 2] = left
-                samples[frame * 2 + 1] = right
-            }
-        }
+        let frames = samples.count / outputChannels
         queue.async { [weak self] in
             defer { self?.add(-sourceFrames, to: Counter.queued) }
             guard let self else { return }

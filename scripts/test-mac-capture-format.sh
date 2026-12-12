@@ -1,8 +1,8 @@
 #!/bin/sh
-# Captures the selected physical microphone without changing the system input or writing to the driver.
+# Run the sample layout and queue checks offline. Passing UIDs also exercises real capture.
 set -eu
-if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
-    echo "用法：$0 <物理麦克风 UID> [第二物理麦克风 UID]" >&2
+if [ "$#" -gt 2 ]; then
+    echo "用法：$0 [物理麦克风 UID [第二物理麦克风 UID]]" >&2
     exit 2
 fi
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
@@ -42,11 +42,13 @@ final class AudioForensics {
     static let shared = AudioForensics()
     private let lock = NSLock()
     private var frames = [String: Int64]()
+    private(set) var lastSamples = [Float]()
     func event(_ selector: String, _ event: String, _ values: [String: Any] = [:]) {}
     func recordSource(_ selector: String, sampleRate: Int, channels: Int, hostTime: UInt64,
                       sampleTime: Int64, samples: [Float]) {
         lock.lock()
         frames[selector, default: 0] += Int64(samples.count / channels)
+        if selector == "layout" { lastSamples = samples }
         lock.unlock()
     }
     func frameCount(_ selector: String) -> Int64 {
@@ -60,6 +62,44 @@ cat "$repo/Mac/VirtualMicrophone.swift" > "$work/main.swift"
 cat >> "$work/main.swift" <<'SWIFT'
 
 extension VirtualMicrophone {
+    static func verifySampleLayout() {
+        for tag in [kAudioChannelLayoutTag_Mono, kAudioChannelLayoutTag_Stereo, kAudioChannelLayoutTag_Quadraphonic] {
+            let layout = AVAudioChannelLayout(layoutTag: tag)!
+            let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48000,
+                                       interleaved: false, channelLayout: layout)
+            let inputs = Int(format.channelCount)
+            let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 512)!
+            buffer.frameLength = 3
+            for outputs in [1, 2] {
+                let capture = VirtualMicrophone(channels: outputs)
+                capture.pendingFrameLimit = 512
+                capture.destinationSelectors = [0: "layout"]
+                let before = AudioForensics.shared.frameCount("layout")
+                let channels = buffer.floatChannelData!
+                for c in 0..<inputs {
+                    channels[c][0] = Float(c)
+                    channels[c][1] = -0.5
+                    channels[c][2] = 1 - Float(c)
+                }
+                // The next capture can overwrite these buffers before the queued push runs.
+                let release = DispatchSemaphore(value: 0)
+                capture.queue.async { release.wait() }
+                capture.forward(buffer, when: AVAudioTime(hostTime: 1), converter: nil, target: format)
+                channels[0][0] = -1
+                release.signal()
+                capture.queue.sync {}
+                let expected: [Float]
+                if outputs == 1 {
+                    expected = inputs == 1 ? [0, -0.5, 1] : [0.5, -0.5, 0.5]
+                } else {
+                    expected = inputs == 1 ? [0, 0, -0.5, -0.5, 1, 1] : [0, 1, -0.5, -0.5, 1, 0]
+                }
+                precondition(AudioForensics.shared.frameCount("layout") == before + 3)
+                precondition(AudioForensics.shared.lastSamples == expected, "声道转换必须按有效帧交错并独立持有样本")
+            }
+        }
+    }
+
     static func verifyQueueBudget() {
         let capture = VirtualMicrophone(sampleRate: 48000, channels: 1)
         capture.pendingFrameLimit = 14400
@@ -174,8 +214,12 @@ extension VirtualMicrophone {
         }
     }
 }
+VirtualMicrophone.verifySampleLayout()
 VirtualMicrophone.verifyQueueBudget()
-try VirtualMicrophone.verifyCaptureFormat(uids: Array(CommandLine.arguments.dropFirst()))
+print("通过：声道布局、样本独立性与采集队列预算。")
+if CommandLine.arguments.count > 1 {
+    try VirtualMicrophone.verifyCaptureFormat(uids: Array(CommandLine.arguments.dropFirst()))
+}
 SWIFT
 xcrun swiftc "$work/stubs.swift" "$work/main.swift" -o "$work/capture-format"
 "$work/capture-format" "$@"
