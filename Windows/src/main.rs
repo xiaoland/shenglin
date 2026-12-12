@@ -4,6 +4,7 @@ mod peer;
 mod store;
 mod wire;
 use anyhow::{bail, ensure, Result};
+use peer::AudioEndpoint;
 use peer::Live;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -18,6 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 use store::{atomic, Store};
+use wire::AudioKind;
 
 fn main() {
     if let Err(e) = run() {
@@ -29,7 +31,7 @@ fn run() -> Result<()> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str).unwrap_or("help") {
         "help" | "--help" | "-h" => {
-            println!("声邻 Windows {}\nserve | pair [设备名称 验证码] | discover | status | sources | networks\nshare|unshare <peer ID> <输入 ID> | remove <peer ID> | enabled on|off | scope lan|wifi | gain <0..0.5> | name <名称>\nspeaker on|off | speaker allow|deny <Mac peer ID>\nprobe <输入 ID> <秒数> | version\n选项：--data <私有数据目录> --bind <本机物理网络 IPv4>", env!("CARGO_PKG_VERSION"));
+            println!("声邻 Windows {}\nserve | pair [设备名称 验证码] | discover | status | sources | networks\nshare|unshare <peer ID> <输入 ID> | remove <peer ID> | enabled on|off | scope lan|wifi | gain <0..0.5> | name <名称>\nspeaker on|off | speaker allow|deny <Mac peer ID>\ndirect on|off <Mac peer ID>\nprobe <输入 ID> <秒数> | version\n选项：--data <私有数据目录> --bind <本机物理网络 IPv4>", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
         "version" | "--version" | "-V" => {
@@ -66,6 +68,21 @@ fn run() -> Result<()> {
             println!("{}", audio::probe(&args[1], seconds)?);
         }
         "status" => print_status(&store)?,
+        "direct" => {
+            ensure!(
+                args.len() == 3 && matches!(args[1].as_str(), "on" | "off"),
+                "用法：direct on|off <Mac peer ID>"
+            );
+            let mut port = None;
+            store.change(|config| {
+                port = config.set_direct_audio(&args[2], args[1] == "on")?;
+                Ok(())
+            })?;
+            match port {
+                Some(base) => println!("已允许跨网音频。麦克风 TCP {base}，扬声器 TCP {}。各自的共享授权仍需单独开启。", base+1),
+                None => println!("已关闭跨网音频"),
+            }
+        }
         "speaker" => set_speaker(&store, &args[1..])?,
         "share" | "unshare" => {
             ensure!(args.len() == 3, "用法：share|unshare <peer ID> <输入 ID>");
@@ -143,22 +160,20 @@ fn run() -> Result<()> {
             })?;
         }
         "serve" | "pair" | "discover" => {
-            let networks = network::networks()?;
-            let network = if let Some(bind) = bind {
-                networks
-                    .into_iter()
-                    .find(|network| network.ip.to_string() == bind)
-                    .ok_or_else(|| anyhow::anyhow!("--bind 必须为活动物理 Wi-Fi/以太网地址"))?
-            } else {
-                ensure!(
-                    networks.len() == 1,
-                    "存在零个或多个物理网络；用 networks 查看后指定 --bind"
-                );
-                networks.into_iter().next().unwrap()
-            };
+            let bind = bind
+                .as_deref()
+                .map(str::parse)
+                .transpose()
+                .map_err(|_| anyhow::anyhow!("--bind 需要物理网络 IPv4 地址"))?;
+            let network = network::selected(bind)?;
             if command == "serve" {
-                serve(store, network)?;
+                serve(store, network, bind)?;
             } else {
+                let network = network.ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "请用 networks 查看物理网络，再用 --bind 指定活动的 Wi-Fi 或以太网地址"
+                    )
+                })?;
                 wire::with_daemon(network.ip, |daemon| {
                     if command == "discover" {
                         let candidates = wire::discover(daemon, wire::PAIR_SERVICE, None, 5)?;
@@ -249,7 +264,7 @@ fn print_status(store: &Store) -> Result<()> {
     println!(
         "{}",
         json!({"version":env!("CARGO_PKG_VERSION"),"name":c.name,"enabled":c.enabled,"gain":c.gain,"networkScope":c.network_scope,"speakerEnabled":c.speaker_enabled,
-        "peers":c.peers.iter().map(|p|json!({"id":p.id(),"name":p.name,"platform":p.platform,"pending":p.pending_until.is_some(),"sources":p.sources,"speakerShared":p.speaker_granted()})).collect::<Vec<_>>(),"runtime":runtime})
+        "peers":c.peers.iter().map(|p|json!({"id":p.id(),"name":p.name,"platform":p.platform,"pending":p.pending_until.is_some(),"sources":p.sources,"speakerShared":p.speaker_granted(),"directAudioPort":p.direct_audio_port})).collect::<Vec<_>>(),"runtime":runtime})
     );
     Ok(())
 }
@@ -267,11 +282,14 @@ fn take_option(args: &mut Vec<String>, name: &str) -> Result<Option<String>> {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum WorkerKind {
     State,
-    Microphone,
-    Speaker,
+    Audio(AudioKind, AudioEndpoint),
 }
 
-fn serve(store: Store, net: network::Network) -> Result<()> {
+fn serve(
+    store: Store,
+    net: Option<network::Network>,
+    bind: Option<std::net::Ipv4Addr>,
+) -> Result<()> {
     let _lock = store.run_lock()?;
     let stop = Arc::new(AtomicBool::new(false));
     let ctrl = stop.clone();
@@ -284,7 +302,7 @@ fn serve(store: Store, net: network::Network) -> Result<()> {
             &ledger,
             serde_json::from_slice(&std::fs::read(&ledger_path)?)?,
             &initial,
-            &net,
+            net.as_ref(),
             wire::now(),
         );
     }
@@ -299,7 +317,7 @@ fn serve(store: Store, net: network::Network) -> Result<()> {
     let mut saved_ledger = vec![];
     println!(
         "{}",
-        json!({"serving":net.ip,"medium":net.medium,"pid":std::process::id()})
+        json!({"serving":net.as_ref().map(|n| n.ip),"medium":net.as_ref().map(|n| &n.medium),"pid":std::process::id()})
     );
     let result = (|| -> Result<()> {
         while !stop.load(Ordering::Relaxed) {
@@ -312,13 +330,35 @@ fn serve(store: Store, net: network::Network) -> Result<()> {
             let mut desired = HashMap::new();
             for p in &config.peers {
                 let id = p.id();
-                if p.pending_until.is_none() && !p.sources.is_empty() {
-                    desired.insert((id.clone(), WorkerKind::Microphone), p);
+                if net.is_some() {
+                    desired.insert((id.clone(), WorkerKind::State), p);
                 }
-                if config.speaker_enabled && p.speaker_granted() {
-                    desired.insert((id.clone(), WorkerKind::Speaker), p);
+                if p.pending_until.is_some() {
+                    continue;
                 }
-                desired.insert((id, WorkerKind::State), p);
+                for (kind, granted) in [
+                    (AudioKind::Microphone, !p.sources.is_empty()),
+                    (
+                        AudioKind::Speaker,
+                        config.speaker_enabled && p.speaker_granted(),
+                    ),
+                ] {
+                    if !granted {
+                        continue;
+                    }
+                    if let Some(net) = &net {
+                        desired.insert(
+                            (
+                                id.clone(),
+                                WorkerKind::Audio(kind, AudioEndpoint::Lan(net.ip)),
+                            ),
+                            p,
+                        );
+                    }
+                    if let Some(endpoint) = AudioEndpoint::direct(p, kind) {
+                        desired.insert((id.clone(), WorkerKind::Audio(kind, endpoint)), p);
+                    }
+                }
             }
             workers.retain(|key, (stop, handle)| {
                 if !desired.contains_key(key)
@@ -337,22 +377,16 @@ fn serve(store: Store, net: network::Network) -> Result<()> {
                     let handle = match kind {
                         WorkerKind::State => peer::spawn(
                             p.clone(),
-                            net.clone(),
+                            net.clone().expect("状态连接需要物理网络"),
                             store.clone(),
                             live.clone(),
                             tx.clone(),
                             stop.clone(),
                         ),
-                        WorkerKind::Microphone => peer::spawn_microphone(
+                        WorkerKind::Audio(kind, endpoint) => peer::spawn_audio(
                             p.clone(),
-                            net.clone(),
-                            store.clone(),
-                            live.clone(),
-                            stop.clone(),
-                        ),
-                        WorkerKind::Speaker => peer::spawn_speaker(
-                            p.clone(),
-                            net.clone(),
+                            kind,
+                            endpoint,
                             store.clone(),
                             live.clone(),
                             stop.clone(),
@@ -388,7 +422,7 @@ fn serve(store: Store, net: network::Network) -> Result<()> {
             }
             let snapshot = serde_json::to_vec(&PersistedLedger {
                 snapshot: ledger.snapshot(),
-                policy: Some(LedgerPolicy::new(&config, &net)),
+                policy: net.as_ref().map(|n| LedgerPolicy::new(&config, n)),
             })?;
             if snapshot != saved_ledger {
                 atomic(&ledger_path, &snapshot)?;
@@ -396,10 +430,8 @@ fn serve(store: Store, net: network::Network) -> Result<()> {
             }
             if last_status.elapsed() >= Duration::from_secs(1) {
                 ensure!(
-                    network::networks()?
-                        .iter()
-                        .any(|n| n.ip == net.ip && n.medium == net.medium),
-                    "所绑定物理网络已断开；等待服务重新发现网络"
+                    network::selected(bind)? == net,
+                    "物理网络已变更；等待服务重新发现网络"
                 );
                 let l = live.lock().unwrap();
                 atomic(
@@ -453,10 +485,11 @@ fn restore_ledger(
     ledger: &DemandLedger,
     mut saved: PersistedLedger,
     config: &store::Config,
-    net: &network::Network,
+    net: Option<&network::Network>,
     now: i64,
 ) {
-    let same_policy = saved.policy.as_ref() == Some(&LedgerPolicy::new(config, net));
+    let same_policy =
+        net.is_some_and(|n| saved.policy.as_ref() == Some(&LedgerPolicy::new(config, n)));
     let peers: HashSet<_> = config
         .peers
         .iter()
@@ -493,6 +526,7 @@ mod tests {
             pending_until: None,
             sources: vec![],
             speaker_shared: false,
+            direct_audio_port: None,
         };
         let mut config = store::Config::default();
         config.peers.push(p.clone());
@@ -520,7 +554,7 @@ mod tests {
                     policy: Some(LedgerPolicy::new(&store::Config::default(), &net)),
                 },
                 config,
-                &net,
+                Some(&net),
                 100,
             )
         };
@@ -546,6 +580,7 @@ mod tests {
             pending_until: None,
             sources: vec![],
             speaker_shared: false,
+            direct_audio_port: None,
         };
         let mut c = store::Config::default();
         c.peers.push(p.clone());

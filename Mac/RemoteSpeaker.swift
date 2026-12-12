@@ -18,6 +18,9 @@ final class RemoteSpeaker {
     private var browser: NWBrowser?
     private var paired = [String: PairedPeer]()
     private var advertised = [String: NWEndpoint]()
+    private var directOnline = Set<String>()
+    private var probes = [String: PeerAudioConnection]()
+    private var nextProbe = [String: TimeInterval]()
     private var published = [String: String]()
     private var plugin: AudioObjectID?
     private var localOutputUID: String?
@@ -39,6 +42,7 @@ final class RemoteSpeaker {
     }
 
     private func refreshPeers() {
+        let previous = paired
         paired = Dictionary(((try? MacCredentials.peers()) ?? []).compactMap { peer -> (String, PairedPeer)? in
             switch peer.platform {
             case .android, .ipad, .windows:
@@ -46,6 +50,17 @@ final class RemoteSpeaker {
             default: return nil
             }
         }, uniquingKeysWith: { first, _ in first })
+        for wire in probes.values { wire.cancel() }
+        probes.removeAll()
+        nextProbe.removeAll()
+        for id in directOnline where paired[id]?.audioAddress != previous[id]?.audioAddress {
+            directOnline.remove(id)
+            if selectedUID == OutputRoute.remoteSpeakerPrefix + id {
+                let uid = selectedUID
+                stop()
+                if let route = try? OutputRoute.current(), route.uid == uid { restoreOutput(route) }
+            }
+        }
         if paired.isEmpty {
             browser?.cancel()
             browser = nil
@@ -78,13 +93,35 @@ final class RemoteSpeaker {
         poll()
     }
 
+    private func probeDirectSpeakers() {
+        let now = ProcessInfo.processInfo.systemUptime
+        for (id, peer) in paired where peer.audioAddress != nil && probes[id] == nil &&
+            selectedUID != OutputRoute.remoteSpeakerPrefix + id && now >= nextProbe[id, default: 0] {
+            let probe = PeerAudioConnection(kind: .speaker)
+            probes[id] = probe
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                let available = (try? probe.probe(peer: peer)) != nil
+                DispatchQueue.main.async {
+                    guard let self, self.probes[id] === probe else { return }
+                    self.probes[id] = nil
+                    self.nextProbe[id] = ProcessInfo.processInfo.systemUptime + 10
+                    guard self.selectedUID != OutputRoute.remoteSpeakerPrefix + id else { return }
+                    if available { self.directOnline.insert(id) }
+                    else { self.directOnline.remove(id) }
+                    self.poll()
+                }
+            }
+        }
+    }
+
     func poll() {
         guard #available(macOS 14.2, *) else {
             status = "远程扬声器需要 macOS 14.2 或更新版本"
             return
         }
         let driver = Self.driver
-        let onlineIDs = paired.keys.filter { advertised[$0] != nil }.sorted().prefix(32)
+        if driver != nil { probeDirectSpeakers() }
+        let onlineIDs = paired.keys.filter { advertised[$0] != nil || directOnline.contains($0) }.sorted().prefix(32)
         let online = Dictionary(uniqueKeysWithValues: onlineIDs.compactMap { id in paired[id].map { (id, $0) } })
         let names = online.mapValues { peer in
             let clean = peer.name.replacingOccurrences(of: "\0", with: "")
@@ -126,7 +163,7 @@ final class RemoteSpeaker {
             status = "请更新声邻驱动"
             return
         }
-        guard let route, isRemote, let peer = online[peerID], let endpoint = advertised[peerID] else {
+        guard let route, isRemote, let peer = online[peerID] else {
             stop()
             failedSelection = nil
             status = lastFailure ?? (names.isEmpty ? "等待已授权的接收设备" : "请在系统声音输出中选择设备")
@@ -136,7 +173,7 @@ final class RemoteSpeaker {
         stop()
         failedSelection = nil
         lastFailure = nil
-        start(peer: peer, endpoint: endpoint, uid: route.uid)
+        start(peer: peer, endpoint: directOnline.contains(peerID) ? nil : advertised[peerID], uid: route.uid)
     }
 
     private func restoreOutput(_ route: OutputRoute) {
@@ -156,7 +193,7 @@ final class RemoteSpeaker {
     }
 
     @available(macOS 14.2, *)
-    private func start(peer: PairedPeer, endpoint: NWEndpoint, uid: String) {
+    private func start(peer: PairedPeer, endpoint: NWEndpoint?, uid: String) {
         let wire = PeerAudioConnection(kind: .speaker)
         self.wire = wire
         selectedUID = uid
@@ -176,27 +213,21 @@ final class RemoteSpeaker {
                     self.capture = tap
                     return tap.packets
                 }
-                let silence = Data(count: SpeakerProtocol.packetBytes)
-                var acknowledged = false
-                while true {
-                    for _ in 0..<SpeakerProtocol.acknowledgementInterval {
-                        try wire.send(Data([2]) + (try packets.read(until: Date().addingTimeInterval(0.02)) ?? silence))
-                    }
-                    guard try wire.next(timeout: 1) == SpeakerProtocol.acknowledgement else {
-                        throw audioFailure("对端播放回执无效")
-                    }
-                    if !acknowledged {
-                        acknowledged = true
-                        DispatchQueue.main.async { [weak self] in
-                            guard let self, self.wire === wire else { return }
-                            self.status = "正在向 \(peer.name) 播放"
-                        }
+                try SpeakerProtocol.play(over: wire, packets: packets) {
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.wire === wire else { return }
+                        self.status = "正在向 \(peer.name) 播放"
                     }
                 }
             } catch {
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.wire === wire else { return }
                     self.stop()
+                    if endpoint == nil {
+                        let id = String(uid.dropFirst(OutputRoute.remoteSpeakerPrefix.count))
+                        self.directOnline.remove(id)
+                        self.nextProbe[id] = nil
+                    }
                     self.failedSelection = uid
                     if let route = try? OutputRoute.current(), route.uid == uid { self.restoreOutput(route) }
                     let message = "远程播放已结束。\(error.localizedDescription)"

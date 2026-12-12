@@ -61,6 +61,10 @@ public struct PairedPeer: Codable, Sendable {
     public let transport: PeerTransport?
     public var microphoneShared: Bool?
     public var speakerShared: Bool?
+    /// On the sharing device, the two ports reserved for this Mac. Nil keeps LAN-only access.
+    public var directAudioPort: UInt16?
+    /// On the Mac, the address to use for this specific pairing.
+    public var audioAddress: DirectAudioAddress?
 
     public init(key: Data, name: String, platform: PeerPlatform, localRole: PeerRole,
                 peripheralID: UUID? = nil, transport: PeerTransport? = nil) throws {
@@ -71,6 +75,41 @@ public struct PairedPeer: Codable, Sendable {
         self.localRole = localRole
         self.peripheralID = peripheralID
         self.transport = transport
+    }
+}
+
+public struct DirectAudioAddress: Codable, Equatable, Sendable {
+    public static let firstPort: UInt16 = 42470
+    public let host: String
+    public let microphonePort: UInt16
+    public let speakerPort: UInt16
+
+    public init(host: String, microphonePort: UInt16 = firstPort, speakerPort: UInt16 = firstPort + 1) throws {
+        var name = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.first == "[", name.last == "]", name.contains(":") { name = String(name.dropFirst().dropLast()) }
+        guard Self.valid(name), microphonePort != 0, speakerPort != 0, microphonePort != speakerPort else {
+            throw NSError(domain: "ShenglinAudio", code: 1, userInfo: [NSLocalizedDescriptionKey: "请填写 IP 或域名，以及两个不同的有效端口（1–65535）"])
+        }
+        self.host = name
+        self.microphonePort = microphonePort
+        self.speakerPort = speakerPort
+    }
+
+    private static func valid(_ name: String) -> Bool {
+        guard !name.isEmpty, name.utf8.count <= 254 else { return false }
+        if name.contains(":") {
+            var ip = in6_addr()
+            return inet_pton(AF_INET6, name, &ip) == 1
+        }
+        if name.allSatisfy({ $0.isNumber || $0 == "." }) {
+            var ip = in_addr()
+            return inet_pton(AF_INET, name, &ip) == 1
+        }
+        let dns = name.hasSuffix(".") ? name.dropLast() : name[...]
+        return dns.utf8.count <= 253 && dns.split(separator: ".", omittingEmptySubsequences: false).allSatisfy { part in
+            (1...63).contains(part.utf8.count) && part.first != "-" && part.last != "-" &&
+            part.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
+        }
     }
 }
 

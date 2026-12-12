@@ -12,6 +12,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     let microphoneShared: Bool
     let speakerShared: Bool
     let canSendToSpeaker: Bool
+    let directAudioPort: UInt16?
 
     var summary: String {
         if allowsCoordination { return connected ? "可协同" : "短暂断连，仍可协同" }
@@ -179,6 +180,17 @@ struct PairedPeerDisplay: Identifiable, Equatable {
 
     func setSpeakerEnabled(_ value: Bool) { speaker.setEnabled(value) }
 
+    func setDirectAudio(_ id: String, enabled: Bool) {
+        guard let peer = pairedPeers.first(where: { sourceID(for: $0.key) == id }) else { return }
+        do {
+            pairedPeers = try PairingStore.setDirectAudio(peer.key, enabled: enabled)
+            microphone.update(peers: pairedPeers)
+            speaker.update(peers: pairedPeers)
+            refreshSpace()
+            peerRemovalError = nil
+        } catch { peerRemovalError = "跨网音频授权保存失败。\(error.localizedDescription)" }
+    }
+
     func setSpeakerShared(_ id: String, shared: Bool) {
         guard let peer = pairedPeers.first(where: { sourceID(for: $0.key) == id }) else { return }
         do {
@@ -297,7 +309,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
                 space: spaceMode == .nearbyAndWiFi && !ble && !allowed ? "等待蓝牙近距验证" :
                     allowed ? (ble || wifi ? "允许协同" : "短断连宽限") : "等待空间条件",
                 connected: ble || wifi, allowsCoordination: allowed, microphoneShared: peer.microphoneShared == true,
-                speakerShared: peer.speakerShared == true, canSendToSpeaker: peer.platform == .mac)
+                speakerShared: peer.speakerShared == true, canSendToSpeaker: peer.platform == .mac, directAudioPort: peer.directAudioPort)
         }
         if displays != pairedPeerDisplays { pairedPeerDisplays = displays }
         if !removed.isEmpty { persistPeerLedger() }

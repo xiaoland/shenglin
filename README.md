@@ -10,7 +10,7 @@ Android 版使用 Kotlin、Jetpack Compose 和 Material 3，源码位于 `Androi
 
 Windows 版提供无 GUI 的命令行程序，可由 NSSM 作为服务管理。已配对设备可按输入设备授权共享麦克风；Mac 可挂载 Windows 输入为独立系统麦克风，录音应用选用时才会采集。协议使用通用 peer 与输入 ID，当前实现发送端为 Windows、Android 和 iPad，接收端为 Mac。0.2 beta.7 新增 Android／iPad 供源；真机验证范围见验收记录。iPad 须在前台开始供音，之后可锁屏持续；最后一个客户端停止后释放麦克风，需回到声邻前台恢复待用。
 
-安装声邻驱动后，Mac 可在系统声音输出列表选择已授权的 Android、iPad 或 Windows 设备，经局域网播放音频。操作步骤见[使用指南](manuals/使用指南.md#远程扬声器)。
+安装声邻驱动后，Mac 可在系统声音输出列表选择已授权的 Android、iPad 或 Windows 设备播放音频。已配对的设备可通过局域网自动发现，也可用 IP 或域名经可达的 LAN、VPN 或 WAN 直连，共享麦克风或扬声器。参见[音频直连](manuals/使用指南.md#音频直连)和[远程扬声器](manuals/使用指南.md#远程扬声器)。
 
 [0.2.1 beta.4](https://github.com/xiaoland/shenglin/releases/tag/v0.2.1-beta.4) 新增远程扬声器，并修复了 Mac 在系统登录项服务无响应时无法正常退出的问题。使用远程扬声器前，请更新 Mac 上的声邻驱动，并在接收设备上授权这台 Mac。
 

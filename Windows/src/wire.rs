@@ -13,7 +13,7 @@ use std::{
 pub const PAIR_SERVICE: &str = "_shenglin-pair4._tcp.local.";
 pub const STATE_SERVICE: &str = "_shenglin._tcp.local.";
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AudioKind {
     Microphone,
     Speaker,
@@ -193,6 +193,7 @@ pub fn pair_server(d: &ServiceDaemon, ip: Ipv4Addr, name: &str) -> Result<Peer> 
                             pending_until: Some(now() + 300),
                             sources: vec![],
                             speaker_shared: false,
+                            direct_audio_port: None,
                         };
                         writeln!(s, "{}", encode_pairing(finish))?;
                         Ok(peer)
@@ -244,6 +245,7 @@ pub fn pair_client(ip: Ipv4Addr, addr: SocketAddr, name: &str, code: &str) -> Re
         pending_until: Some(now() + 300),
         sources: vec![],
         speaker_shared: false,
+        direct_audio_port: None,
     })
 }
 
@@ -339,6 +341,7 @@ mod tests {
                 pending_until: None,
                 sources: vec![],
                 speaker_shared: false,
+                direct_audio_port: None,
             };
             assert!(
                 AudioWire::accept(listener.accept().unwrap().0, &peer, AudioKind::Microphone)

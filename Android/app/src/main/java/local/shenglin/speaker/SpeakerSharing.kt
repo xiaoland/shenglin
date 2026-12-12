@@ -32,7 +32,7 @@ internal class SpeakerSharing(context: Context, private val changed: () -> Unit)
     fun update(enabled: Boolean, address: InetAddress?, peers: List<AudioPeer>) {
         val waiting = when {
             !enabled -> "接收已关闭"
-            address == null -> "等待局域网连接"
+            address == null && peers.none { it.directAudioPort != null } -> "等待局域网连接"
             peers.isEmpty() -> "请在设备详情中授权 Mac"
             else -> "等待 Mac 投放"
         }
@@ -40,7 +40,7 @@ internal class SpeakerSharing(context: Context, private val changed: () -> Unit)
             availability = waiting
             report(waiting)
         }
-        server.update(if (enabled) address else null, peers)
+        server.update(address, if (enabled) peers else emptyList())
     }
 
     private fun report(message: String) {
@@ -55,7 +55,12 @@ internal class SpeakerSharing(context: Context, private val changed: () -> Unit)
             PeerAudioWire(channel, AudioKind.SPEAKER).use { wire ->
                 wire.authenticate(peer.key, peer.role)
                 try {
-                    require(wire.request().getString("operation") == "play") { "不支持的扬声器请求" }
+                    val operation = wire.request().getString("operation")
+                    if (operation == "probe") {
+                        wire.respond(JSONObject().put("available", true))
+                        return
+                    }
+                    require(operation == "play") { "不支持的扬声器请求" }
                     check(inUse.compareAndSet(false, true)) { "另一台 Mac 正在投放" }
                     try { play(peer, wire, channel) }
                     finally {

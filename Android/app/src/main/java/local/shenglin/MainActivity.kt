@@ -193,7 +193,7 @@ class MainActivity : ComponentActivity() {
                     if (peer == null) item { Text("此设备已取消配对"); TextButton(onClick = { page = "devices" }) { Text("返回设备列表") } }
                     else {
                         item { Text(peer.name, style = MaterialTheme.typography.headlineSmall); Text(platform(peer.platform)) }
-                        item { InfoCard("连接状态", connectionText(peer)); Text(if (peer.spaceEligible) "空间条件已满足，可参与自动协同。" else "尚未满足设置中的网络与蓝牙条件，暂不协同。", style = MaterialTheme.typography.bodyMedium) }
+                        item { InfoCard("协同连接", connectionText(peer)); Text(if (peer.spaceEligible) "空间条件已满足，可参与自动协同。" else "尚未满足设置中的网络与蓝牙条件，暂不协同。", style = MaterialTheme.typography.bodyMedium) }
                         item {
                             ListItem(headlineContent = { Text("允许使用内置麦克风") },
                                 trailingContent = { Switch(peer.microphoneShared, onCheckedChange = { act { service?.setMicrophoneShared(peer.id, it) } }, enabled = !peer.pending,
@@ -203,6 +203,13 @@ class MainActivity : ComponentActivity() {
                             ListItem(headlineContent = { Text("允许投放音频") },
                                 trailingContent = { Switch(peer.speakerShared, onCheckedChange = { act { service?.setSpeakerShared(peer.id, it) } }, enabled = !peer.pending,
                                     modifier = Modifier.semantics { contentDescription = "允许投放音频" }) })
+                        }
+                        if (peer.platform == "mac" && !peer.pending) item {
+                            ListItem(headlineContent = { Text("允许跨网音频") },
+                                supportingContent = { Text(peer.directAudioPort?.let { "麦克风 TCP $it · 扬声器 TCP ${it + 1}。仅开放已授权且已开启的功能。" }
+                                    ?: "允许此 Mac 通过 IP 或域名直连，包括 VPN 和移动网络。") },
+                                trailingContent = { Switch(peer.directAudioPort != null, onCheckedChange = { act { service?.setDirectAudio(peer.id, it) } },
+                                    modifier = Modifier.semantics { contentDescription = "允许跨网音频" }) })
                         }
                         item { OutlinedButton(onClick = { forget = peer }, Modifier.fillMaxWidth()) { Text("取消配对", color = MaterialTheme.colorScheme.error) } }
                     }

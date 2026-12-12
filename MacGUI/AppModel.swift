@@ -47,6 +47,7 @@ struct PeerDisplay: Identifiable, Equatable {
     let connected: Bool
     let spaceAllowed: Bool
     let pending: Bool
+    var supportsAudio = true
 
     var summary: String {
         if pending { return "正在验证配对" }
@@ -195,7 +196,7 @@ struct PeerDisplay: Identifiable, Equatable {
         } + macPeerDisplays.map {
             PeerDisplay(id: $0.id, name: $0.name, status: $0.status,
                         link: "\($0.platform.displayName) · \($0.link)",
-                        connected: $0.connected, spaceAllowed: $0.spaceAllowed, pending: $0.pending)
+                        connected: $0.connected, spaceAllowed: $0.spaceAllowed, pending: $0.pending, supportsAudio: $0.platform != .mac)
         })
             .sorted { $0.name == $1.name ? $0.id < $1.id :
                 $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
@@ -457,6 +458,13 @@ struct PeerDisplay: Identifiable, Equatable {
             lastAction = "\(name) 设备名称已更新"
             refreshPadDisplays()
         } catch { errorMessage = "无法保存设备名称：\(error.localizedDescription)" }
+    }
+
+    func audioPeer(_ id: String) throws -> PairedPeer {
+        guard let peer = try MacCredentials.peers().first(where: { sourceID(for: $0.key) == id }) else {
+            throw audioFailure("设备已解除配对")
+        }
+        return peer
     }
 
     func removePeer(_ id: String) {

@@ -44,6 +44,21 @@ public enum SpeakerProtocol {
     public static let acknowledgementInterval = 4
     public static let acknowledgement = Data([3])
 
+    public static func play(over wire: PeerAudioConnection, packets: AudioPacketBuffer, acknowledged: () -> Void) throws {
+        let silence = Data(count: packetBytes)
+        var batches = 0
+        while true {
+            for _ in 0..<acknowledgementInterval {
+                try wire.send(Data([2]) + (try packets.read(until: Date().addingTimeInterval(0.02)) ?? silence))
+            }
+            // Keep the v1 acknowledgement cadence, with at most three unacknowledged batches (240 ms).
+            batches += 1
+            if batches < 3 { continue }
+            guard try wire.next(timeout: 1) == acknowledgement else { throw audioFailure("对端播放回执无效") }
+            if batches == 3 { acknowledged() }
+        }
+    }
+
     public static func pcm(from frame: Data) throws -> Data {
         guard frame.first == 2, frame.count == packetBytes + 1 else { throw audioFailure("扬声器音频包格式无效") }
         let pcm = frame.dropFirst()
@@ -88,12 +103,38 @@ public final class PeerAudioConnection: @unchecked Sendable {
     }
 
     public func connect(peer: PairedPeer, discoveredEndpoint: NWEndpoint? = nil) throws {
-        try checkCancelled()
+        if discoveredEndpoint == nil, let address = peer.audioAddress {
+            do { try startDirect(address) }
+            catch {
+                // The speaker agent already tracks LAN availability. For a mounted microphone
+                // the selected address may be unreachable after returning to the LAN.
+                guard kind == .microphone else { throw error }
+                try startLAN(peer, endpoint: nil)
+            }
+        } else {
+            try startLAN(peer, endpoint: discoveredEndpoint)
+        }
+        try authenticate(peer)
+    }
+
+    private var tcp: NWParameters {
         let parameters = NWParameters.tcp
-        if kind == .speaker { (parameters.defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options)?.noDelay = true }
+        (parameters.defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options)?.noDelay = true
+        return parameters
+    }
+
+    private func startDirect(_ address: DirectAudioAddress) throws {
+        let number = kind == .microphone ? address.microphonePort : address.speakerPort
+        guard number > 0, let port = NWEndpoint.Port(rawValue: number) else { throw audioFailure("音频端口无效") }
+        try start(NWConnection(host: .init(address.host), port: port, using: tcp))
+    }
+
+    private func startLAN(_ peer: PairedPeer, endpoint: NWEndpoint?) throws {
+        try checkCancelled()
+        let parameters = tcp
         parameters.prohibitedInterfaceTypes = [.cellular, .other, .loopback]
         parameters.includePeerToPeer = false
-        let selected = try discoveredEndpoint ?? discover(peer: peer, parameters: parameters)
+        let selected = try endpoint ?? discover(peer: peer, parameters: parameters)
         guard case .service(let name, let type, _, let interface?) = selected,
               name == kind.instanceName(for: peer, role: peer.localRole.remote),
               type.trimmingCharacters(in: CharacterSet(charactersIn: ".")) == kind.service,
@@ -101,9 +142,10 @@ public final class PeerAudioConnection: @unchecked Sendable {
             throw audioFailure("音频服务与配对设备不匹配")
         }
         parameters.requiredInterface = interface
-        try checkCancelled()
-        let candidate = NWConnection(to: selected, using: parameters)
-        try start(candidate)
+        try start(NWConnection(to: selected, using: parameters))
+    }
+
+    private func authenticate(_ peer: PairedPeer) throws {
         let hello = try readJSONLine()
         guard hello["version"] as? Int == 1, let raw = hello["nonce"] as? String,
               let server = Data(base64Encoded: raw), server.count == 32 else { throw audioFailure("音频协议版本或挑战无效") }
@@ -117,6 +159,17 @@ public final class PeerAudioConnection: @unchecked Sendable {
               authenticationMatches(supplied: signature, expected: authenticationSign(message: "\(kind.rawValue)-ready|1", key: rx)) else {
             throw audioFailure("\(kind.label)身份认证失败")
         }
+    }
+
+    /// The direct listener only exists while this peer has an active grant. Do not start media.
+    public func probe(peer: PairedPeer) throws {
+        defer { cancel() }
+        guard let address = peer.audioAddress else { throw audioFailure("未设置音频地址") }
+        try startDirect(address)
+        try authenticate(peer)
+        try request(["operation": "probe"])
+        let reply = try JSONSerialization.jsonObject(with: response()) as? [String: Bool]
+        guard reply?["available"] == true else { throw audioFailure("对端未确认授权") }
     }
 
     private func discover(peer: PairedPeer, parameters: NWParameters) throws -> NWEndpoint {
@@ -171,16 +224,20 @@ public final class PeerAudioConnection: @unchecked Sendable {
             }
         }
         candidate.start(queue: queue)
-        guard ready.wait(timeout: .now() + 5) == .success else { cancel(); throw audioFailure("音频连接超时") }
+        guard ready.wait(timeout: .now() + 5) == .success else { candidate.cancel(); throw audioFailure("音频连接超时") }
         try queue.sync { try result!.get() }
     }
 
     /// Accept only an already-authorized peer; the caller owns revocation and connection limits.
-    public func accept(_ candidate: NWConnection, peer: PairedPeer) throws {
+    public func accept(_ candidate: NWConnection, peer: PairedPeer, direct: Bool = false) throws {
         try start(candidate)
-        guard let path = candidate.currentPath,
-              path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet) else {
-            throw audioFailure("音频仅允许局域网连接")
+        if direct {
+            guard peer.directAudioPort != nil && peer.platform == .mac else { throw audioFailure("未允许跨网音频") }
+        } else {
+            guard let path = candidate.currentPath,
+                  path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet) else {
+                throw audioFailure("音频仅允许局域网连接")
+            }
         }
         let server = Data((0..<32).map { _ in UInt8.random(in: .min ... .max) })
         try write(JSONSerialization.data(withJSONObject: ["version": 1, "nonce": server.base64EncodedString()]) + Data([10]))

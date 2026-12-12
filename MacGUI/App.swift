@@ -313,12 +313,17 @@ private struct PeerRow: View {
     @ObservedObject var model: AppModel
     let peer: PeerDisplay
     @State private var confirmingRemoval = false
+    @State private var editingAudio = false
 
     var body: some View {
         DisclosureGroup {
-            LabeledContent("连接", value: peer.link)
+            LabeledContent("协同连接", value: peer.link)
             LabeledContent("空间条件", value: peer.spaceAllowed ? "已满足" : "未满足")
             if !peer.pending {
+                if peer.supportsAudio {
+                    Button("音频直连…") { editingAudio = true }
+                        .sheet(isPresented: $editingAudio) { AudioAddressSheet(model: model, peer: peer) }
+                }
                 Button("取消配对", role: .destructive) { confirmingRemoval = true }
                     .confirmationDialog("取消与\(peer.name)的配对？", isPresented: $confirmingRemoval) {
                         Button("取消配对", role: .destructive) { model.removePeer(peer.id) }

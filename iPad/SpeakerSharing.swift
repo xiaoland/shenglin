@@ -5,7 +5,7 @@ import UIKit
 
 @MainActor final class SpeakerSharing {
     private struct Client {
-        let peerID: String
+        let binding: AudioListeners.Binding
         let wire: PeerAudioConnection
     }
 
@@ -17,7 +17,7 @@ import UIKit
     var playing: Bool { player != nil }
 
     private var peers = [String: PairedPeer]()
-    private var listeners = [String: NWListener]()
+    private let listeners = AudioListeners(.speaker)
     private var clients = [UUID: Client]()
     private var player: SpeakerPlayback?
     private var playingID: UUID?
@@ -57,30 +57,21 @@ import UIKit
 
     private func reconcile() {
         let foreground = UIApplication.shared.applicationState == .active
-        let allowed = enabled ? Set(peers.keys) : []
-        for id in Array(listeners.keys) where !foreground || !allowed.contains(id) {
-            listeners.removeValue(forKey: id)?.cancel()
+        for (id, client) in clients where !enabled || !client.binding.allowed(by: peers) || (!foreground && id != playingID) {
+            if id == playingID { stopPlayback() }
+            clients.removeValue(forKey: id)?.wire.cancel()
         }
-        for id in Array(clients.keys) {
-            guard let client = clients[id] else { continue }
-            if !allowed.contains(client.peerID) || (!foreground && id != playingID) {
-                if id == playingID { stopPlayback() }
-                clients.removeValue(forKey: id)?.wire.cancel()
-            }
-        }
-        if foreground {
-            for id in allowed where listeners[id] == nil {
-                guard let peer = peers[id] else { continue }
-                do { try listen(peer: peer, id: id) }
-                catch { failListener(error); return }
-            }
-        }
-        if let playingID, let peerID = clients[playingID]?.peerID, let name = peers[peerID]?.name {
+        if let playingID, let peerID = clients[playingID]?.binding.peerID, let name = peers[peerID]?.name {
             report("正在播放来自 \(name) 的音频")
         } else {
             report(!enabled ? "接收已关闭" : peers.isEmpty ? "请在设备详情中授权 Mac" :
                 foreground ? "等待 Mac 投放" : "回到声邻后可开始新的投放")
         }
+        listeners.update(enabled && foreground ? peers : [:], accept: { [weak self] connection, peer, binding in
+            self?.accept(connection, peer: peer, binding: binding)
+        }, failure: { [weak self] error in
+            self?.report("扬声器监听失败。\(error.localizedDescription)")
+        })
     }
 
     private func report(_ message: String) {
@@ -88,40 +79,11 @@ import UIKit
         changed()
     }
 
-    private func failListener(_ error: Error) {
-        enabled = false
-        reconcile()
-        report("扬声器服务启动失败。\(error.localizedDescription)")
-    }
-
-    private func listen(peer: PairedPeer, id: String) throws {
-        let parameters = NWParameters.tcp
-        (parameters.defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options)?.noDelay = true
-        parameters.prohibitedInterfaceTypes = [.cellular, .other, .loopback]
-        parameters.includePeerToPeer = false
-        let listener = try NWListener(using: parameters)
-        let kind = PeerAudioKind.speaker
-        listener.service = .init(name: kind.instanceName(for: peer, role: peer.localRole), type: kind.service)
-        listener.newConnectionHandler = { [weak self, weak listener] connection in
-            DispatchQueue.main.async {
-                guard let self, self.listeners[id] === listener else { connection.cancel(); return }
-                self.accept(connection, peer: peer, peerID: id)
-            }
-        }
-        listener.stateUpdateHandler = { [weak self, weak listener] state in
-            DispatchQueue.main.async {
-                guard let self, self.listeners[id] === listener else { return }
-                if case .failed(let error) = state { self.failListener(error) }
-            }
-        }
-        listeners[id] = listener
-        listener.start(queue: .main)
-    }
-
-    private func accept(_ connection: NWConnection, peer: PairedPeer, peerID: String) {
+    private func accept(_ connection: NWConnection, peer: PairedPeer, binding: AudioListeners.Binding) {
+        let peerID = binding.peerID
         guard enabled, peers[peerID] != nil, clients.count < 8 else { connection.cancel(); return }
         let id = UUID(), wire = PeerAudioConnection(kind: .speaker)
-        clients[id] = Client(peerID: peerID, wire: wire)
+        clients[id] = Client(binding: binding, wire: wire)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             var playbackError: String?
             defer {
@@ -140,9 +102,10 @@ import UIKit
                 }
             }
             do {
-                try wire.accept(connection, peer: peer)
+                try wire.accept(connection, peer: peer, direct: binding.port != nil)
                 do {
                     let request = try JSONSerialization.jsonObject(with: wire.response()) as? [String: String]
+                    if request?["operation"] == "probe" { try wire.respond(["available": true]); return }
                     guard request?["operation"] == "play" else { throw audioFailure("不支持的扬声器请求") }
                     let slots = try DispatchQueue.main.sync {
                         guard let self, self.enabled, self.clients[id] != nil, self.peers[peerID] != nil,

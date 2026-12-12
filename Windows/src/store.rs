@@ -22,6 +22,8 @@ pub struct Peer {
     pub sources: Vec<String>,
     #[serde(default)]
     pub speaker_shared: bool,
+    #[serde(default)]
+    pub direct_audio_port: Option<u16>,
 }
 impl Peer {
     pub fn id(&self) -> String {
@@ -48,6 +50,29 @@ pub struct Config {
     #[serde(default)]
     pub speaker_enabled: bool,
     pub peers: Vec<Peer>,
+}
+impl Config {
+    pub fn set_direct_audio(&mut self, id: &str, enabled: bool) -> Result<Option<u16>> {
+        let index = self
+            .peers
+            .iter()
+            .position(|p| p.pending_until.is_none() && p.platform == "mac" && p.id() == id)
+            .ok_or_else(|| anyhow::anyhow!("找不到已激活的 Mac 配对"))?;
+        let port = if !enabled {
+            None
+        } else if let Some(port) = self.peers[index].direct_audio_port {
+            Some(port)
+        } else {
+            let free = (42470..=49150).step_by(2).find(|port| {
+                self.peers
+                    .iter()
+                    .all(|p| p.direct_audio_port != Some(*port))
+            });
+            Some(free.ok_or_else(|| anyhow::anyhow!("没有可分配的音频端口"))?)
+        };
+        self.peers[index].direct_audio_port = port;
+        Ok(port)
+    }
 }
 impl Default for Config {
     fn default() -> Self {
@@ -223,4 +248,43 @@ fn private_acl(path: &Path) -> Result<()> {
         result.map_err(|e| anyhow::anyhow!("无法保护数据目录；请使用管理员终端：{e}"))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn direct_audio_is_explicit_stable_and_separate_from_grants() {
+        let first: Peer = serde_json::from_value(serde_json::json!({
+            "key": vec![1; 32], "name": "Mac", "platform": "mac", "role": "initiator"
+        }))
+        .unwrap();
+        let mut second = first.clone();
+        second.key = vec![2; 32];
+        second.pending_until = Some(123);
+        let mut config = Config {
+            peers: vec![first.clone(), second.clone()],
+            ..Config::default()
+        };
+        assert_eq!(config.peers[0].direct_audio_port, None);
+        assert!(config.set_direct_audio(&second.id(), true).is_err());
+        assert_eq!(
+            config.set_direct_audio(&first.id(), true).unwrap(),
+            Some(42470)
+        );
+        assert!(config.peers[0].sources.is_empty() && !config.peers[0].speaker_granted());
+        config.peers[1].pending_until = None;
+        config.peers[1].speaker_shared = true;
+        assert_eq!(
+            config.set_direct_audio(&second.id(), true).unwrap(),
+            Some(42472)
+        );
+        config.set_direct_audio(&first.id(), false).unwrap();
+        assert_eq!(
+            config.set_direct_audio(&second.id(), true).unwrap(),
+            Some(42472)
+        );
+        config.set_direct_audio(&second.id(), false).unwrap();
+        assert!(config.peers[1].speaker_granted());
+    }
 }

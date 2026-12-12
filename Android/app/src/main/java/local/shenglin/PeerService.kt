@@ -13,7 +13,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import local.shenglin.transport.PeerTransport
 import local.shenglin.speaker.SpeakerSharing
 
-data class PeerUiState(val id: String, val name: String, val platform: String, val lanConnected: Boolean, val bleConnected: Boolean, val spaceEligible: Boolean = false, val microphoneShared: Boolean = false, val pending: Boolean = false, val speakerShared: Boolean = false)
+data class PeerUiState(val id: String, val name: String, val platform: String, val lanConnected: Boolean, val bleConnected: Boolean, val spaceEligible: Boolean = false, val microphoneShared: Boolean = false, val pending: Boolean = false, val speakerShared: Boolean = false, val directAudioPort: Int? = null)
 
 data class ServiceUiState(
     val enabled: Boolean = false,
@@ -238,6 +238,7 @@ class PeerService : Service() {
     fun pair(id: String, code: String) { requireTransport().pair(id, code); publish() }
     fun setMicrophoneShared(id: String, shared: Boolean) { transport?.setMicrophoneShared(id, shared); publish() }
     fun forget(id: String) { checkNotNull(transport) { "设备连接服务尚未就绪" }.forget(id); publish() }
+    fun setDirectAudio(id: String, enabled: Boolean) { checkNotNull(transport).setDirectAudio(id, enabled); publish() }
     fun setSpeakerShared(id: String, shared: Boolean) { transport?.setSpeakerShared(id, shared); publish() }
     fun refreshBluetooth() { transport?.refreshBluetooth(); publish() }
     private fun requireTransport(): PeerTransport {
@@ -248,4 +249,4 @@ class PeerService : Service() {
     override fun onDestroy() { microphoneEnabled = false; speakerEnabled = false; pause(); microphone.close(); speaker.close(); super.onDestroy() }
 }
 
-private fun PeerTransport.Peer.uiState() = PeerUiState(id, name, platform, lanConnected, bleConnected, spaceEligible, microphoneShared, pending, speakerShared)
+private fun PeerTransport.Peer.uiState() = PeerUiState(id, name, platform, lanConnected, bleConnected, spaceEligible, microphoneShared, pending, speakerShared, directAudioPort)

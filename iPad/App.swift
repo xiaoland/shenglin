@@ -88,13 +88,21 @@ private struct MainView: View {
                     }
                     ForEach(server.pairedPeerDisplays) { peer in
                         DisclosureGroup {
-                            LabeledContent("连接", value: peer.link)
+                            LabeledContent("协同连接", value: peer.link)
                             LabeledContent("空间条件", value: server.enabled ? peer.space : "已暂停")
                             Toggle("允许使用内置麦克风", isOn: Binding(
                                 get: { peer.microphoneShared }, set: { server.setMicrophoneShared(peer.id, shared: $0) }))
                             if peer.canSendToSpeaker {
                                 Toggle("允许投放音频", isOn: Binding(
                                     get: { peer.speakerShared }, set: { server.setSpeakerShared(peer.id, shared: $0) }))
+                                Toggle("允许跨网音频", isOn: Binding(
+                                    get: { peer.directAudioPort != nil }, set: { server.setDirectAudio(peer.id, enabled: $0) }))
+                                if let port = peer.directAudioPort {
+                                    Text("麦克风 TCP \(String(port)) · 扬声器 TCP \(String(Int(port) + 1))。仅开放已授权且已开启的功能。")
+                                        .foregroundStyle(.secondary)
+                                } else {
+                                    Text("允许此 Mac 通过 IP 或域名直连，包括 VPN 和移动网络。").foregroundStyle(.secondary)
+                                }
                             }
                             Button("取消配对", role: .destructive) {
                                 removingPeer = peer

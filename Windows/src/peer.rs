@@ -313,6 +313,7 @@ pub fn spawn(
 fn microphone_session(
     s: TcpStream,
     p: &Peer,
+    endpoint: AudioEndpoint,
     store: &Store,
     live: &Mutex<Live>,
     stop: &AtomicBool,
@@ -326,8 +327,15 @@ fn microphone_session(
     let peer = config
         .peers
         .iter()
-        .find(|v| v.key == p.key && v.pending_until.is_none())
+        .find(|v| {
+            v.key == p.key
+                && v.pending_until.is_none()
+                && endpoint.allowed(v, AudioKind::Microphone)
+        })
         .ok_or_else(|| anyhow::anyhow!("配对未激活"))?;
+    if request["operation"] == "probe" && !peer.sources.is_empty() {
+        return wire.json(json!({"available":true}));
+    }
     let sources = crate::audio::sources()?
         .into_iter()
         .filter(|s| peer.sources.contains(&s.id))
@@ -341,7 +349,12 @@ fn microphone_session(
         .as_str()
         .ok_or_else(|| anyhow::anyhow!("缺少输入设备"))?;
     ensure!(sources.iter().any(|s| s.id == id), "此设备未授权共享");
-    socket2::SockRef::from(&wire.stream).set_send_buffer_size(8192)?;
+    // At 48 kHz Float32, 48 KiB covers about 250 ms of unacknowledged speech.
+    let buffer = match endpoint {
+        AudioEndpoint::Lan(_) => 8192,
+        AudioEndpoint::Direct(_) => 48 * 1024,
+    };
+    socket2::SockRef::from(&wire.stream).set_send_buffer_size(buffer)?;
     wire.stream
         .set_write_timeout(Some(Duration::from_millis(300)))?;
     let stream_id = format!("{}|{}", p.id(), id);
@@ -378,6 +391,7 @@ fn microphone_session(
 fn speaker_session(
     s: TcpStream,
     p: &Peer,
+    endpoint: AudioEndpoint,
     store: &Store,
     live: &Mutex<Live>,
     stop: &AtomicBool,
@@ -389,17 +403,19 @@ fn speaker_session(
         let frame = wire.read()?;
         ensure!(frame.first() == Some(&1), "扬声器请求无效");
         let request: Value = serde_json::from_slice(&frame[1..])?;
-        ensure!(request["operation"] == "play", "不支持的扬声器操作");
         let config = store.load()?;
         ensure!(
             config.speaker_enabled
-                && config
-                    .peers
-                    .iter()
-                    .any(|saved| saved.key == p.key && saved.speaker_granted())
+                && config.peers.iter().any(|saved| saved.key == p.key
+                    && saved.speaker_granted()
+                    && endpoint.allowed(saved, AudioKind::Speaker))
                 && !stop.load(Ordering::Relaxed),
             "接收已关闭或 Mac 尚未获得授权"
         );
+        if request["operation"] == "probe" {
+            return wire.json(json!({"available":true}));
+        }
+        ensure!(request["operation"] == "play", "不支持的扬声器操作");
         {
             let mut live = live.lock().unwrap();
             ensure!(live.speaker.is_none(), "另一台 Mac 正在投放");
@@ -437,62 +453,54 @@ fn speaker_session(
     result
 }
 
-pub fn spawn_microphone(
-    p: Peer,
-    net: Network,
-    store: Store,
-    live: Arc<Mutex<Live>>,
-    stop: Arc<AtomicBool>,
-) -> thread::JoinHandle<()> {
-    spawn_audio_listener(
-        p,
-        net,
-        store,
-        live,
-        stop,
-        AudioKind::Microphone,
-        microphone_session,
-    )
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AudioEndpoint {
+    Lan(std::net::Ipv4Addr),
+    Direct(u16),
 }
 
-pub fn spawn_speaker(
-    p: Peer,
-    net: Network,
-    store: Store,
-    live: Arc<Mutex<Live>>,
-    stop: Arc<AtomicBool>,
-) -> thread::JoinHandle<()> {
-    spawn_audio_listener(
-        p,
-        net,
-        store,
-        live,
-        stop,
-        AudioKind::Speaker,
-        speaker_session,
-    )
+impl AudioEndpoint {
+    pub fn direct(peer: &Peer, kind: AudioKind) -> Option<Self> {
+        let base = peer.direct_audio_port?;
+        if peer.platform != "mac" || !(42470..=49150).contains(&base) || base % 2 != 0 {
+            return None;
+        }
+        Some(Self::Direct(base + u16::from(kind == AudioKind::Speaker)))
+    }
+
+    // Permissions can change between accepting a connection and receiving its first request.
+    fn allowed(self, peer: &Peer, kind: AudioKind) -> bool {
+        matches!(self, Self::Lan(_)) || Self::direct(peer, kind) == Some(self)
+    }
 }
 
-fn spawn_audio_listener(
+fn direct_listener(port: u16) -> Result<TcpListener> {
+    let socket = socket2::Socket::new(
+        socket2::Domain::IPV6,
+        socket2::Type::STREAM,
+        Some(socket2::Protocol::TCP),
+    )?;
+    socket.set_only_v6(false)?;
+    socket.bind(&std::net::SocketAddr::from(([0u16; 8], port)).into())?;
+    socket.listen(8)?;
+    Ok(socket.into())
+}
+
+pub fn spawn_audio(
     p: Peer,
-    net: Network,
-    store: Store,
-    live: Arc<Mutex<Live>>,
-    stop: Arc<AtomicBool>,
     kind: AudioKind,
-    session: fn(TcpStream, &Peer, &Store, &Mutex<Live>, &AtomicBool) -> Result<()>,
+    endpoint: AudioEndpoint,
+    store: Store,
+    live: Arc<Mutex<Live>>,
+    stop: Arc<AtomicBool>,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
-        let run = with_daemon(net.ip, |d| {
-            let listener = TcpListener::bind((net.ip, 0))?;
+        let session = match kind {
+            AudioKind::Microphone => microphone_session,
+            AudioKind::Speaker => speaker_session,
+        };
+        let serve = |listener: TcpListener| -> Result<()> {
             listener.set_nonblocking(true)?;
-            advertise(
-                d,
-                net.ip,
-                kind.service(),
-                &format!("{}-{}", p.id(), p.role),
-                listener.local_addr()?.port(),
-            )?;
             let mut sessions: Vec<(thread::JoinHandle<()>, TcpStream)> = vec![];
             let result = (|| -> Result<()> {
                 while !stop.load(Ordering::Relaxed) {
@@ -503,7 +511,7 @@ fn spawn_audio_listener(
                             let (p, store, live, stop) =
                                 (p.clone(), store.clone(), live.clone(), stop.clone());
                             let handle = thread::spawn(move || {
-                                if let Err(e) = session(s, &p, &store, &live, &stop) {
+                                if let Err(e) = session(s, &p, endpoint, &store, &live, &stop) {
                                     if !stop.load(Ordering::Relaxed) {
                                         eprintln!("{} {}：{e}", kind.label(), p.name);
                                     }
@@ -524,7 +532,21 @@ fn spawn_audio_listener(
                 let _ = h.join();
             }
             result
-        });
+        };
+        let run = match endpoint {
+            AudioEndpoint::Lan(ip) => with_daemon(ip, |d| {
+                let listener = TcpListener::bind((ip, 0))?;
+                advertise(
+                    d,
+                    ip,
+                    kind.service(),
+                    &format!("{}-{}", p.id(), p.role),
+                    listener.local_addr()?.port(),
+                )?;
+                serve(listener)
+            }),
+            AudioEndpoint::Direct(port) => direct_listener(port).and_then(serve),
+        };
         if let Err(e) = run {
             eprintln!("{}服务失败：{e}", kind.label());
         }

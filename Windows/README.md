@@ -63,6 +63,20 @@ Mac 需要本版 App 和已安装的声邻虚拟麦克风驱动。在“设置�
 
 执行 `& $shenglin speaker off` 可结束投放并关闭接收，既有授权会保留。执行 `& $shenglin speaker deny '<Mac peer ID>'` 撤销单台 Mac 的授权。接收开关与授权均默认关闭，启用后随服务重启保留，独立于自动协同和麦克风授权。
 
+## 跨网音频
+
+在管理员 PowerShell 中使用已激活的 Mac 配对 ID 允许直连。命令会显示这台 Mac 的麦克风和扬声器 TCP 端口。每台 Mac 独立保存，重启后仍有效。
+
+```powershell
+& $shenglin direct on '<Mac 配对 ID>'
+& $shenglin status
+& $shenglin direct off '<Mac 配对 ID>'
+```
+
+`status.peers[].directAudioPort` 是麦克风端口，扬声器使用下一端口。值为 `null` 表示已关闭直连。只有已共享的输入或已开启并授权的扬声器才监听对应端口。用 `direct off` 停止两项直连，保留原有功能授权。局域网发现仍使用单独的端口。
+
+安装脚本的防火墙规则只覆盖本地子网。跨网使用时，请在已有 VPN 或防火墙策略中允许这台 Mac 访问实际需要的 TCP 端口。直连无需转发 mDNS，`--bind` 仍只选择用于局域网配对、发现和音量协同的物理地址。在 Mac「设备」中展开 Windows 设备，点「音频直连…」，填写可达的 IP 或域名和命令显示的两个端口。
+
 ## 升级与卸载
 
 升级前退出使用远端输入的录音应用。在管理员 PowerShell 中停止服务，保存原 EXE，再复制新包文件并启动；不要删除 ProgramData，以保留配对和授权：
@@ -83,6 +97,6 @@ Copy-Item .\README.md,.\*LICENSE*.txt "$env:ProgramFiles\Shenglin" -Force
 
 ## 当前边界
 
-音频为 48 kHz、单声道、20 ms 一包，已验证 Logi C270 输入的采集、静音、撤销授权、服务停启恢复和空闲释放。尚未验收多小时录音、睡眠唤醒、热拔插及所有声卡。音量协同独立于共享授权；`enabled off` 不撤销麦克风授权。Windows 只使用局域网，不提供蓝牙协同。混用网线和 Wi-Fi 做音量协同时，各端需选择“同一局域网”；Mac 的“同一 Wi-Fi”条件不会接受 Windows 以太网连接。
+音频为 48 kHz、单声道、20 ms 一包，已验证 Logi C270 输入的采集、静音、撤销授权、服务停启恢复和空闲释放。尚未验收多小时录音、睡眠唤醒、热拔插及所有声卡。音量协同独立于共享授权；`enabled off` 不撤销麦克风授权。Windows 的音量协同只使用局域网，不提供蓝牙协同。混用网线和 Wi-Fi 做音量协同时，各端需选择“同一局域网”；Mac 的“同一 Wi-Fi”条件不会接受 Windows 以太网连接。
 
 完整[使用指南](https://github.com/xiaoland/shenglin/blob/main/manuals/使用指南.md)与[验收记录](https://github.com/xiaoland/shenglin/blob/main/docs/validation.md)随源码维护。

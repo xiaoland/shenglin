@@ -96,6 +96,15 @@ enum MacCredentials {
         try save(JSONEncoder().encode(peers), account: peersAccount)
     }
 
+    static func setAudioAddress(_ address: DirectAudioAddress?, for key: Data) throws {
+        var records = try peers()
+        guard let index = records.firstIndex(where: { $0.key == key && $0.platform != .mac }) else {
+            throw PairingError.invalidMessage
+        }
+        records[index].audioAddress = address
+        try save(JSONEncoder().encode(records), account: peersAccount)
+    }
+
     static func updatePeerName(_ key: Data, name: String) throws {
         var peers = try peers()
         if let index = peers.firstIndex(where: { $0.key == key }) {

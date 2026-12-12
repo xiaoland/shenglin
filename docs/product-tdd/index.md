@@ -46,15 +46,23 @@ Mac、iPad 和 Android 通过 UniFFI 调用 `Core/` 的 Rust 库。Rust 是配�
 
 WASAPI 捕获会话用于判断本机录音进程，排除本服务的供源采集。输出使用各 render endpoint 的会话实例 ID 与 `ISimpleAudioVolume`，对活跃、非系统、非自身且不属于录音进程的会话施加相对增益，保留原值与实际应用值。修改前先保存恢复所有权；外部变化使整轮让权，只有当前仍匹配应用值才恢复，失去保护资格或请求结束也按同一规则恢复。调整gain时持久化旧应用值与待写目标，系统调用成功后才确认新值；崩溃恢复接受两种本程序可能写入的值，不把调用失败误判为用户接管。快照与来源账本按变化原子落盘，账本同时保存网络地址、介质、scope和启用策略；重启重新筛选当前已激活关系，离线撤销或收紧策略不能恢复旧租约，其修订号仍保留防重放。状态序号每次启动提前持久化预留一百万，重启不复用旧修订号。机器 DPAPI 让服务与管理员 CLI 共用关系；目录与配置 DACL 限 SYSTEM/Administrators，普通用户不可直接读取密钥或改写授权。
 
+### 音频直连
+
+局域网仍按关系和用途发布 Bonjour/NSD。共享端为已激活的 Mac 单独保存可选的 `directAudioPort`，从 42470 起按偶数分配不重叠的端口对。麦克风用该端口，扬声器用下一端口。只为开启且已授权的用途增加不发布广播的 TCP 监听，允许系统路由选择 VPN、蜂窝或物理网络。撤回跨网授权关闭相应监听和会话，功能关闭、功能撤权和取消配对同时作用于局域网和直连。Windows 在无法确定物理 LAN 时仍可运行直连，此时不启动局域网状态链路，不恢复之前的空间租约。
+
+Mac 按配对保存 `audioAddress`（主机、麦克风端口、扬声器端口），地址不参与设备 UID。读取输入和按需采集先连指定地址，TCP 建连失败时再尝试局域网发现。扬声器代理对已配置地址执行加密的 `{"operation":"probe"}`，获 `{"available":true}` 后按同一关系合并进系统设备列表，空闲约每 10 秒复查。直连探测和媒体连接均使用对应的 v1 双向认证和新会话密钥。探测不占用音频设备，实际使用重新认证。音频连接不接入协同状态或空间判断。
+
+### 共享麦克风
+
 麦克风流单独发现于 `_shenglin-mic._tcp`，实例名为 `serviceName(pairKey)-发送端配对角色`。任意已配对 peer 均可作为协议中的发送或接收端；角色只分离加密方向，不表示音频方向。当前原生适配实现 Windows、Android、iPad 发送与 Mac 接收，后续平台只需接入采集或虚拟输入，不另建平台专属协议。Mac 挂载配置 `remoteSource={peerID,sourceID}` 与本地 `sourceUID` 互斥；48 kHz单声道是当前格式契约。设备列表由唯一 MicrophoneAgent 合并发布到现有 HAL，挂载稳定 UID 由关系与输入 ID 生成；本地专用设备与远端设备共享静音、快捷键、活动观察与取消挂载边界。
 
 TCP 首先发送换行 JSON `{version:1,nonce:base64(serverNonce32)}`；接收端返回随机 `clientNonce32` 与 `proof`。每个方向的 AES-256 密钥为 `HMAC-SHA256(pairKey, UTF8("Shenglin-Microphone-v1") || serverNonce32 || clientNonce32 || UTF8(senderPairRole))`。接收端 proof 使用其方向密钥对 `microphone-open|1` 作既有 authenticationSign，发送端用自己的方向密钥对 `microphone-ready|1` 作相同签名回应；两端验证后才交换加密控制或音频。服务只接受已激活关系，配对成功本身不授予任何输入。
 
 之后每条记录为四字节大端密文长度与 AES-GCM 密文（含16字节tag）。GCM nonce 为四字节零加八字节大端递增序号，每方向从0开始，AAD 为 `Shenglin-Microphone-v1`；明文1至16384字节，序号不得达到UInt64.max。新连接必须使用新随机数，不能跨连接重放；解密失败立即关闭。明文首字节1表示UTF-8 JSON控制，2表示PCM。请求为 `operation=list` 或 `operation=stream,sourceID=...`。列表仅返回此关系已授权的活动输入；stream先返回 `{sampleRate:48000,channels:1,encoding:"f32le",packetFrames:960}`，再以20ms、960帧的单声道Float32LE供音。接收端验证包长与有限样本；控制行最大1024字节，认证与记录读取都有绝对期限，最多8条并发会话，同一关系同一输入最多1条采集流。
 
-Windows 约250ms重新检查输入授权，撤销、取消配对或服务停止会结束采集；慢接收端受限发送缓冲和300ms写超时，WASAPI积压超过200ms时丢弃旧数据。Mac 只在虚拟输入存在活动客户端时连接，停止使用约1秒后取消。断开后HAL沿用既有250ms过期归零，仍有客户端时以新认证会话重试；不把网络失败切到其他未授权输入。远端采集复用现有驱动推送边界，不增加第二个NADS发布者。
+Windows 约250ms重新检查输入授权，撤销、取消配对或服务停止会结束采集；发送缓冲在局域网为 8 KiB，直连为 48 KiB，写超时均为 300 ms，WASAPI积压超过200ms时丢弃旧数据。Mac 只在虚拟输入存在活动客户端时连接，停止使用约1秒后取消。断开后HAL沿用既有250ms过期归零，仍有客户端时以新认证会话重试；不把网络失败切到其他未授权输入。远端采集复用现有驱动推送边界，不增加第二个NADS发布者。
 
-Android 的 `PeerTransport` 唯一持有配对、物理网络和 Keystore 存储，`microphoneShared` 是每个已激活关系的内置输入授权，旧记录默认关闭。保存授权失败时回滚内存值。`MicrophoneSharing` 只接收授权快照和所选物理地址；撤销、取消配对、网络切换或关闭共享立即关闭相应监听与连接。认证使用共同 Rust 实现，最多八条工作连接且不排队。内置输入 ID 为 `android.builtin`，当前同一手机同时只允许一条采集流，其他已认证接收端收到占用错误。
+Android 的 `PeerTransport` 唯一持有配对、物理网络和 Keystore 存储，`microphoneShared` 是每个已激活关系的内置输入授权，旧记录默认关闭。保存授权失败时回滚内存值。`MicrophoneSharing` 接收授权快照、可选直连端口和所选物理地址；撤销、取消配对、网络切换或关闭共享立即关闭相应监听与连接。认证使用共同 Rust 实现，最多八条工作连接且不排队。内置输入 ID 为 `android.builtin`，当前同一手机同时只允许一条采集流，其他已认证接收端收到占用错误。
 
 用户须从可见 Android Activity 授予 `RECORD_AUDIO` 并启动 `microphone` 类型前台服务；仅开启协同时显式使用 `connectedDevice` 类型。共享会话仅存活于当前进程，不持久化开启状态，保留逐 peer 授权但不在重启后自行恢复录音。协同开关与共享会话独立，任一开启时保持 PeerTransport；停止共享撤去 microphone 类型，不影响仍开启的协同。通知显示等待或采集状态并提供停止入口。该策略依据 [Android 前台服务类型](https://developer.android.com/develop/background-work/services/fgs/service-types#microphone)及[前台启动限制](https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start)；厂商回收行为仍需真机确认。
 
@@ -72,10 +80,10 @@ iPad 系统录音读数没有 owner，声邻自身采集期间本地保护输出
 
 授权跟随已激活的 Mac 配对关系保存，旧关系的 `speakerShared` 默认关闭。Android 和 iPad 的接收开关属于当前进程。Android 复用麦克风的 LAN 绑定、NSD 和工作连接管理，以媒体播放前台服务承载。iPad 仅在前台接受新会话，有实际播放时可进入后台。iPad 的远端麦克风采集与扬声器播放共用系统音频会话，两个操作互斥。
 
-接收端在 `_shenglin-spk._tcp` 发布 `serviceName(pairKey)-接收端配对角色`。扬声器 v1 复用麦克风 v1 的有界 JSON 行、会话密钥和加密记录格式，认证签名消息改为 `speaker-open|1` 和 `speaker-ready|1`。Mac 发送控制记录 `{"operation":"play"}`。接收端完成播放器初始化后回复 `{"ready":true}`，随后接收类型 2 的 48 kHz 立体声交错 Float32LE，每包 960 帧。接收端校验包长和有限样本，每接收并排入播放器四包后返回单字节记录 `0x03`。发送端在收到该回执前暂停发送，接收方也限制播放缓冲。
+接收端在 `_shenglin-spk._tcp` 发布 `serviceName(pairKey)-接收端配对角色`。扬声器 v1 复用麦克风 v1 的有界 JSON 行、会话密钥和加密记录格式，认证签名消息改为 `speaker-open|1` 和 `speaker-ready|1`。Mac 发送控制记录 `{"operation":"play"}`。接收端完成播放器初始化后回复 `{"ready":true}`，随后接收类型 2 的 48 kHz 立体声交错 Float32LE，每包 960 帧。接收端校验包长和有限样本，每接收并排入播放器四包后返回单字节记录 `0x03`。发送端最多允许三组未确认的包（240 ms），以免每 80 ms 停下来等待一次跨网往返。接收方也限制播放缓冲。
 
 Windows 在 NSSM 服务内使用 WASAPI 共享模式，向会话开始时默认的媒体输出设备播放。CLI 持久化 `speakerEnabled` 和逐 Mac 授权，两者均默认关闭。服务按当前配对和授权发布监听，关闭开关、撤销授权和取消配对会注销监听并关闭活动连接。系统音量沿用当前输出，声邻自身播放会话不参与 Windows 的应用衰减。
 
-Mac 后台音频代理用 Keychain 配对记录匹配局域网扬声器广播，并通过 HAL 插件的 `NASS` 属性发布 48 kHz 立体声输出设备。每台接收端的设备 UID 随配对关系保持稳定，列表随在线和授权状态更新。Core Audio 驱动只接收设备名和标识。
+Mac 后台音频代理用 Keychain 配对记录匹配局域网扬声器广播和直连探测结果，并通过 HAL 插件的 `NASS` 属性发布 48 kHz 立体声输出设备。每台接收端的设备 UID 随配对关系保持稳定，列表随在线和授权状态更新。Core Audio 驱动只接收设备名和标识。
 
 用户选中远程输出后，代理完成现有会话认证与播放握手，启动只针对该输出设备的私有 Core Audio Tap。代理在音频回调之外发送数据，暂停本机原生应用调音的逻辑按默认输出 UID 判断。切换输出即关闭连接和 Tap。连接失败时，若用户尚未另选设备，代理尝试恢复先前输出。

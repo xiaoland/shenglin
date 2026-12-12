@@ -41,9 +41,9 @@ internal class MicrophoneSharing(private val context: Context, private val chang
     val capturing get() = ownSession != null
 
     fun update(enabled: Boolean, address: InetAddress?, peers: List<AudioPeer>) {
-        server.update(if (enabled) address else null, peers)
+        server.update(address, if (enabled) peers else emptyList())
         if (!enabled) report("共享已关闭")
-        else if (address == null) report("等待局域网连接")
+        else if (address == null && peers.none { it.directAudioPort != null }) report("等待局域网连接")
         else if (peers.isEmpty()) report("请在设备详情中授权接收设备")
         else if (!capturing && status in setOf("共享已关闭", "等待局域网连接", "请在设备详情中授权接收设备")) report("等待接收设备使用")
     }
@@ -60,6 +60,7 @@ internal class MicrophoneSharing(private val context: Context, private val chang
                 val request = wire.request()
                 try {
                     when (request.getString("operation")) {
+                        "probe" -> wire.respond(JSONObject().put("available", true))
                         "list" -> wire.respond(JSONObject().put("sources", JSONArray().apply {
                             if (builtin() != null) put(JSONObject().put("id", "android.builtin").put("name", "内置麦克风").put("sampleRate", 48000).put("channels", 1))
                         }))

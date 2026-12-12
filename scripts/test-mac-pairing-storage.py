@@ -49,12 +49,17 @@ try check(MacCredentials.pendingMacPeers().count == 2, "failed commit must be re
 MacCredentials.failedWrite = "pendingMacPeersV3"
 try MacCredentials.promoteMacPeer(wifi.key)
 try check(MacCredentials.pendingMacPeers().map(\.key) == [other.key], "stale cleanup cannot hide other peers")
+let address = try DirectAudioAddress(host: "studio.example.net")
+try MacCredentials.setAudioAddress(address, for: wifi.key)
 try MacCredentials.updatePeerName(wifi.key, name: "Renamed")
+try check(MacCredentials.peers().first?.audioAddress == address, "renaming must preserve the audio address")
 try MacCredentials.promoteMacPeer(wifi.key)
 try check(MacCredentials.peers().first?.name == "Renamed", "duplicate promotion must keep saved metadata")
 try expectWriteFailure { try MacCredentials.removePeer(wifi.key) }
 try check(MacCredentials.peers().map(\.key) == [wifi.key], "failed revocation must preserve the saved key")
 MacCredentials.failedWrite = nil
+try MacCredentials.setAudioAddress(nil, for: wifi.key)
+try check(MacCredentials.peers().first?.audioAddress == nil, "clearing the address must keep the peer")
 try MacCredentials.removePeer(wifi.key)
 try check(MacCredentials.peers().isEmpty && MacCredentials.pendingMacPeers().map(\.key) == [other.key],
           "revocation must not revive the target or clear another Wi-Fi pairing")

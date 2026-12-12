@@ -29,9 +29,13 @@ final class PairingTests: XCTestCase {
         var peer = try JSONDecoder().decode(PairedPeer.self, from: oldRecord)
         XCTAssertNil(peer.microphoneShared)
         XCTAssertNil(peer.speakerShared)
+        XCTAssertNil(peer.audioAddress)
+        XCTAssertNil(peer.directAudioPort)
+        peer.audioAddress = try DirectAudioAddress(host: "mic.example.net", microphonePort: 50000, speakerPort: 50001)
         peer.microphoneShared = true
         peer.speakerShared = false
         let restored = try JSONDecoder().decode(PairedPeer.self, from: JSONEncoder().encode(peer))
+        XCTAssertEqual(restored.audioAddress, peer.audioAddress)
         XCTAssertEqual(restored.microphoneShared, true)
         XCTAssertEqual(restored.speakerShared, false)
         XCTAssertEqual(restored.key, peer.key)

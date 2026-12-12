@@ -39,7 +39,7 @@ final class RemoteMicrophoneCapture {
                         }
                         guard finite else { throw MicrophoneProtocol.failure("远端音频包含无效样本") }
                         if Date().timeIntervalSince(lastAuthorization) > 1 {
-                            guard try MacCredentials.peers().contains(where: { $0.key == peer.key }) else { throw MicrophoneProtocol.failure("设备已解除配对") }
+                            guard try MacCredentials.peers().contains(where: { $0.key == peer.key && $0.audioAddress == peer.audioAddress }) else { throw MicrophoneProtocol.failure("配对或音频地址已变更") }
                             lastAuthorization = Date()
                         }
                         try receive(pcm)

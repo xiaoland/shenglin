@@ -11,8 +11,8 @@ import UIKit
     var beforeCapture: () throws -> Void = {}
     var sessionRouteChanged: () -> Void = {}
     private var peers = [String: PairedPeer]()
-    private var listeners = [String: NWListener]()
-    private struct Client { let peerID: String; let wire: PeerAudioConnection }
+    private let listeners = AudioListeners(.microphone)
+    private struct Client { let binding: AudioListeners.Binding; let wire: PeerAudioConnection }
     private var clients = [UUID: Client]()
     private var capture: MicrophoneCapture?
     private var captureID: UUID?
@@ -42,7 +42,7 @@ import UIKit
     func setEnabled(_ value: Bool) {
         permissionRequest += 1
         let request = permissionRequest
-        guard value else { enabled = false; stopCapture(); reconcile(); return }
+        guard value else { enabled = false; stopCapture(); return }
         AVAudioApplication.requestRecordPermission { [weak self] granted in
             Task { @MainActor in
                 guard let self, self.permissionRequest == request else { return }
@@ -55,10 +55,6 @@ import UIKit
 
     func update(peers: [PairedPeer]) {
         self.peers = Dictionary(uniqueKeysWithValues: peers.filter { $0.microphoneShared == true }.map { (MicrophoneProtocol.peerID($0), $0) })
-        for (id, client) in clients where self.peers[client.peerID] == nil {
-            client.wire.cancel()
-            if id == captureID { stopCapture() }
-        }
         reconcile()
     }
 
@@ -71,45 +67,28 @@ import UIKit
     }
 
     private func reconcile() {
-        let available = enabled && (UIApplication.shared.applicationState == .active || capturing)
-        let allowed = available ? Set(peers.keys) : []
-        for id in Array(listeners.keys) where !allowed.contains(id) { listeners.removeValue(forKey: id)?.cancel() }
-        for (id, client) in clients where !allowed.contains(client.peerID) { client.wire.cancel(); clients.removeValue(forKey: id) }
-        for id in allowed where listeners[id] == nil {
-            guard let peer = peers[id] else { continue }
-            do {
-                let parameters = NWParameters.tcp
-                parameters.prohibitedInterfaceTypes = [.cellular, .other, .loopback]
-                parameters.includePeerToPeer = false
-                let listener = try NWListener(using: parameters)
-                listener.service = NWListener.Service(name: "\(id)-\(peer.localRole.rawValue)", type: MicrophoneProtocol.service)
-                listener.newConnectionHandler = { [weak self] connection in
-                    DispatchQueue.main.async { self?.accept(connection, peer: peer) }
-                }
-                listener.stateUpdateHandler = { [weak self, weak listener] state in
-                    DispatchQueue.main.async {
-                        guard let self, self.listeners[id] === listener else { return }
-                        if case .failed(let error) = state {
-                            self.listeners.removeValue(forKey: id)?.cancel()
-                            self.enabled = false; self.stopCapture()
-                            self.reconcile(); self.status = "麦克风服务失败：\(error.localizedDescription)"; self.changed()
-                        }
-                    }
-                }
-                listeners[id] = listener
-                listener.start(queue: .main)
-            } catch { enabled = false; stopCapture(message: "麦克风服务启动失败：\(error.localizedDescription)"); return }
+        let foreground = UIApplication.shared.applicationState == .active
+        for (id, client) in clients where !enabled || !client.binding.allowed(by: peers) || (!foreground && id != captureID) {
+            if id == captureID { stopCapture(); return }
+            clients.removeValue(forKey: id)?.wire.cancel()
         }
+        let available = enabled && (foreground || capturing)
         status = !enabled ? "共享已关闭" : capturing ? "正在共享内置麦克风" :
             !available ? "回到 iPad 后可再次使用" : peers.isEmpty ? "请为接收设备开启麦克风授权" : "等待接收设备使用"
         changed()
+        listeners.update(enabled && foreground ? peers : [:], accept: { [weak self] connection, peer, binding in
+            self?.accept(connection, peer: peer, binding: binding)
+        }, failure: { [weak self] error in
+            self?.status = "麦克风监听失败。\(error.localizedDescription)"
+            self?.changed()
+        })
     }
 
-    private func accept(_ connection: NWConnection, peer: PairedPeer) {
-        let peerID = MicrophoneProtocol.peerID(peer)
+    private func accept(_ connection: NWConnection, peer: PairedPeer, binding: AudioListeners.Binding) {
+        let peerID = binding.peerID
         guard enabled, peers[peerID] != nil, clients.count < 8 else { connection.cancel(); return }
         let id = UUID(), wire = PeerAudioConnection()
-        clients[id] = Client(peerID: peerID, wire: wire)
+        clients[id] = Client(binding: binding, wire: wire)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             defer {
                 wire.cancel()
@@ -120,10 +99,11 @@ import UIKit
                 }
             }
             do {
-                try wire.accept(connection, peer: peer)
+                try wire.accept(connection, peer: peer, direct: binding.port != nil)
                 let request = try JSONSerialization.jsonObject(with: wire.response()) as? [String: String]
                 do {
                     switch request?["operation"] {
+                    case "probe": try wire.respond(["available": true])
                     case "list":
                         try wire.respond(["sources": [["id": "ipad.builtin", "name": "内置麦克风", "sampleRate": 48000, "channels": 1]]])
                     case "stream":

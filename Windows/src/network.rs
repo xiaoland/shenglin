@@ -5,7 +5,7 @@ use windows::Win32::{
     NetworkManagement::{IpHelper::*, Ndis::IfOperStatusUp},
     Networking::WinSock::*,
 };
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, Eq, PartialEq)]
 pub struct Network {
     pub ip: Ipv4Addr,
     pub name: String,
@@ -63,4 +63,14 @@ pub fn networks() -> Result<Vec<Network>> {
         }
         Ok(result)
     }
+}
+
+/// Direct audio can run even when there is no unambiguous physical LAN for coordination.
+pub fn selected(bind: Option<Ipv4Addr>) -> Result<Option<Network>> {
+    let mut choices = networks()?;
+    Ok(match bind {
+        Some(ip) => choices.into_iter().find(|n| n.ip == ip),
+        None if choices.len() == 1 => choices.pop(),
+        None => None,
+    })
 }

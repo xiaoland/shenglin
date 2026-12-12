@@ -63,6 +63,7 @@ class PeerTransport(context: Context, private val listener: Listener, private va
         @JvmField val microphoneShared: Boolean = false,
         @JvmField val pending: Boolean = false,
         @JvmField val speakerShared: Boolean = false,
+        @JvmField val directAudioPort: Int? = null,
     ) {
         constructor(id: String, name: String, platform: String, connected: Boolean) : this(id, name, platform, connected, connected, false, false)
         constructor(id: String, name: String, platform: String, connected: Boolean, lanConnected: Boolean, bleConnected: Boolean) :
@@ -403,13 +404,13 @@ class PeerTransport(context: Context, private val listener: Listener, private va
         return peers.values.map { record ->
             val lan = record.id in verifiedLan
             val ble = record.id in verifiedBle
-            Peer(record.id, record.name, record.platform, lan || ble, lan, ble, spaceEvidence(record.id), record.microphoneShared, record.pending, record.speakerShared)
+            Peer(record.id, record.name, record.platform, lan || ble, lan, ble, spaceEvidence(record.id), record.microphoneShared, record.pending, record.speakerShared, record.directAudioPort)
         }.sortedBy { it.name.lowercase(Locale.ROOT) }
     }
 
     internal fun audioAddress(): InetAddress? = if (started) lanAddress else null
     internal fun microphonePeers(): List<AudioPeer> = peers.values.filter { !it.pending && it.microphoneShared }
-        .map { AudioPeer(it.id, it.name, it.key.clone(), it.localRole) }
+        .map { AudioPeer(it.id, it.name, it.key.clone(), it.localRole, it.directAudioPort) }
     fun setMicrophoneShared(id: String, shared: Boolean) {
         check(Looper.myLooper() == Looper.getMainLooper())
         val peer = checkNotNull(peers[id]) { "设备已取消配对" }
@@ -421,7 +422,19 @@ class PeerTransport(context: Context, private val listener: Listener, private va
     }
 
     internal fun speakerPeers(): List<AudioPeer> = peers.values.filter { !it.pending && it.platform == "mac" && it.speakerShared }
-        .map { AudioPeer(it.id, it.name, it.key.clone(), it.localRole) }
+        .map { AudioPeer(it.id, it.name, it.key.clone(), it.localRole, it.directAudioPort) }
+
+    fun setDirectAudio(id: String, enabled: Boolean) {
+        check(Looper.myLooper() == Looper.getMainLooper())
+        val peer = checkNotNull(peers[id]) { "设备已取消配对" }
+        check(!peer.pending && peer.platform == "mac") { "请先完成与 Mac 的配对" }
+        val previous = peer.directAudioPort
+        peer.directAudioPort = if (!enabled) null else previous ?: (42470..49150 step 2).first { port ->
+            peers.values.none { it.directAudioPort == port }
+        }
+        if (!persist()) { peer.directAudioPort = previous; error("无法保存跨网音频授权") }
+        publishPeers()
+    }
 
     fun setSpeakerShared(id: String, shared: Boolean) {
         check(Looper.myLooper() == Looper.getMainLooper())
@@ -1027,6 +1040,7 @@ class PeerTransport(context: Context, private val listener: Listener, private va
             val peer = PeerRecord(key, item.getString("name"), platform, role, pending).apply {
                 pendingExpiresAtMillis = if (pending) expiresAt else 0
                 microphoneShared = !pending && item.optBoolean("microphoneShared", false)
+                directAudioPort = item.optInt("directAudioPort").takeIf { !pending && platform == "mac" && it in 42470..49150 && it % 2 == 0 }
                 speakerShared = !pending && platform == "mac" && item.optBoolean("speakerShared", false)
             }
             if (peer.id != item.getString("id")) throw JSONException("设备标识无效")
@@ -1070,7 +1084,8 @@ class PeerTransport(context: Context, private val listener: Listener, private va
                 .put("id", peer.id).put("name", peer.name).put("platform", peer.platform)
                 .put("role", peer.localRole).put("key", Crypto.base64(peer.key))
                 .put("pending", peer.pending).put("pendingExpiresAtMillis", peer.pendingExpiresAtMillis)
-                .put("microphoneShared", peer.microphoneShared).put("speakerShared", peer.speakerShared))
+                .put("microphoneShared", peer.microphoneShared).put("speakerShared", peer.speakerShared)
+                .put("directAudioPort", peer.directAudioPort))
         }
         root.put("peers", array)
         val records = JSONObject()
@@ -1155,6 +1170,7 @@ class PeerTransport(context: Context, private val listener: Listener, private va
         var pendingExpiresAtMillis = 0L
         var microphoneShared = false
         var speakerShared = false
+        var directAudioPort: Int? = null
     }
 
     private class ResolveRequest(

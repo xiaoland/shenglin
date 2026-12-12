@@ -71,6 +71,19 @@ enum PairingStore {
         return peers
     }
 
+    static func setDirectAudio(_ key: Data, enabled: Bool) throws -> [PairedPeer] {
+        var peers = try all()
+        guard let index = peers.firstIndex(where: { $0.key == key && $0.platform == .mac }) else { throw PairingError.invalidMessage }
+        if enabled {
+            let used = Set(peers.compactMap(\.directAudioPort))
+            guard let port = peers[index].directAudioPort ?? stride(from: DirectAudioAddress.firstPort, through: 49150, by: 2)
+                .first(where: { !used.contains($0) }) else { throw audioFailure("没有可分配的音频端口") }
+            peers[index].directAudioPort = port
+        } else { peers[index].directAudioPort = nil }
+        try save(JSONEncoder().encode(peers), account: peersAccount)
+        return peers
+    }
+
     static func setSpeakerShared(_ key: Data, shared: Bool) throws -> [PairedPeer] {
         var peers = try all()
         guard let index = peers.firstIndex(where: { $0.key == key && $0.platform == .mac }) else { throw PairingError.invalidMessage }
