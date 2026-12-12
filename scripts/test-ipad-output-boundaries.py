@@ -9,7 +9,7 @@ volume = (root / 'iPad/Volume.swift').read_text()
 server = (root / 'iPad/BLEServer.swift').read_text()
 # Only replace platform I/O and persistence, as in the existing Mac presentation check.
 volume_methods = volume[volume.index('    private func save()'):volume.rindex('\n}')].replace('UserDefaults.standard', 'preferences')
-server_methods = server[server.index('    private func coordinateOutput('):server.index('    private func receivePeerUpdate(')].replace('UserDefaults.standard', 'preferences')
+server_methods = server[server.index('    private func prepareForSharedInput('):server.index('    private func receivePeerUpdate(')].replace('UserDefaults.standard', 'preferences')
 source = r'''import Foundation
 @MainActor final class VolumeCoordinator {
  let preferences = UserDefaults(suiteName: "shenglin-output-boundary-test-\(UUID())")!
@@ -63,10 +63,24 @@ source = r'''import Foundation
  }
  func tick(_ now: Int64) -> String { observeManualTakeover(at: now); return coordinateOutput(at: now).0 }
  func direct(_ now: Int64) -> String { coordinateOutput(at: now).0 }
+ func prepare(_ now: Int64) throws { try prepareForSharedInput(at: now) }
 '''+server_methods+r'''
 }
+@MainActor final class Capture: RemoteAudioStream {
+ static let kind = PeerAudioKind.microphone
+ var stops = 0
+ func start() throws {}
+ func stop() { stops += 1 }
+}
+@MainActor final class Playback: RemoteAudioStream {
+ static let kind = PeerAudioKind.speaker
+ var fail = false
+ var stops = 0
+ func start() throws { if fail { throw audioFailure("启动失败") } }
+ func stop() { stops += 1 }
+}
 @main struct Check {
- @MainActor static func main() {
+ @MainActor static func main() throws {
    let a = Receiver(), va = a.volume!
    a.request(revision: 1, at: 100)
    assert(a.tick(100) == "applied" && abs(va.value - 0.2) < 0.001)
@@ -109,6 +123,46 @@ source = r'''import Foundation
    assert(e.end(at: 101) == "restoring" && ve.isRestoring)
    assert(ve.apply(quiet: false, target: 0).0 == "restored")
    assert(!ve.isRestoring && !ve.hasSnapshot && ve.value == 0.6)
+   let f = Receiver(), vf = f.volume!
+   var routes = [PeerAudioKind]()
+   let session = RemoteAudioSession(prepareCapture: { try f.prepare(100) }, changed: { routes.append($0) })
+   let first = UUID(), second = UUID()
+   let mic = try session.start(Capture(), for: first)
+   assert((try? session.start(Playback(), for: second)) == nil)
+   assert((try? session.start(Capture(), for: second)) == nil)
+   session.stop(second)
+   assert(session.client(for: .microphone) == first && mic.stops == 0)
+   session.stop(first)
+   vf.value = 0.7
+   f.request(revision: 1, at: 100)
+   assert(f.tick(100) == "applied" && vf.original == 0.7)
+   let failed = Playback()
+   failed.fail = true
+   assert((try? session.start(failed, for: first)) == nil)
+   assert(failed.stops == 1 && session.client(for: .speaker) == nil)
+   let player = try session.start(Playback(), for: second)
+   let writes = vf.writes
+   assert((try? session.start(Capture(), for: first)) == nil)
+   assert((try? session.start(Playback(), for: first)) == nil)
+   session.stop(first)
+   assert(vf.writes == writes && player.stops == 0 && session.client(for: .speaker) == second)
+   session.stop(second)
+   vf.writeFails = true
+   assert((try? session.start(Capture(), for: first)) == nil && vf.hasSnapshot)
+   vf.writeFails = false
+   _ = try session.start(Capture(), for: first)
+   assert(vf.value == 0.7 && !vf.hasSnapshot && player.stops == 1)
+   session.stop(first)
+   assert(routes == [.microphone, .microphone, .speaker, .speaker, .speaker, .microphone, .microphone])
+
+   let g = Receiver(), vg = g.volume!
+   g.request(revision: 1, at: 100); _ = g.tick(100)
+   vg.value = 0.8
+   try g.prepare(101)
+   assert(g.peerLedger.manualTakeover && vg.value == 0.8)
+   _ = g.tick(102)
+   assert(vg.value == 0.8)
+   print("通过：iPad 音频会话双向互斥、延迟释放、启动回滚、跨轮音量、采集前用户接管。")
    print("通过：iPad 暂停恢复失败重试、暂停期间手调、恢复中手调、新请求、低于目标基线、未知状态及到期恢复。")
  }
 }
@@ -121,5 +175,7 @@ with tempfile.TemporaryDirectory(prefix='shenglin-ipad-output-') as directory:
     subprocess.run(['swiftc', '-I', str(root / 'local/rust-bindings/swift'),
                     str(root / 'local/rust-bindings/swift/ShenglinRust.swift'),
                     str(root / 'local/rust-target/aarch64-apple-darwin/release/libshenglin_core.a'), '-lc++', '-parse-as-library', str(root / 'Shared/Protocol.swift'),
-                    str(root / 'Shared/PeerState.swift'), str(swift), '-o', str(target / 'check')], check=True)
+                    str(root / 'Shared/PeerState.swift'), str(root / 'Shared/PairingProtocol.swift'),
+                    str(root / 'Shared/PeerAudioConnection.swift'), str(root / 'iPad/RemoteAudioSession.swift'),
+                    str(swift), '-o', str(target / 'check')], check=True)
     subprocess.run([str(target / 'check')], check=True)

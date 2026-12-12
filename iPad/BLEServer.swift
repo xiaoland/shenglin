@@ -33,8 +33,15 @@ struct PairedPeerDisplay: Identifiable, Equatable {
 
     @Published private(set) var microphoneEnabled = false
     @Published private(set) var microphoneStatus = "共享已关闭"
-    private let microphone = MicrophoneSharing()
-    private let speaker = SpeakerSharing()
+    private lazy var remoteAudio = RemoteAudioSession(prepareCapture: { [weak self] in
+        guard let self else { throw audioFailure("共享已停止") }
+        try self.prepareForSharedInput(at: Int64(Date().timeIntervalSince1970))
+    }, changed: { [weak self] kind in
+        self?.volume?.inputSessionRouteChanged()
+        if kind == .microphone { self?.publishLocalState(); self?.publishWiFiState() }
+    })
+    private lazy var microphone = MicrophoneSharing(session: remoteAudio)
+    private lazy var speaker = SpeakerSharing(session: remoteAudio)
     @Published private(set) var speakerEnabled = false
     @Published private(set) var speakerStatus = "接收已关闭"
 
@@ -125,24 +132,11 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             self.microphoneEnabled = self.microphone.enabled
             if self.microphoneStatus != self.microphone.status { self.note("MICROPHONE_STATUS \(self.microphone.status) capturing=\(self.microphone.capturing)") }
             self.microphoneStatus = self.microphone.status
-            self.publishLocalState(); self.publishWiFiState()
         }
-        microphone.sessionRouteChanged = { [weak self] in self?.volume?.inputSessionRouteChanged() }
         speaker.changed = { [weak self] in
             guard let self else { return }
             speakerEnabled = speaker.enabled
             speakerStatus = speaker.status
-        }
-        speaker.beforePlayback = { [weak self] in
-            guard self?.microphone.capturing == false else { throw audioFailure("请先停止使用 iPad 的远程麦克风") }
-        }
-        speaker.sessionRouteChanged = { [weak self] in self?.volume?.inputSessionRouteChanged() }
-        microphone.beforeCapture = { [weak self] in
-            guard self?.speaker.playing == false else { throw audioFailure("请先停止在 iPad 上播放远程音频") }
-            guard let self, let volume = self.volume else { throw MicrophoneProtocol.failure("音量状态不可用，无法安全开始共享") }
-            let result = volume.pauseForLocalInput()
-            guard !["restoreFailed", "readFailed", "readFailedAfterSet"].contains(result.0) else { throw MicrophoneProtocol.failure("无法恢复本机媒体音量，请稍后重试") }
-            self.outputPausedForInput = true
         }
         UserDefaults.standard.set(deviceName, forKey: "deviceName")
         do {
@@ -696,6 +690,23 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         if result.0 != "alreadyQuiet" && result.0 != "alreadyRestored" {
             lastAction = PeerResult.message(result.0, device: deviceName)
         }
+    }
+
+    private func prepareForSharedInput(at now: Int64) throws {
+        guard let volume else { throw audioFailure("音量状态不可用，无法安全开始共享") }
+        let demand = enabled && peerLedger.activeCount(at: now) > 0
+        // An idle capture must not create a volume baseline for a future, unrelated round.
+        guard demand || volume.hasSnapshot else { return }
+        observeManualTakeover(at: now)
+        let result = demand ? volume.pauseForLocalInput() : volume.apply(quiet: false, target: 0)
+        guard !["restoreFailed", "readFailed", "readFailedAfterSet"].contains(result.0) else {
+            throw audioFailure("无法恢复本机媒体音量，请稍后重试")
+        }
+        if demand && result.0 == "preservedManualOrRoute" {
+            peerLedger.takeOver(at: now)
+            persistPeerLedger()
+        }
+        outputPausedForInput = demand
     }
 
     private func coordinateOutput(at now: Int64, manualAtEnd: Bool = false) -> (String, Int) {

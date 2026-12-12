@@ -8,18 +8,18 @@ import UIKit
     private(set) var status = "共享已关闭"
     var capturing: Bool { capture != nil }
     var changed: () -> Void = {}
-    var beforeCapture: () throws -> Void = {}
-    var sessionRouteChanged: () -> Void = {}
+    private let session: RemoteAudioSession
     private var peers = [String: PairedPeer]()
     private let listeners = AudioListeners(.microphone)
     private struct Client { let binding: AudioListeners.Binding; let wire: PeerAudioConnection }
     private var clients = [UUID: Client]()
-    private var capture: MicrophoneCapture?
-    private var captureID: UUID?
+    private var capture: MicrophoneCapture? { session.stream(MicrophoneCapture.self) }
+    private var captureID: UUID? { session.client(for: .microphone) }
     private var notifications = [NSObjectProtocol]()
     private var permissionRequest = 0
 
-    init() {
+    init(session: RemoteAudioSession) {
+        self.session = session
         for name in [UIApplication.didBecomeActiveNotification, UIApplication.didEnterBackgroundNotification] {
             notifications.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor in self?.reconcile() }
@@ -111,12 +111,7 @@ import UIKit
                         let samples: AudioPacketBuffer = try DispatchQueue.main.sync {
                             guard let self, self.enabled, self.clients[id] != nil, self.peers[peerID] != nil else { throw MicrophoneProtocol.failure("共享已停止") }
                             guard UIApplication.shared.applicationState == .active else { throw MicrophoneProtocol.failure("请回到 iPad 恢复共享") }
-                            guard self.capture == nil else { throw MicrophoneProtocol.failure("内置麦克风正供另一接收设备使用") }
-                            try self.beforeCapture()
-                            let capture = MicrophoneCapture()
-                            self.captureID = id; self.capture = capture; self.changed()
-                            do { try capture.start(); self.sessionRouteChanged() }
-                            catch { self.stopCapture(); throw error }
+                            let capture = try self.session.start(MicrophoneCapture(), for: id)
                             self.reconcile()
                             return capture.samples
                         }
@@ -132,15 +127,17 @@ import UIKit
     }
 
     private func stopCapture(message: String? = nil) {
-        if let id = captureID { clients[id]?.wire.cancel() }
-        if let capture { capture.stop(); sessionRouteChanged() }
-        capture = nil; captureID = nil
+        if let id = captureID {
+            clients[id]?.wire.cancel()
+            session.stop(id)
+        }
         reconcile()
         if let message { status = message; changed() }
     }
 }
 
-@MainActor private final class MicrophoneCapture {
+@MainActor private final class MicrophoneCapture: RemoteAudioStream {
+    static let kind = PeerAudioKind.microphone
     let samples = AudioPacketBuffer()
     private let engine = AVAudioEngine()
     private let session = AVAudioSession.sharedInstance()

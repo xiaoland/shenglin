@@ -12,18 +12,17 @@ import UIKit
     private(set) var enabled = false
     private(set) var status = "接收已关闭"
     var changed: () -> Void = {}
-    var beforePlayback: () throws -> Void = {}
-    var sessionRouteChanged: () -> Void = {}
-    var playing: Bool { player != nil }
+    private let session: RemoteAudioSession
 
     private var peers = [String: PairedPeer]()
     private let listeners = AudioListeners(.speaker)
     private var clients = [UUID: Client]()
-    private var player: SpeakerPlayback?
-    private var playingID: UUID?
+    private var player: SpeakerPlayback? { session.stream(SpeakerPlayback.self) }
+    private var playingID: UUID? { session.client(for: .speaker) }
     private var notifications = [NSObjectProtocol]()
 
-    init() {
+    init(session: RemoteAudioSession) {
+        self.session = session
         let center = NotificationCenter.default
         for event in [UIApplication.didBecomeActiveNotification, UIApplication.didEnterBackgroundNotification] {
             notifications.append(center.addObserver(forName: event, object: nil, queue: .main) { [weak self] _ in
@@ -110,12 +109,7 @@ import UIKit
                     let slots = try DispatchQueue.main.sync {
                         guard let self, self.enabled, self.clients[id] != nil, self.peers[peerID] != nil,
                               UIApplication.shared.applicationState == .active else { throw audioFailure("请回到声邻并开启接收") }
-                        guard !self.playing else { throw audioFailure("另一台 Mac 正在投放") }
-                        try self.beforePlayback()
-                        let player = try SpeakerPlayback()
-                        self.player = player
-                        self.playingID = id
-                        self.sessionRouteChanged()
+                        let player = try self.session.start(SpeakerPlayback(), for: id)
                         self.reconcile()
                         return player.slots
                     }
@@ -144,19 +138,17 @@ import UIKit
     }
 
     private func stopPlayback() {
-        if let playingID { clients[playingID]?.wire.cancel() }
-        playingID = nil
-        if let player {
-            self.player = nil
-            player.stop()
-            sessionRouteChanged()
-        }
+        guard let playingID else { return }
+        clients[playingID]?.wire.cancel()
+        session.stop(playingID)
     }
 
     deinit { notifications.forEach(NotificationCenter.default.removeObserver) }
 }
 
-@MainActor private final class SpeakerPlayback {
+@MainActor private final class SpeakerPlayback: RemoteAudioStream {
+    static let kind = PeerAudioKind.speaker
+    private var activated = false
     let engine = AVAudioEngine()
     let slots = DispatchSemaphore(value: 8)
     private let session = AVAudioSession.sharedInstance()
@@ -165,14 +157,13 @@ import UIKit
     private let format = AVAudioFormat(standardFormatWithSampleRate: Double(SpeakerProtocol.sampleRate),
                                        channels: AVAudioChannelCount(SpeakerProtocol.channels))!
 
-    init() throws {
+    func start() throws {
         try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
         try session.setActive(true)
-        do {
-            engine.attach(node)
-            engine.connect(node, to: engine.mainMixerNode, format: format)
-            try engine.start()
-        } catch { stop(); throw error }
+        activated = true
+        engine.attach(node)
+        engine.connect(node, to: engine.mainMixerNode, format: format)
+        try engine.start()
     }
 
     func enqueue(_ pcm: Data) throws {
@@ -194,6 +185,7 @@ import UIKit
     }
 
     func stop() {
+        guard activated else { return }
         node.stop()
         engine.stop()
         try? session.setActive(false, options: .notifyOthersOnDeactivation)
