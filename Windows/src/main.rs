@@ -312,6 +312,7 @@ fn serve(
     let mut workers: HashMap<(String, WorkerKind), (Arc<AtomicBool>, std::thread::JoinHandle<()>)> =
         HashMap::new();
     let mut last_status = Instant::now() - Duration::from_secs(2);
+    let mut status_failed = false;
     let mut old_scope = initial.network_scope;
     let mut old_enabled = initial.enabled;
     let mut saved_ledger = vec![];
@@ -433,13 +434,26 @@ fn serve(
                     network::selected(bind)? == net,
                     "物理网络已变更；等待服务重新发现网络"
                 );
-                let l = live.lock().unwrap();
-                atomic(
-                    &store.0.join("status.json"),
-                    &serde_json::to_vec_pretty(
-                        &json!({"pid":std::process::id(),"updatedAt":wire::now(),"known":known,"recordingPIDs":pids,"online":l.online,"microphoneStreams":l.streams,"speakerPeer":l.speaker,"remoteDemands":ledger.active_count(wire::now()),"volume":response,"error":applied.err().map(|e|e.to_string()).or_else(||observation.err().map(|e|e.to_string()))}),
-                    )?,
-                )?;
+                // Release the session lock before touching disk. Only the ledger is needed for recovery.
+                let status = {
+                    let l = live.lock().unwrap();
+                    json!({
+                        "pid": std::process::id(), "updatedAt": wire::now(), "known": known,
+                        "recordingPIDs": pids, "online": l.online, "microphoneStreams": l.streams,
+                        "speakerPeer": l.speaker, "remoteDemands": ledger.active_count(wire::now()),
+                        "volume": response,
+                        "error": applied.err().or_else(|| observation.err()).map(|e| e.to_string()),
+                    })
+                };
+                match atomic(&store.0.join("status.json"), status.to_string().as_bytes()) {
+                    Ok(()) => status_failed = false,
+                    Err(error) => {
+                        if !status_failed {
+                            eprintln!("无法更新运行状态，将重试：{error:#}");
+                        }
+                        status_failed = true;
+                    }
+                }
                 last_status = Instant::now();
             }
             std::thread::sleep(Duration::from_millis(250));
