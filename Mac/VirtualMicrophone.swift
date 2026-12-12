@@ -116,7 +116,7 @@ final class VirtualMicrophone {
             appliedMute.removeAll()
             if devices.isEmpty { return [:] }
             throw NSError(domain: "Shenglin", code: 1,
-                          userInfo: [NSLocalizedDescriptionKey: "请安装支持专用麦克风的 声邻驱动"])
+                          userInfo: [NSLocalizedDescriptionKey: L("Install a Shenglin driver that supports dedicated microphones")])
         }
         func resolveIDs() -> [String: AudioObjectID] {
             Dictionary(uniqueKeysWithValues: devices.compactMap { device in
@@ -129,7 +129,7 @@ final class VirtualMicrophone {
                 ["bundle": $0.bundle, "name": $0.name,
                  "sampleRate": $0.outputSampleRate, "channels": $0.outputChannels] as [String: Any]
             }, format: .binary, options: 0)
-            try Self.check(Self.setProperty(plugin, Self.deviceList, data: data as CFData), "无法更新专用麦克风列表")
+            try Self.check(Self.setProperty(plugin, Self.deviceList, data: data as CFData), L("Could not update the dedicated microphone list"))
             configured = devices
             configuredPlugin = plugin
             appliedMute.removeAll()
@@ -140,13 +140,13 @@ final class VirtualMicrophone {
         for device in devices {
             guard let id = ids[device.selector] else {
                 throw NSError(domain: "Shenglin", code: 2,
-                              userInfo: [NSLocalizedDescriptionKey: "正在发布 \(device.deviceName)，请稍候"])
+                              userInfo: [NSLocalizedDescriptionKey: L("Publishing %@. Please wait.", device.deviceName)])
             }
             let isMuted = muted.contains(device.selector)
             guard appliedMute[id] != isMuted else { continue }
             var value: UInt32 = isMuted ? 1 : 0
             let data = withUnsafeBytes(of: &value) { Data($0) }
-            try Self.check(Self.setProperty(id, Self.deviceMute, data: data as CFData), "无法设置 \(device.deviceName) 静音")
+            try Self.check(Self.setProperty(id, Self.deviceMute, data: data as CFData), L("Could not mute %@", device.deviceName))
             appliedMute[id] = isMuted
         }
         return ids
@@ -160,7 +160,7 @@ final class VirtualMicrophone {
         statusLock.unlock()
         if let failure {
             suspend()
-            try Self.check(failure, "无法把物理麦克风送入专用设备")
+            try Self.check(failure, L("Could not route the physical microphone to the dedicated device"))
         }
         if activeDevices.isEmpty {
             guard running else { return }
@@ -180,7 +180,7 @@ final class VirtualMicrophone {
             }
             if let remoteSource {
                 if !running {
-                    try Self.check(primeDestinations(), "无法预充远端麦克风")
+                    try Self.check(primeDestinations(), L("Could not prime remote microphone"))
                     let epoch = queue.sync { generation += 1; return generation }
                     remoteCapture = RemoteMicrophoneCapture(source: remoteSource) { [weak self] pcm in
                         try self?.receiveRemotePCM(pcm, epoch: epoch)
@@ -211,7 +211,7 @@ final class VirtualMicrophone {
             for destination in self.destinations {
                 guard let selector = self.destinationSelectors[destination],
                       let gain = self.destinationGains[selector] else {
-                    throw MicrophoneProtocol.failure("远端麦克风映射已变化")
+                    throw MicrophoneProtocol.failure(L("Remote microphone mapping changed"))
                 }
                 let output = gain == 1 ? samples : MicrophoneGain.apply(samples, gain: gain)
                 AudioForensics.shared.recordSource(selector, sampleRate: self.outputSampleRate,
@@ -219,7 +219,7 @@ final class VirtualMicrophone {
                 let data = gain == 1 ? pcm : output.withUnsafeBytes { Data($0) }
                 let status = Self.setProperty(destination, Self.audioPush, data: data as CFData)
                 if status != noErr { self.add(Int64(pcm.count / 4), to: Counter.pushFailed) }
-                try Self.check(status, "无法写入远端麦克风")
+                try Self.check(status, L("Could not write to remote microphone"))
             }
             self.add(Int64(pcm.count / 4), to: Counter.pushed)
         }
@@ -234,7 +234,7 @@ final class VirtualMicrophone {
         if let sourceUID {
             guard let selected = Self.deviceID(uid: sourceUID), !isNearbyDevice(selected) else {
                 throw NSError(domain: "Shenglin", code: 5,
-                    userInfo: [NSLocalizedDescriptionKey: "上游物理麦克风不可用：\(sourceUID)"])
+                    userInfo: [NSLocalizedDescriptionKey: L("Physical microphone unavailable: %@", sourceUID)])
             }
             return selected
         }
@@ -248,7 +248,7 @@ final class VirtualMicrophone {
               defaultDevice != kAudioObjectUnknown,
               !isNearbyDevice(defaultDevice) else {
             throw NSError(domain: "Shenglin", code: 1,
-                          userInfo: [NSLocalizedDescriptionKey: "请把系统默认输入设为物理麦克风，仅在目标应用中选择其专用 声邻输入"])
+                          userInfo: [NSLocalizedDescriptionKey: L("Set a physical microphone as the default input. Select the dedicated Shenglin input only in the target app.")])
         }
         return defaultDevice
     }
@@ -271,56 +271,56 @@ final class VirtualMicrophone {
                 AVCaptureDevice.requestAccess(for: .audio) { _ in }
             }
             throw NSError(domain: "Shenglin", code: 4,
-                          userInfo: [NSLocalizedDescriptionKey: "请在系统弹窗中允许声邻使用麦克风"])
+                          userInfo: [NSLocalizedDescriptionKey: L("Allow Shenglin to use the microphone in the system prompt")])
         default:
             throw NSError(domain: "Shenglin", code: 4,
-                          userInfo: [NSLocalizedDescriptionKey: "声邻没有麦克风权限，请在系统设置的“隐私与安全性 → 麦克风”中允许访问"])
+                          userInfo: [NSLocalizedDescriptionKey: L("Allow Shenglin in System Settings → Privacy & Security → Microphone")])
         }
         var description = AudioComponentDescription(componentType: kAudioUnitType_Output,
             componentSubType: kAudioUnitSubType_HALOutput, componentManufacturer: kAudioUnitManufacturer_Apple,
             componentFlags: 0, componentFlagsMask: 0)
         guard let component = AudioComponentFindNext(nil, &description) else {
             throw NSError(domain: "Shenglin", code: 2,
-                          userInfo: [NSLocalizedDescriptionKey: "无法创建物理麦克风输入"])
+                          userInfo: [NSLocalizedDescriptionKey: L("Could not create physical microphone input")])
         }
         var created: AudioUnit?
-        try Self.check(AudioComponentInstanceNew(component, &created), "无法创建物理麦克风输入")
+        try Self.check(AudioComponentInstanceNew(component, &created), L("Could not create physical microphone input"))
         guard let unit = created else {
             throw NSError(domain: "Shenglin", code: 2,
-                          userInfo: [NSLocalizedDescriptionKey: "物理麦克风输入未创建"])
+                          userInfo: [NSLocalizedDescriptionKey: L("Physical microphone input missing")])
         }
         inputUnit = unit
         do {
             // An input-only AUHAL keeps each selected source independent of the system output route.
             var enabled: UInt32 = 1, disabled: UInt32 = 0
             try Self.check(AudioUnitSetProperty(unit, kAudioOutputUnitProperty_EnableIO,
-                kAudioUnitScope_Input, 1, &enabled, UInt32(MemoryLayout<UInt32>.size)), "无法启用物理麦克风")
+                kAudioUnitScope_Input, 1, &enabled, UInt32(MemoryLayout<UInt32>.size)), L("Could not enable physical microphone"))
             try Self.check(AudioUnitSetProperty(unit, kAudioOutputUnitProperty_EnableIO,
-                kAudioUnitScope_Output, 0, &disabled, UInt32(MemoryLayout<UInt32>.size)), "无法关闭麦克风输出")
+                kAudioUnitScope_Output, 0, &disabled, UInt32(MemoryLayout<UInt32>.size)), L("Could not disable microphone output"))
             var selected = device
             try Self.check(AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice,
-                kAudioUnitScope_Global, 0, &selected, UInt32(MemoryLayout<AudioObjectID>.size)), "无法选择物理麦克风")
+                kAudioUnitScope_Global, 0, &selected, UInt32(MemoryLayout<AudioObjectID>.size)), L("Could not select physical microphone"))
             var hardware = AudioStreamBasicDescription()
             var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
             try Self.check(AudioUnitGetProperty(unit, kAudioUnitProperty_StreamFormat,
-                kAudioUnitScope_Input, 1, &hardware, &size), "无法读取物理麦克风格式")
+                kAudioUnitScope_Input, 1, &hardware, &size), L("Could not read physical microphone format"))
             guard hardware.mSampleRate > 0, hardware.mChannelsPerFrame > 0,
                   let source = AVAudioFormat(commonFormat: .pcmFormatFloat32,
                       sampleRate: hardware.mSampleRate, channels: hardware.mChannelsPerFrame, interleaved: false),
                   let target = AVAudioFormat(commonFormat: .pcmFormatFloat32,
                       sampleRate: Double(outputSampleRate), channels: source.channelCount, interleaved: false) else {
                 throw NSError(domain: "Shenglin", code: 2,
-                              userInfo: [NSLocalizedDescriptionKey: "物理麦克风格式不可用"])
+                              userInfo: [NSLocalizedDescriptionKey: L("Physical microphone format unavailable")])
             }
             // AUHAL can change PCM layout, but sample-rate conversion belongs after capture.
             var format = source.streamDescription.pointee
             try Self.check(AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat,
-                kAudioUnitScope_Output, 1, &format, size), "无法设置物理麦克风格式")
+                kAudioUnitScope_Output, 1, &format, size), L("Could not set physical microphone format"))
             let direct = source.sampleRate == Double(outputSampleRate)
             converter = direct ? nil : AVAudioConverter(from: source, to: target)
             guard direct || converter != nil else {
                 throw NSError(domain: "Shenglin", code: 2,
-                              userInfo: [NSLocalizedDescriptionKey: "物理麦克风格式无法转换"])
+                              userInfo: [NSLocalizedDescriptionKey: L("Could not convert physical microphone format")])
             }
             targetFormat = target
             var callback = AURenderCallbackStruct(inputProc: { context, flags, time, _, frames, _ in
@@ -328,24 +328,24 @@ final class VirtualMicrophone {
                     .capture(flags: flags, time: time, frames: frames)
             }, inputProcRefCon: Unmanaged.passUnretained(self).toOpaque())
             try Self.check(AudioUnitSetProperty(unit, kAudioOutputUnitProperty_SetInputCallback,
-                kAudioUnitScope_Global, 0, &callback, UInt32(MemoryLayout<AURenderCallbackStruct>.size)), "无法设置麦克风回调")
-            try Self.check(AudioUnitInitialize(unit), "无法初始化物理麦克风")
+                kAudioUnitScope_Global, 0, &callback, UInt32(MemoryLayout<AURenderCallbackStruct>.size)), L("Could not set microphone callback"))
+            try Self.check(AudioUnitInitialize(unit), L("Could not initialize physical microphone"))
             var maximumFrames: UInt32 = 0
             size = UInt32(MemoryLayout<UInt32>.size)
             try Self.check(AudioUnitGetProperty(unit, kAudioUnitProperty_MaximumFramesPerSlice,
-                kAudioUnitScope_Global, 0, &maximumFrames, &size), "无法读取麦克风缓冲大小")
+                kAudioUnitScope_Global, 0, &maximumFrames, &size), L("Could not read microphone buffer size"))
             guard maximumFrames > 0,
                   let buffer = AVAudioPCMBuffer(pcmFormat: source, frameCapacity: maximumFrames) else {
                 throw NSError(domain: "Shenglin", code: 2,
-                              userInfo: [NSLocalizedDescriptionKey: "无法分配麦克风缓冲"])
+                              userInfo: [NSLocalizedDescriptionKey: L("Could not allocate microphone buffer")])
             }
             inputBuffer = buffer
             pendingFrameLimit = Int64(source.sampleRate * 0.3)
             statusLock.lock()
             pushFailure = nil
             statusLock.unlock()
-            try Self.check(primeDestinations(), "无法预充专用麦克风")
-            try Self.check(AudioOutputUnitStart(unit), "无法启动物理麦克风")
+            try Self.check(primeDestinations(), L("Could not prime dedicated microphone"))
+            try Self.check(AudioOutputUnitStart(unit), L("Could not start physical microphone"))
             running = true
             sourceDeviceID = device
             sourceSampleRate = source.sampleRate
@@ -544,7 +544,7 @@ final class VirtualMicrophone {
     private static func check(_ status: OSStatus, _ message: String) throws {
         guard status == noErr else {
             throw NSError(domain: NSOSStatusErrorDomain, code: Int(status),
-                          userInfo: [NSLocalizedDescriptionKey: "\(message)（\(status)）"])
+                          userInfo: [NSLocalizedDescriptionKey: "\(message) (\(status))"])
         }
     }
 

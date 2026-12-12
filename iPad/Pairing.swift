@@ -77,7 +77,7 @@ enum PairingStore {
         if enabled {
             let used = Set(peers.compactMap(\.directAudioPort))
             guard let port = peers[index].directAudioPort ?? stride(from: DirectAudioAddress.firstPort, through: 49150, by: 2)
-                .first(where: { !used.contains($0) }) else { throw audioFailure("没有可分配的音频端口") }
+                .first(where: { !used.contains($0) }) else { throw audioFailure(L("No audio ports available")) }
             peers[index].directAudioPort = port
         } else { peers[index].directAudioPort = nil }
         try save(JSONEncoder().encode(peers), account: peersAccount)

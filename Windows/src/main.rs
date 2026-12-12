@@ -1,3 +1,5 @@
+#[macro_use]
+mod i18n;
 mod audio;
 mod network;
 mod peer;
@@ -23,7 +25,7 @@ use wire::AudioKind;
 
 fn main() {
     if let Err(e) = run() {
-        eprintln!("声邻：{e:#}");
+        eprintln!("{}", tr!(error, e));
         std::process::exit(1);
     }
 }
@@ -31,7 +33,7 @@ fn run() -> Result<()> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str).unwrap_or("help") {
         "help" | "--help" | "-h" => {
-            println!("声邻 Windows {}\nserve | pair [设备名称 验证码] | discover | status | sources | networks\nshare|unshare <peer ID> <输入 ID> | remove <peer ID> | enabled on|off | scope lan|wifi | gain <0..0.5> | name <名称>\nspeaker on|off | speaker allow|deny <Mac peer ID>\ndirect on|off <Mac peer ID>\nprobe <输入 ID> <秒数> | version\n选项：--data <私有数据目录> --bind <本机物理网络 IPv4>", env!("CARGO_PKG_VERSION"));
+            println!("{}", tr!(help, env!("CARGO_PKG_VERSION")));
             return Ok(());
         }
         "version" | "--version" | "-V" => {
@@ -50,7 +52,7 @@ fn run() -> Result<()> {
     let bind = take_option(&mut args, "--bind")?;
     let command = args.first().map(String::as_str).unwrap_or("");
     if matches!(command, "sources" | "networks") {
-        ensure!(args.len() == 1, "{command} 不接受额外参数");
+        ensure!(args.len() == 1, tr!(extra_arguments, command));
         let value = if command == "sources" {
             serde_json::to_value(audio::sources()?)?
         } else {
@@ -62,16 +64,16 @@ fn run() -> Result<()> {
     let store = Store::new(directory)?;
     match command {
         "probe" => {
-            ensure!(args.len() == 3, "用法：probe <输入 ID> <秒数>");
+            ensure!(args.len() == 3, tr!(probe_usage));
             let seconds: u64 = args[2].parse()?;
-            ensure!((1..=60).contains(&seconds), "采样时长为1至60秒");
+            ensure!((1..=60).contains(&seconds), tr!(sample_duration));
             println!("{}", audio::probe(&args[1], seconds)?);
         }
         "status" => print_status(&store)?,
         "direct" => {
             ensure!(
                 args.len() == 3 && matches!(args[1].as_str(), "on" | "off"),
-                "用法：direct on|off <Mac peer ID>"
+                tr!(direct_usage)
             );
             let mut port = None;
             store.change(|config| {
@@ -79,17 +81,17 @@ fn run() -> Result<()> {
                 Ok(())
             })?;
             match port {
-                Some(base) => println!("已允许跨网音频。麦克风 TCP {base}，扬声器 TCP {}。各自的共享授权仍需单独开启。", base+1),
-                None => println!("已关闭跨网音频"),
+                Some(base) => println!("{}", tr!(direct_enabled, base, base + 1)),
+                None => println!("{}", tr!(direct_disabled)),
             }
         }
         "speaker" => set_speaker(&store, &args[1..])?,
         "share" | "unshare" => {
-            ensure!(args.len() == 3, "用法：share|unshare <peer ID> <输入 ID>");
+            ensure!(args.len() == 3, tr!(share_usage));
             if command == "share" {
                 ensure!(
                     audio::sources()?.iter().any(|source| source.id == args[2]),
-                    "输入不存在"
+                    tr!(input_missing)
                 );
             }
             store.change(|config| {
@@ -97,21 +99,21 @@ fn run() -> Result<()> {
                     .peers
                     .iter_mut()
                     .find(|peer| peer.id() == args[1] && peer.pending_until.is_none())
-                    .ok_or_else(|| anyhow::anyhow!("已激活的 peer 不存在"))?;
+                    .ok_or_else(|| anyhow::anyhow!(tr!(no_active_peer)))?;
                 peer.sources.retain(|source| source != &args[2]);
                 if command == "share" {
                     peer.sources.push(args[2].clone());
                 }
                 Ok(())
             })?;
-            println!("共享授权已更新");
+            println!("{}", tr!(sharing_updated));
         }
         "remove" => {
-            ensure!(args.len() == 2, "用法：remove <peer ID>");
+            ensure!(args.len() == 2, tr!(remove_usage));
             store.change(|config| {
                 ensure!(
                     config.peers.iter().any(|peer| peer.id() == args[1]),
-                    "peer 不存在"
+                    tr!(peer_missing)
                 );
                 config.peers.retain(|peer| peer.id() != args[1]);
                 Ok(())
@@ -120,7 +122,7 @@ fn run() -> Result<()> {
         "enabled" => {
             ensure!(
                 args.len() == 2 && matches!(args[1].as_str(), "on" | "off"),
-                "用法：enabled on|off"
+                tr!(enabled_usage)
             );
             store.change(|config| {
                 config.enabled = args[1] == "on";
@@ -130,7 +132,7 @@ fn run() -> Result<()> {
         "scope" => {
             ensure!(
                 args.len() == 2 && matches!(args[1].as_str(), "lan" | "wifi"),
-                "用法：scope lan|wifi"
+                tr!(scope_usage)
             );
             store.change(|config| {
                 config.network_scope = args[1].clone();
@@ -138,11 +140,11 @@ fn run() -> Result<()> {
             })?;
         }
         "gain" => {
-            ensure!(args.len() == 2, "用法：gain <0..0.5>");
+            ensure!(args.len() == 2, tr!(gain_usage));
             let gain: f32 = args[1].parse()?;
             ensure!(
                 gain.is_finite() && (0.0..=0.5).contains(&gain),
-                "增益必须在0至0.5之间"
+                tr!(gain_range)
             );
             store.change(|config| {
                 config.gain = gain;
@@ -152,7 +154,7 @@ fn run() -> Result<()> {
         "name" => {
             ensure!(
                 args.len() == 2 && !args[1].trim().is_empty() && args[1].len() <= 24,
-                "名称为1至24字节"
+                tr!(name_length)
             );
             store.change(|config| {
                 config.name = args[1].clone();
@@ -164,14 +166,14 @@ fn run() -> Result<()> {
                 .as_deref()
                 .map(str::parse)
                 .transpose()
-                .map_err(|_| anyhow::anyhow!("--bind 需要物理网络 IPv4 地址"))?;
+                .map_err(|_| anyhow::anyhow!(tr!(bind_address)))?;
             let network = network::selected(bind)?;
             if command == "serve" {
                 serve(store, network, bind)?;
             } else {
                 let network = network.ok_or_else(|| {
                     anyhow::anyhow!(
-                        "请用 networks 查看物理网络，再用 --bind 指定活动的 Wi-Fi 或以太网地址"
+                        tr!(choose_network)
                     )
                 })?;
                 wire::with_daemon(network.ip, |daemon| {
@@ -184,12 +186,12 @@ fn run() -> Result<()> {
                         let peer = if args.len() == 1 {
                             wire::pair_server(daemon, network.ip, &config.name)?
                         } else {
-                            ensure!(args.len() == 3, "用法：pair [设备名称 验证码]");
+                            ensure!(args.len() == 3, tr!(pair_usage));
                             let candidates =
                                 wire::discover(daemon, wire::PAIR_SERVICE, Some(&args[1]), 8)?;
                             let address = candidates
                                 .first()
-                                .ok_or_else(|| anyhow::anyhow!("未发现配对设备"))?
+                                .ok_or_else(|| anyhow::anyhow!(tr!(no_candidate)))?
                                 .1;
                             wire::pair_client(network.ip, address, &config.name, &args[2])?
                         };
@@ -198,13 +200,13 @@ fn run() -> Result<()> {
                             "{}",
                             json!({"paired": peer.id(), "name": peer.name, "pending": true})
                         );
-                        println!("服务运行且完成双向认证后激活配对；用 status 查看结果。");
+                        println!("{}", tr!(activation));
                     }
                     Ok(())
                 })?;
             }
         }
-        _ => bail!("未知命令；运行 help 查看用法"),
+        _ => bail!(tr!(unknown_command)),
     }
     Ok(())
 }
@@ -218,9 +220,9 @@ fn set_speaker(store: &Store, args: &[String]) -> Result<()> {
             println!(
                 "{}",
                 if action == "on" {
-                    "扬声器接收已开启"
+                    tr!(speaker_enabled)
                 } else {
-                    "扬声器接收已关闭"
+                    tr!(speaker_disabled)
                 }
             );
         }
@@ -234,13 +236,13 @@ fn set_speaker(store: &Store, args: &[String]) -> Result<()> {
                             && peer.platform == "mac"
                             && peer.pending_until.is_none()
                     })
-                    .ok_or_else(|| anyhow::anyhow!("找不到已激活的 Mac 配对"))?;
+                    .ok_or_else(|| anyhow::anyhow!(tr!(no_active_mac)))?;
                 peer.speaker_shared = action == "allow";
                 Ok(())
             })?;
-            println!("扬声器授权已更新");
+            println!("{}", tr!(speaker_updated));
         }
-        _ => bail!("用法：speaker on|off 或 speaker allow|deny <Mac peer ID>"),
+        _ => bail!(tr!(speaker_usage)),
     }
     Ok(())
 }
@@ -271,7 +273,7 @@ fn print_status(store: &Store) -> Result<()> {
 
 fn take_option(args: &mut Vec<String>, name: &str) -> Result<Option<String>> {
     if let Some(i) = args.iter().position(|s| s == name) {
-        ensure!(i + 1 < args.len(), "{name} 缺少值");
+        ensure!(i + 1 < args.len(), tr!(option_missing, name));
         args.remove(i);
         Ok(Some(args.remove(i)))
     } else {
@@ -378,7 +380,7 @@ fn serve(
                     let handle = match kind {
                         WorkerKind::State => peer::spawn(
                             p.clone(),
-                            net.clone().expect("状态连接需要物理网络"),
+                            net.clone().expect(tr!(network_required)),
                             store.clone(),
                             live.clone(),
                             tx.clone(),
@@ -432,7 +434,7 @@ fn serve(
             if last_status.elapsed() >= Duration::from_secs(1) {
                 ensure!(
                     network::selected(bind)? == net,
-                    "物理网络已变更；等待服务重新发现网络"
+                    tr!(network_changed)
                 );
                 // Release the session lock before touching disk. Only the ledger is needed for recovery.
                 let status = {
@@ -449,7 +451,7 @@ fn serve(
                     Ok(()) => status_failed = false,
                     Err(error) => {
                         if !status_failed {
-                            eprintln!("无法更新运行状态，将重试：{error:#}");
+                            eprintln!("{}", tr!(status_write_failed, error));
                         }
                         status_failed = true;
                     }

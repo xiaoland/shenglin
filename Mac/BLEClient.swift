@@ -12,8 +12,8 @@ enum BLEConnectionState {
     var text: String {
         switch self {
         case .message(let text): text
-        case .awaitingAck: "已连接，正在确认控制"
-        case .ready: "已连接"
+        case .awaitingAck: L("Connected. Confirming control.")
+        case .ready: L("Connected")
         }
     }
 
@@ -127,12 +127,12 @@ final class BLEClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
         guard !stopped else { return }
         if manager.state == .poweredOn {
             report("BLUETOOTH ready; scanning target=\(targetPeripheralID?.uuidString ?? "any")")
-            onStatus(.message("正在搜索已配对设备"))
+            onStatus(.message(L("Looking for paired devices")))
             scanForPeer()
 
         } else {
             report("BLUETOOTH unavailable state=\(manager.state.rawValue)")
-            onStatus(.message(manager.state == .unauthorized ? "Mac 蓝牙权限未允许" : "Mac 蓝牙不可用"))
+            onStatus(.message(manager.state == .unauthorized ? L("Bluetooth permission denied on Mac") : L("Bluetooth unavailable on Mac")))
         }
     }
 
@@ -164,7 +164,7 @@ final class BLEClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
         let currentAttempt = attempt
         manager.stopScan()
         report("DISCOVERED; connecting")
-        onStatus(.message("正在连接"))
+        onStatus(.message(L("Connecting")))
         manager.connect(found)
         if rediscoverPeripheral {
             DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self, weak found] in
@@ -178,7 +178,7 @@ final class BLEClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
         guard peripheral === found else { return }
         guard !stopped else { manager.cancelPeripheralConnection(found); return }
         report("CONNECTED; discovering service")
-        onStatus(.message("已连接，正在验证服务"))
+        onStatus(.message(L("Connected. Verifying service.")))
         found.delegate = self
         found.discoverServices([serviceID, pairServiceID])
     }
@@ -187,7 +187,7 @@ final class BLEClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
         guard peripheral === found else { return }
         guard !stopped else { return }
         report("CONNECT FAILED \(String(describing: error))")
-        onStatus(.message("连接失败，正在重试"))
+        onStatus(.message(L("Connection failed. Retrying…")))
         if rediscoverPeripheral || (targetPeripheralID == nil && !authenticated) { scanAfterRejecting(found) }
         else { manager.connect(found) }
     }
@@ -196,7 +196,7 @@ final class BLEClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
         guard peripheral === found else { return }
         guard !stopped else { return }
         report("DISCONNECTED; reconnecting")
-        onStatus(.message("连接中断，正在重连"))
+        onStatus(.message(L("Connection lost. Reconnecting…")))
         stateWriteCharacteristic = nil
         stateAckCharacteristic = nil
         pendingPeer = nil
@@ -229,7 +229,7 @@ final class BLEClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
     func peripheral(_ found: CBPeripheral, didDiscoverServices error: Error?) {
         guard peripheral === found else { return }
         guard !stopped else { return }
-        if let error { report("SERVICE ERROR \(error)"); onStatus(.message("服务发现失败，正在重连")); central.cancelPeripheralConnection(found); return }
+        if let error { report("SERVICE ERROR \(error)"); onStatus(.message(L("Service discovery failed. Reconnecting…"))); central.cancelPeripheralConnection(found); return }
         for service in found.services ?? [] where service.uuid == serviceID {
             found.discoverCharacteristics([stateWriteID, stateAckID, peerStateID, peerAckWriteID], for: service)
         }
@@ -246,13 +246,13 @@ final class BLEClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
             if let pairInfoCharacteristic { found.readValue(for: pairInfoCharacteristic) }
             return
         }
-        if let error { report("CHARACTERISTIC ERROR \(error)"); onStatus(.message("服务不完整，正在重连")); central.cancelPeripheralConnection(found); return }
+        if let error { report("CHARACTERISTIC ERROR \(error)"); onStatus(.message(L("Incomplete service. Reconnecting…"))); central.cancelPeripheralConnection(found); return }
         stateWriteCharacteristic = service.characteristics?.first(where: { $0.uuid == stateWriteID })
         stateAckCharacteristic = service.characteristics?.first(where: { $0.uuid == stateAckID })
         peerStateCharacteristic = service.characteristics?.first(where: { $0.uuid == peerStateID })
         peerAckWriteCharacteristic = service.characteristics?.first(where: { $0.uuid == peerAckWriteID })
         guard let stateAckCharacteristic, stateWriteCharacteristic != nil,
-              peerStateCharacteristic != nil, peerAckWriteCharacteristic != nil else { report("SERVICE INCOMPLETE"); onStatus(.message("服务不完整，正在重连")); central.cancelPeripheralConnection(found); return }
+              peerStateCharacteristic != nil, peerAckWriteCharacteristic != nil else { report("SERVICE INCOMPLETE"); onStatus(.message(L("Incomplete service. Reconnecting…"))); central.cancelPeripheralConnection(found); return }
         found.setNotifyValue(true, for: stateAckCharacteristic)
         if let peerStateCharacteristic, peerAckWriteCharacteristic != nil {
             found.setNotifyValue(true, for: peerStateCharacteristic)
@@ -267,7 +267,7 @@ final class BLEClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
             return
         }
         guard characteristic.uuid == stateAckID else { return }
-        if let error { report("ACK SUBSCRIPTION FAILED \(error)"); onStatus(.message("回执订阅失败，正在重连")); central.cancelPeripheralConnection(found); return }
+        if let error { report("ACK SUBSCRIPTION FAILED \(error)"); onStatus(.message(L("Could not subscribe to acknowledgments. Reconnecting…"))); central.cancelPeripheralConnection(found); return }
         guard characteristic.isNotifying else { return }
         report("READY; reconciling current input state")
         onStatus(.awaitingAck)
@@ -324,7 +324,7 @@ final class BLEClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
                   !self.stopped, let found = self.peripheral, let ack = self.stateAckCharacteristic else { return }
             if self.retryCount >= 4 || pending.validUntil <= Int64(Date().timeIntervalSince1970) {
                 self.report("NO PEER ACK rev=\(revision)")
-                self.onStatus(.message("状态未获确认，正在重连"))
+                self.onStatus(.message(L("Status unconfirmed. Reconnecting…")))
                 self.pendingPeer = nil
                 self.central.cancelPeripheralConnection(found)
                 return
@@ -338,7 +338,7 @@ final class BLEClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
     func peripheral(_ found: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
         guard peripheral === found else { return }
         guard !stopped else { return }
-        if let error { report("GATT WRITE FAILED \(error)"); onStatus(.message("发送失败，正在重连")); central.cancelPeripheralConnection(found) }
+        if let error { report("GATT WRITE FAILED \(error)"); onStatus(.message(L("Send failed. Reconnecting…"))); central.cancelPeripheralConnection(found) }
         else { report("GATT write accepted; awaiting application ACK") }
     }
 

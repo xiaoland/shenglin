@@ -28,23 +28,23 @@ internal class PeerAudioWire(private val channel: SocketChannel, private val kin
         writeLine(JSONObject().put("version", 1).put("nonce", Crypto.base64(server)))
         val hello = readLine()
         val client = Crypto.decode(hello.getString("nonce"))
-        require(client.size == 32) { "音频挑战无效" }
+        require(client.size == 32) { "Invalid audio challenge" }
         tx = audioSessionKey(key, server, client, role)
         rx = audioSessionKey(key, server, client, if (role == "initiator") "responder" else "initiator")
-        require(Crypto.matches(hello.getString("proof"), Crypto.sign("${kind.authenticationLabel}-open|1", rx))) { "音频认证失败" }
+        require(Crypto.matches(hello.getString("proof"), Crypto.sign("${kind.authenticationLabel}-open|1", rx))) { "Audio authentication failed" }
         writeLine(JSONObject().put("proof", Crypto.sign("${kind.authenticationLabel}-ready|1", tx)))
     }
     fun next(): ByteArray {
         val deadline = deadline(3000)
         val size = ByteBuffer.wrap(read(4, deadline)).int
-        require(size in 17..16400) { "音频帧长度无效" }
+        require(size in 17..16400) { "Invalid audio frame length" }
         val body = audioOpen(rx, received, read(size, deadline))
         received++
         return body
     }
     fun request(): JSONObject {
         val body = next()
-        require(body.firstOrNull() == 1.toByte()) { "音频请求无效" }
+        require(body.firstOrNull() == 1.toByte()) { "Invalid audio request" }
         return JSONObject(String(body, 1, body.size - 1, Charsets.UTF_8))
     }
     fun respond(value: JSONObject) = send(byteArrayOf(1) + value.toString().toByteArray(Charsets.UTF_8))
@@ -60,19 +60,19 @@ internal class PeerAudioWire(private val channel: SocketChannel, private val kin
         for (index in 0..bytes.size) {
             val byte = read(1, deadline)[0]
             if (byte == 10.toByte()) return JSONObject(String(bytes, 0, index, Charsets.UTF_8))
-            require(index < bytes.size) { "音频认证消息过长" }
+            require(index < bytes.size) { "Audio authentication message too long" }
             bytes[index] = byte
         }
-        throw IOException("音频认证消息无效")
+        throw IOException("Invalid audio authentication message")
     }
     private fun read(size: Int, deadline: Long) = ByteBuffer.allocate(size).also { transfer(it, false, deadline) }.array()
     private fun transfer(buffer: ByteBuffer, writing: Boolean, deadline: Long) {
         channel.keyFor(selector).interestOps(if (writing) SelectionKey.OP_WRITE else SelectionKey.OP_READ)
         while (buffer.hasRemaining()) {
             val remaining = deadline - System.nanoTime()
-            if (remaining <= 0) throw IOException("音频网络超时")
+            if (remaining <= 0) throw IOException("Audio network timed out")
             val count = if (writing) channel.write(buffer) else channel.read(buffer)
-            if (count < 0) throw EOFException("音频连接已关闭")
+            if (count < 0) throw EOFException("Audio connection closed")
             if (count == 0) { selector.select(maxOf(1, TimeUnit.NANOSECONDS.toMillis(remaining))); selector.selectedKeys().clear() }
         }
     }

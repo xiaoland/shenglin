@@ -7,7 +7,7 @@ public final class AudioPacketBuffer {
     private let condition = NSCondition()
     private var bytes = Data()
     private var failure: Error?
-    public init(packetBytes: Int = 960 * 4, subject: String = "麦克风") {
+    public init(packetBytes: Int = 960 * 4, subject: String = L("Microphone")) {
         self.packetBytes = packetBytes
         self.subject = subject
     }
@@ -15,16 +15,16 @@ public final class AudioPacketBuffer {
     public func append(_ data: Data) {
         condition.lock(); defer { condition.unlock() }
         guard failure == nil else { return }
-        if bytes.count + data.count > packetBytes * 10 { failure = audioFailure("接收设备未及时读取音频") }
+        if bytes.count + data.count > packetBytes * 10 { failure = audioFailure(L("The receiving device did not read audio in time")) }
         else { bytes.append(data) }
         condition.signal()
     }
     public func close(_ error: Error? = nil) {
-        condition.lock(); failure = error ?? audioFailure("\(subject)采集已停止"); bytes.removeAll(); condition.broadcast(); condition.unlock()
+        condition.lock(); failure = error ?? audioFailure(L("%@ capture stopped", subject)); bytes.removeAll(); condition.broadcast(); condition.unlock()
     }
     func next() throws -> Data {
         guard let packet = try read(until: Date().addingTimeInterval(2)) else {
-            throw audioFailure("\(subject)没有返回音频")
+            throw audioFailure(L("%@ did not return audio", subject))
         }
         return packet
     }

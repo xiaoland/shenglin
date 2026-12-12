@@ -10,6 +10,14 @@ const digest = crypto.createHash('sha256').update(Buffer.from(manifest.key, 'bas
 const identity = [...digest].map(value => String.fromCharCode(97 + parseInt(value, 16))).join('');
 assert.ok(fs.readFileSync(path.join(root, 'Mac', 'BrowserAdapter.swift'), 'utf8').includes(`extensionID = "${identity}"`));
 assert.equal(manifest.manifest_version, 3);
+assert.equal(manifest.default_locale, 'en');
+assert.equal(manifest.name, '__MSG_extensionName__');
+assert.equal(manifest.action.default_title, manifest.name);
+assert.equal(manifest.description, '__MSG_extensionDescription__');
+for (const locale of ['en', 'zh_CN', 'zh_TW']) {
+  const catalog = JSON.parse(fs.readFileSync(path.join(output, '_locales', locale, 'messages.json'), 'utf8'));
+  assert.ok(catalog.extensionName.message && catalog.extensionDescription.message, locale);
+}
 assert.deepEqual(manifest.permissions.slice().sort(), ['activeTab', 'nativeMessaging', 'offscreen', 'scripting', 'tabCapture']);
 assert.equal(manifest.host_permissions, undefined);
 assert.equal(manifest.content_scripts, undefined); // Injection still requires explicit per-tab authorization.

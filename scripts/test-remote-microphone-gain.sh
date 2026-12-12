@@ -58,5 +58,5 @@ extension VirtualMicrophone {
 }
 try VirtualMicrophone.verifyRemoteGain()
 SWIFT
-xcrun swiftc "$work/stubs.swift" "$work/main.swift" -o "$work/check"
+xcrun swiftc "$repo/Shared/Localization.swift" "$work/stubs.swift" "$work/main.swift" -o "$work/check"
 "$work/check"

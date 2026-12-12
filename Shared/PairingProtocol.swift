@@ -88,7 +88,7 @@ public struct DirectAudioAddress: Codable, Equatable, Sendable {
         var name = host.trimmingCharacters(in: .whitespacesAndNewlines)
         if name.first == "[", name.last == "]", name.contains(":") { name = String(name.dropFirst().dropLast()) }
         guard Self.valid(name), microphonePort != 0, speakerPort != 0, microphonePort != speakerPort else {
-            throw NSError(domain: "ShenglinAudio", code: 1, userInfo: [NSLocalizedDescriptionKey: "请填写 IP 或域名，以及两个不同的有效端口（1–65535）"])
+            throw NSError(domain: "ShenglinAudio", code: 1, userInfo: [NSLocalizedDescriptionKey: L("Enter an IP address or hostname and two different ports (1–65535)")])
         }
         self.host = name
         self.microphonePort = microphonePort
@@ -141,12 +141,12 @@ public enum PairingError: Error, Equatable, LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .invalidMessage: "配对消息无效"
-        case .wrongSession: "配对会话不一致"
-        case .wrongCode: "验证码错误或配对消息被修改"
-        case .expired: "配对已超时"
-        case .wrongStep: "配对步骤不正确"
-        case .cryptoFailed: "安全配对计算失败"
+        case .invalidMessage: L("Invalid pairing message")
+        case .wrongSession: L("Pairing sessions do not match")
+        case .wrongCode: L("Incorrect code or modified pairing message")
+        case .expired: L("Pairing expired")
+        case .wrongStep: L("Unexpected pairing step")
+        case .cryptoFailed: L("Secure pairing failed")
         }
     }
 }

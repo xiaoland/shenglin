@@ -112,9 +112,9 @@ struct MicrophoneHotKey: Codable, Equatable {
 
     var systemShortcutWarning: String? {
         guard modifiers == UInt32(optionKey | cmdKey) else { return nil }
-        let actions = ["H": "隐藏其他应用", "M": "最小化当前应用的所有窗口", "W": "关闭当前应用的所有窗口"]
+        let actions = ["H": L("Hide Others"), "M": L("Minimize All Windows"), "W": L("Close All Windows")]
         guard let action = actions[key] else { return nil }
-        return "\(title) 也是 macOS 的“\(action)”快捷键，建议更换。"
+        return L("%@ is also the macOS shortcut for “%@”. Choose a different shortcut.", title, action)
     }
 
     init?(event: NSEvent) {
@@ -164,7 +164,7 @@ final class MicrophoneHotKeys {
         if usePassiveTap {
             guard CGPreflightListenEventAccess() else {
                 throw NSError(domain: "Shenglin", code: 1,
-                    userInfo: [NSLocalizedDescriptionKey: "请在系统设置的“隐私与安全性 → 输入监控”中允许 声邻"])
+                    userInfo: [NSLocalizedDescriptionKey: L("Allow Shenglin in System Settings → Privacy & Security → Input Monitoring")])
             }
             guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
                options: .listenOnly,
@@ -177,7 +177,7 @@ final class MicrophoneHotKeys {
                    return Unmanaged.passUnretained(event)
                }, userInfo: Unmanaged.passUnretained(self).toOpaque()) else {
                 throw NSError(domain: "Shenglin", code: 2,
-                    userInfo: [NSLocalizedDescriptionKey: "输入监控监听器无法启动；请核对授权并重试"])
+                    userInfo: [NSLocalizedDescriptionKey: L("Could not start input monitoring. Check access and try again.")])
             }
             self.tap = tap
             let source = CFMachPortCreateRunLoopSource(nil, tap, 0)
@@ -208,7 +208,7 @@ final class MicrophoneHotKeys {
             guard !passiveKeys.values.contains(where: { $0.keyCode == hotKey.keyCode &&
                 $0.modifiers == hotKey.modifiers }) else {
                 throw NSError(domain: "Shenglin", code: 1,
-                    userInfo: [NSLocalizedDescriptionKey: "该组合已分配给另一台专用麦克风"])
+                    userInfo: [NSLocalizedDescriptionKey: L("This shortcut is already assigned to another dedicated microphone")])
             }
             passiveKeys[selector] = hotKey
             return
@@ -222,7 +222,7 @@ final class MicrophoneHotKeys {
             UInt32(kEventHotKeyNoOptions), &reference)
         guard status == noErr, let reference else {
             throw NSError(domain: NSOSStatusErrorDomain, code: Int(status),
-                          userInfo: [NSLocalizedDescriptionKey: "无法启用快捷键，请换一个组合（\(status)）"])
+                          userInfo: [NSLocalizedDescriptionKey: L("Could not enable shortcut. Try a different combination (%@)", status)])
         }
         registered[selector] = (id, reference)
         selectors[id] = selector
@@ -310,7 +310,7 @@ struct SourceCandidate: Identifiable, Equatable {
 func availableSources() throws -> [SourceCandidate] {
     guard let active = activeInputPIDs() else {
         throw NSError(domain: "Shenglin", code: 1,
-                      userInfo: [NSLocalizedDescriptionKey: "Core Audio 输入状态查询失败"])
+                      userInfo: [NSLocalizedDescriptionKey: L("Core Audio input query failed")])
     }
     return try availableSources(active: active)
 }
@@ -334,7 +334,7 @@ func availableSources(active: Set<pid_t>) throws -> [SourceCandidate] {
         rows[selector] = rows[selector]
             ?? NSRunningApplication(processIdentifier: pid)?.localizedName
             ?? executablePath(pid: pid).map { URL(fileURLWithPath: $0).lastPathComponent }
-            ?? "进程 \(pid)"
+            ?? L("Process %@", pid)
     }
     for microphone in microphones { rows[microphone.selector] = rows[microphone.selector] ?? microphone.name }
     for selector in excluded.union(muted) where rows[selector] == nil {
@@ -365,5 +365,5 @@ func printSources() throws {
     for source in try availableSources() {
         print("\(source.isActive ? "●" : " ") \(source.isExcluded ? "×" : " ") \(source.name)\t\(source.selector)")
     }
-    print("● 正在采集输入；× 已排除。使用 shenglin exclude add <bundle:标识或path:绝对路径>。")
+    print(L("● capturing input, × excluded. Use shenglin exclude add <bundle:ID or path:absolute-path>."))
 }

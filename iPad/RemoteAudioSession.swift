@@ -28,10 +28,10 @@ import Foundation
     func start<S: RemoteAudioStream>(_ make: @autoclosure () -> S, for id: UUID) throws -> S {
         if let owner {
             switch (type(of: owner.stream).kind, S.kind) {
-            case (.microphone, .microphone): throw audioFailure("内置麦克风正供另一接收设备使用")
-            case (.microphone, .speaker): throw audioFailure("请先停止使用 iPad 的远程麦克风")
-            case (.speaker, .microphone): throw audioFailure("请先停止在 iPad 上播放远程音频")
-            case (.speaker, .speaker): throw audioFailure("另一台 Mac 正在投放")
+            case (.microphone, .microphone): throw audioFailure(L("Another device is using the built-in microphone"))
+            case (.microphone, .speaker): throw audioFailure(L("Stop using the iPad as a remote microphone first"))
+            case (.speaker, .microphone): throw audioFailure(L("Stop remote playback on the iPad first"))
+            case (.speaker, .speaker): throw audioFailure(L("Another Mac is streaming audio"))
             }
         }
         if S.kind == .microphone { try prepareCapture() }

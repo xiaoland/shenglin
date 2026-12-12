@@ -5,12 +5,15 @@ import android.app.Instrumentation;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.media.AudioManager;
 import android.os.Bundle;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Locale;
 import local.shenglin.core.Pairing;
+import uniffi.shenglin_core.CoreException;
 
 /** Runs on an installed APK, including the real Rust UniFFI library and Android Keystore. */
 public final class RuntimeChecks extends Instrumentation {
@@ -19,6 +22,17 @@ public final class RuntimeChecks extends Instrumentation {
     @Override public void onStart() {
         Bundle result = new Bundle();
         try {
+            if ("localization".equals(mode)) {
+                checkLanguage("en-US", "Shenglin", "Settings", "Connected: 1 of 2 paired");
+                checkLanguage("zh-CN", "声邻", "设置", "已连接 1 台，共配对 2 台");
+                checkLanguage("zh-SG", "声邻", "设置", "已连接 1 台，共配对 2 台");
+                checkLanguage("zh-TW", "聲鄰", "設定", "已連線 1 台，共配對 2 台");
+                checkLanguage("zh-HK", "聲鄰", "設定", "已連線 1 台，共配對 2 台");
+                checkLanguage("fr-FR", "Shenglin", "Settings", "Connected: 1 of 2 paired");
+                result.putString("stream", "Language matching and formatted resources passed");
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
             if ("microphone".equals(mode) || "speaker".equals(mode)) {
                 AudioRuntimeChecks.run(this, result, "speaker".equals(mode));
                 finish(Activity.RESULT_OK, result);
@@ -73,14 +87,14 @@ public final class RuntimeChecks extends Instrumentation {
             require(foreground, "connectedDevice foreground service running");
             android.content.SharedPreferences preferences = context.getSharedPreferences("preferences", Context.MODE_PRIVATE);
             String originalScope = preferences.getString("networkScope", null);
-            clickText("设置");
-            if (!"lan".equals(preferences.getString("networkScope", null))) clickText("同一局域网");
+            clickText(context.getString(R.string.settings));
+            if (!"lan".equals(preferences.getString("networkScope", null))) clickText(context.getString(R.string.same_lan));
             require("lan".equals(preferences.getString("networkScope", null)), "LAN choice saved from Compose UI");
-            clickText("同一 Wi-Fi");
+            clickText(context.getString(R.string.same_wifi));
             require("wifi".equals(preferences.getString("networkScope", null)), "Wi-Fi choice saved independently");
-            if ("lan".equals(originalScope)) clickText("同一局域网");
+            if ("lan".equals(originalScope)) clickText(context.getString(R.string.same_lan));
             if (originalScope == null) preferences.edit().remove("networkScope").commit();
-            clickText("首页");
+            clickText(context.getString(R.string.home));
             result.putString("stream", bluetooth + "\nKeystore、Rust SPAKE2、匿名录音查询、真实媒体降音量/恢复、Activity/前台服务、Compose 导航与网络条件保存通过\n");
             finish(Activity.RESULT_OK, result);
         } catch (Throwable error) {
@@ -88,6 +102,20 @@ public final class RuntimeChecks extends Instrumentation {
             finish(Activity.RESULT_CANCELED, result);
         }
     }
+    private void checkLanguage(String tag, String name, String settings, String summary) {
+        Configuration config = new Configuration();
+        config.setLocale(Locale.forLanguageTag(tag));
+        Context context = getTargetContext().createConfigurationContext(config);
+        require(name.equals(context.getString(R.string.app_name)), tag + " app");
+        require(settings.equals(context.getString(R.string.settings)), tag + " settings");
+        String wrongCode = UiMessageKt.errorText(context, new CoreException.WrongCode(), R.string.try_again);
+        require(wrongCode.equals(context.getString(R.string.wrong_code)), tag + " pairing error");
+        String actual = context.getString(R.string.connection_summary, 1, 2);
+        require(summary.equals(actual), tag + " summary: " + actual);
+        require(context.getString(R.string.volume_limit, 25).endsWith("25%"), tag + " volume");
+        require(context.getString(R.string.unpair_name, "A%2$s小明").contains("A%2$s小明"), tag + " name");
+    }
+
     private void clickText(String label) {
         for (int attempt = 0; attempt < 25; attempt++) {
             android.view.accessibility.AccessibilityNodeInfo root = getUiAutomation().getRootInActiveWindow();

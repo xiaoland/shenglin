@@ -252,5 +252,5 @@ precondition(recorder.status(for: "test").coverageSeconds == 0,
              "directory changes must not retain coverage from the previous archive")
 print("forensics retention: passed")
 SWIFT
-swiftc "$repo/Mac/AudioForensics.swift" "$work/stubs.swift" "$work/main.swift" -o "$work/test-forensics"
+swiftc "$repo/Shared/Localization.swift" "$repo/Mac/AudioForensics.swift" "$work/stubs.swift" "$work/main.swift" -o "$work/test-forensics"
 "$work/test-forensics" "$work/evidence"

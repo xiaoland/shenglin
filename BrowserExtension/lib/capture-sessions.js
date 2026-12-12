@@ -24,7 +24,7 @@ export class CaptureSessions {
     await Promise.all([...this.#sessions.keys()].map(id => this.release(id)));
   }
   targets(gain) {
-    if (!Number.isFinite(gain) || gain < 0 || gain > 1) throw Error('增益无效');
+    if (!Number.isFinite(gain) || gain < 0 || gain > 1) throw Error('invalidGain');
     for (const session of this.#sessions.values()) {
       session.expires = this.now() + 5000;
       session.target = gain;
@@ -36,7 +36,7 @@ export class CaptureSessions {
       .map(([id, s]) => this.release(id, s)));
   }
   async capture(id, streamId) {
-    if (!Number.isInteger(id) || !streamId) throw Error('捕获参数无效');
+    if (!Number.isInteger(id) || !streamId) throw Error('invalidCapture');
     const previous = this.#sessions.get(id);
     const session = {expires: this.now() + 5000, target: 1, active: false};
     this.#sessions.set(id, session);
@@ -56,7 +56,7 @@ export class CaptureSessions {
       session.stream.getAudioTracks().forEach(track => track.addEventListener('ended', ended, {once: true}));
       await context.resume();
       if (!current()) { await this.#dispose(session); return {active: false}; }
-      if (context.state !== 'running') throw Error('网页重放未运行');
+      if (context.state !== 'running') throw Error('playbackFailed');
       context.addEventListener('statechange', () => {
         if (context.state !== 'running') ended();
       });

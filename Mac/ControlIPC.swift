@@ -66,7 +66,7 @@ enum ControlIPC {
         let bytes = Array(path.utf8CString)
         guard bytes.count <= MemoryLayout.size(ofValue: address.sun_path) else {
             throw NSError(domain: "ShenglinIPC", code: 1,
-                          userInfo: [NSLocalizedDescriptionKey: "本机控制路径过长"])
+                          userInfo: [NSLocalizedDescriptionKey: L("Local control path too long")])
         }
         address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
         address.sun_family = sa_family_t(AF_UNIX)
@@ -76,14 +76,14 @@ enum ControlIPC {
 
     static func exchange(_ request: ControlRequest) throws -> ControlResponse {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { throw systemError("无法创建本机连接") }
+        guard fd >= 0 else { throw systemError(L("Could not create local connection")) }
         defer { close(fd) }
         var noSignal: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size))
         var timeout = timeval(tv_sec: request.command.hasPrefix("microphone.remote.") ? 25 : 3, tv_usec: 0)
         guard setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0,
               setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0 else {
-            throw systemError("无法设置本机控制超时")
+            throw systemError(L("Could not set local control timeout"))
         }
         var address = try address()
         let connected = withUnsafePointer(to: &address) {
@@ -91,7 +91,7 @@ enum ControlIPC {
                 connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
         }
-        guard connected == 0 else { throw systemError("菜单栏 App 未运行或本机控制入口不可用") }
+        guard connected == 0 else { throw systemError(L("Menu bar app is not running or local control is unavailable")) }
         let payload = try JSONEncoder().encode(request) + Data([10])
         try writeAll(payload, to: fd)
         shutdown(fd, SHUT_WR)
@@ -104,12 +104,12 @@ enum ControlIPC {
         var buffer = [UInt8](repeating: 0, count: 1024)
         while data.count < 65_536 {
             let count = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
-            if count < 0 { throw systemError("读取本机控制消息失败") }
+            if count < 0 { throw systemError(L("Could not read local control message")) }
             if count == 0 { break }
             data.append(contentsOf: buffer[..<count])
             if let newline = data.firstIndex(of: 10) { return data[..<newline] }
         }
-        throw error("本机控制消息不完整或过长")
+        throw error(L("Incomplete or oversized local control message"))
     }
 
     static func writeAll(_ data: Data, to fd: Int32) throws {
@@ -118,7 +118,7 @@ enum ControlIPC {
             var sent = 0
             while sent < bytes.count {
                 let count = write(fd, base.advanced(by: sent), bytes.count - sent)
-                guard count > 0 else { throw systemError("发送本机控制消息失败") }
+                guard count > 0 else { throw systemError(L("Could not send local control message")) }
                 sent += count
             }
         }
@@ -132,7 +132,7 @@ enum ControlIPC {
     private static func systemError(_ message: String) -> NSError {
         let code = errno
         return NSError(domain: NSPOSIXErrorDomain, code: Int(code),
-                       userInfo: [NSLocalizedDescriptionKey: "\(message)：\(String(cString: strerror(code)))"])
+                       userInfo: [NSLocalizedDescriptionKey: "\(message): \(String(cString: strerror(code)))"])
     }
 }
 

@@ -118,7 +118,7 @@ final class InputActivity {
 
     func poll() {
         guard let inputs = activeInputDevices() else {
-            unavailable("Core Audio 输入状态查询失败")
+            unavailable(L("Core Audio input query failed"))
             return
         }
         let current = Set(inputs.keys)
@@ -130,7 +130,7 @@ final class InputActivity {
             muted = try MuteStore.load()
             microphones = try MicrophoneStore.load()
         } catch {
-            unavailable("无法读取应用设置：\(error)")
+            unavailable(L("Could not read app settings: %@", error))
             return
         }
         let identities = Dictionary(uniqueKeysWithValues: current.map { ($0, sourceIdentities(pid: $0)) })
@@ -201,22 +201,22 @@ final class MicrophoneCapture {
                     let activeDevices = try devices.compactMap { device -> AudioObjectID? in
                         guard let id = ids[device.selector], !muted.contains(device.selector) else { return nil }
                         guard let running = audioProperty(id, kAudioDevicePropertyDeviceIsRunningSomewhere) else {
-                            throw MicrophoneProtocol.failure("无法读取 \(device.deviceName) 的使用状态")
+                            throw MicrophoneProtocol.failure(L("Could not determine whether %@ is in use", device.deviceName))
                         }
                         return running != 0 ? id : nil
                     }
                     try capture.update(activeDevices: activeDevices, group: devices, ids: ids)
                     if let error = capture.remoteError {
-                        problems.append("\(devices.map(\.name).joined(separator: "、"))：\(error)")
+                        problems.append("\(devices.map(\.name).joined(separator: ", ")): \(error)")
                     }
                 } catch {
                     capture.suspend()
-                    problems.append("\(devices.map(\.name).joined(separator: "、"))：\(error.localizedDescription)")
+                    problems.append("\(devices.map(\.name).joined(separator: ", ")): \(error.localizedDescription)")
                 }
                 AudioForensics.shared.performance(devices, capture: capture.diagnostics())
             }
             AudioForensics.shared.poll(microphones, ids: ids)
-            let problem = problems.isEmpty ? nil : "专用麦克风不可用：\(problems.joined(separator: "；"))"
+            let problem = problems.isEmpty ? nil : L("Dedicated microphone unavailable: %@", problems.joined(separator: " · "))
             if problem != error {
                 for device in microphones {
                     AudioForensics.shared.event(device.selector, problem == nil ? "capture-recovered" : "capture-error",

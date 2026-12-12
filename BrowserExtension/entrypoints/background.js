@@ -1,4 +1,5 @@
 export default defineBackground(() => {
+  const t = key => chrome.i18n.getMessage(key);
   const pages = new Map();
   let port, pendingReply = false, lastReply = 0, lastSent = 0, heartbeat, nativeError = '', gain;
   let connection = 'idle', idleTimer;
@@ -13,9 +14,11 @@ export default defineBackground(() => {
     if (!contexts.length) {
       if (message.command !== 'capture') return {active: false};
       await chrome.offscreen.createDocument({url: 'offscreen.html', reasons: ['USER_MEDIA'],
-        justification: '在浏览器内对用户授权的背景网页施加协调增益并重放，不传送音频。'});
+        justification: t('justification')});
     }
-    return chrome.runtime.sendMessage({...message, target: 'audio'});
+    const result = await chrome.runtime.sendMessage({...message, target: 'audio'});
+    if (result?.errorKey) throw Error(t(result.errorKey));
+    return result;
   }
   function connect() {
     if (port) return;
@@ -26,7 +29,7 @@ export default defineBackground(() => {
       pendingReply = false;
       if (!message.ok || !message.browser || message.browser.leaseSeconds !== 5 ||
           !Number.isFinite(message.browser.gain) || message.browser.gain < 0 || message.browser.gain > 1) {
-        nativeError = message.message || '本机策略不可用';
+        nativeError = message.message || t('unavailable');
         connection = 'unavailable'; gain = undefined;
         audio({command: 'release-all'}).catch(() => {}); return;
       }
@@ -35,7 +38,7 @@ export default defineBackground(() => {
     });
     current.onDisconnect.addListener(() => {
       if (port !== current) return;
-      nativeError = chrome.runtime.lastError?.message || '声邻连接已断开';
+      nativeError = chrome.runtime.lastError?.message || t('disconnected');
       connection = 'unavailable'; gain = undefined;
       port = undefined; pendingReply = false;
       audio({command: 'release-all'}).catch(() => {});
@@ -73,7 +76,7 @@ export default defineBackground(() => {
     }
     connect();
     if (pendingReply && Date.now() - lastSent > 5000) {
-      disconnectNative(); nativeError = '声邻响应超时，请检查 Mac App 是否正在运行。';
+      disconnectNative(); nativeError = t('timeout');
       connection = 'unavailable'; await audio({command: 'release-all'}); return;
     }
     if (!pendingReply && port) {
@@ -86,7 +89,7 @@ export default defineBackground(() => {
     await audio({command: 'release', tabId});
   }
   async function execute(message) {
-    if (!Number.isInteger(message.tabId)) throw Error('标签页无效');
+    if (!Number.isInteger(message.tabId)) throw Error(t('invalidTab'));
     const tabId = message.tabId;
     if (['status', 'retry'].includes(message.command)) {
       if (message.command === 'retry') disconnectNative();
@@ -112,15 +115,15 @@ export default defineBackground(() => {
         await chrome.scripting.executeScript({target: {tabId}, world: 'MAIN',
           func: () => window.postMessage({type: 'shenglin-input-stop'}, location.origin)});
       } catch (_) {}
-      await update(); return {...status(tabId), message: '此网页已结束参与'};
+      await update(); return {...status(tabId), message: t('removed')};
     }
-    if (!['conversation', 'background'].includes(message.command)) throw Error('操作无效');
-    if (!pages.has(tabId) && pages.size >= 64) throw Error('最多接入 64 个网页，请先结束一个网页的参与');
+    if (!['conversation', 'background'].includes(message.command)) throw Error(t('invalidAction'));
+    if (!pages.has(tabId) && pages.size >= 64) throw Error(t('limit'));
     const tab = await chrome.tabs.get(tabId), url = new URL(tab.url);
-    if (!['https:', 'http:'].includes(url.protocol)) throw Error('仅支持普通 HTTP/HTTPS 网页');
+    if (!['https:', 'http:'].includes(url.protocol)) throw Error(t('httpOnly'));
     if (message.command === 'conversation' && !(url.protocol === 'https:' && url.hostname === 'chatgpt.com') &&
         !(url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname)))
-      throw Error('首版通话输入观察以 ChatGPT Voice 为基准');
+      throw Error(t('voiceOnly'));
     const result = await chrome.scripting.executeScript({target: {tabId}, world: 'ISOLATED', func: () => true});
     const documentId = result[0].documentId;
     await remove(tabId);
@@ -132,14 +135,14 @@ export default defineBackground(() => {
         func: () => window.postMessage({type: 'shenglin-input-stop'}, location.origin)});
       const streamId = await chrome.tabCapture.getMediaStreamId({targetTabId: tabId});
       const capture = await audio({command: 'capture', tabId, streamId});
-      if (!capture.active) throw Error(capture.error || '网页捕获失败');
+      if (!capture.active) throw Error(capture.error || t('captureFailed'));
     }
     clearTimeout(idleTimer);
     pages.set(tabId, {documentId, origin: url.origin, role: message.command, input: message.command === 'conversation' ? 'unknown' : 'idle'});
     if (!heartbeat) heartbeat = setInterval(() => { pending = pending.then(update).catch(e => { nativeError = e.message; connection = 'unavailable'; gain = undefined; }); }, 1000);
     await update();
     return {...status(tabId), message: message.command === 'conversation' ?
-      '已授权通话网页。请随后开启 Voice；已有通话需结束后重新开启。' : '已授权背景网页；连接声邻后按 Mac 策略调音。'};
+      t('callReady') : t('backgroundReady')};
   }
   function status(tabId) {
     const fresh = lastReply && Date.now() - lastReply < 5000;

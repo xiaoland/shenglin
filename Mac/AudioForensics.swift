@@ -35,6 +35,7 @@ final class AudioForensics {
     private var lostDriver = [String: UInt64]()
     private var writeErrors = [String: Int]()
     private var warnings = [String: String]()
+    private var writeWarnings = [String: String]()
     private var previousMetrics = [String: [UInt64]]()
     private var previousClients = [String: [UInt64: [UInt64]]]()
     private typealias Coverage = [String: (firstBucket: Int, latestWrite: Date)]
@@ -140,9 +141,7 @@ final class AudioForensics {
         lastPrune = .distantPast
         pruneCandidates = nil
         if volumeID != nil {
-            for selector in warnings.filter({ $0.value.hasPrefix("诊断写盘失败：") }).keys {
-                warnings.removeValue(forKey: selector)
-            }
+            writeWarnings.removeAll()
         }
         for device in known.values { writeManifest(device) }
     }
@@ -164,7 +163,7 @@ final class AudioForensics {
                 droppedSourceBlocks: (lostSource[selector] ?? 0) + pending,
                 droppedDriverBlocks: lostDriver[selector] ?? 0,
                 writeErrors: writeErrors[selector] ?? 0,
-                warning: warnings[selector])
+                warning: writeWarnings[selector] ?? warnings[selector])
         }
     }
 
@@ -184,7 +183,7 @@ final class AudioForensics {
             self.dropLock.unlock()
             if dropped > 0 {
                 self.lostSource[selector, default: 0] += dropped
-                self.warnings[selector] = "上游取证队列发生丢弃"
+                self.warnings[selector] = L("Dropped audio in the source history queue")
                 self.writeEvent(selector, "source-trace-drop", ["blocks": dropped])
             }
             var batch = Data()
@@ -264,7 +263,7 @@ final class AudioForensics {
                 let files = try Self.scanInventory(in: self.directory).sizes.keys.sorted()
                 guard !files.isEmpty else {
                     throw NSError(domain: "Shenglin", code: 7,
-                        userInfo: [NSLocalizedDescriptionKey: "当前取证目录没有可导出的声邻记录"])
+                        userInfo: [NSLocalizedDescriptionKey: L("No Shenglin recordings to export in this folder")])
                 }
                 let work = try manager.url(for: .itemReplacementDirectory, in: .userDomainMask,
                     appropriateFor: destination, create: true)
@@ -287,7 +286,7 @@ final class AudioForensics {
                 process.waitUntilExit()
                 guard process.terminationStatus == 0 else {
                     throw NSError(domain: "Shenglin", code: Int(process.terminationStatus),
-                        userInfo: [NSLocalizedDescriptionKey: "诊断压缩失败"])
+                        userInfo: [NSLocalizedDescriptionKey: L("Could not compress diagnostics")])
                 }
                 if manager.fileExists(atPath: destination.path) {
                     _ = try manager.replaceItemAt(destination, withItemAt: archive)
@@ -323,19 +322,19 @@ final class AudioForensics {
         var size = UInt32(MemoryLayout<Unmanaged<CFData>?>.size)
         guard AudioObjectGetPropertyData(id, &address, 0, nil, &size, &value) == noErr,
               let data = value?.takeRetainedValue() as Data?, data.count >= 24 else {
-            warnings[device.selector] = "无法读取驱动音频取证流"
+            warnings[device.selector] = L("Could not read driver audio history")
             return
         }
         let magic = data.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }
         guard magic == 0x4e415452 else {
-            warnings[device.selector] = "驱动取证格式不匹配"
+            warnings[device.selector] = L("Incompatible driver audio history format")
             return
         }
         let lost = data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 8, as: UInt64.self) }
         let blocks = data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 16, as: UInt32.self) }
         if lost > 0 {
             lostDriver[device.selector, default: 0] += lost
-            warnings[device.selector] = "驱动取证流有 \(lostDriver[device.selector] ?? 0) 个块被覆盖"
+            warnings[device.selector] = L("Driver history blocks overwritten: %@", lostDriver[device.selector] ?? 0)
             writeEvent(device.selector, "driver-trace-overrun", ["blocks": lost])
         }
         let expected = data.withUnsafeBytes { bytes -> Int? in
@@ -354,7 +353,7 @@ final class AudioForensics {
         if expected == data.count {
             if blocks > 0 { write(data, selector: device.selector, stream: "hal-output") }
         } else {
-            warnings[device.selector] = "驱动取证数据不完整"
+            warnings[device.selector] = L("Incomplete driver history")
             writeEvent(device.selector, "driver-trace-invalid", [:])
         }
         var metricsAddress = AudioObjectPropertyAddress(mSelector: Self.metricsSelector,
@@ -491,7 +490,7 @@ final class AudioForensics {
 
     private func recordError(_ selector: String, _ error: Error) {
         writeErrors[selector, default: 0] += 1
-        warnings[selector] = "诊断写盘失败：\(error.localizedDescription)"
+        writeWarnings[selector] = L("Could not write diagnostics: %@", error.localizedDescription)
     }
 
     private func deviceDirectory(_ selector: String) -> URL {
@@ -511,7 +510,7 @@ final class AudioForensics {
     private func requireStorage() throws {
         guard let expected = storageVolumeID, Self.volumeID(at: directory) == expected else {
             throw NSError(domain: "Shenglin", code: 6,
-                userInfo: [NSLocalizedDescriptionKey: "诊断目录所在磁盘不可用或已更换；请重新选择取证目录"])
+                userInfo: [NSLocalizedDescriptionKey: L("Diagnostics disk missing or replaced. Choose the folder again.")])
         }
     }
 
@@ -713,7 +712,7 @@ final class AudioForensics {
             pruneCandidates = nil
         } else if pruneCandidates?.isEmpty == true {
             pruneCandidates = nil
-            for selector in known.keys { warnings[selector] = "诊断存储已达上限；请导出或更换存储位置" }
+            for selector in known.keys { warnings[selector] = L("Diagnostics storage full. Export or choose another location.") }
         } else {
             // Yield to the recording queue between batches.
             lastPrune = .distantPast

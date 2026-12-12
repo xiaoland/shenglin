@@ -23,7 +23,7 @@ def build():
     bindings = ROOT / "local/rust-bindings/swift"
     library = ROOT / "local/rust-target/aarch64-apple-darwin/release/libshenglin_core.a"
     common = ["swiftc", "-parse-as-library", "-I", bindings,
-              bindings / "ShenglinRust.swift", "Shared/Protocol.swift",
+              bindings / "ShenglinRust.swift", "Shared/Localization.swift", "Shared/Protocol.swift",
               "Shared/PairingProtocol.swift", "Shared/PeerState.swift", "Shared/WiFiPeer.swift"]
     run(*common, "scripts/test-android-interop.swift", library, "-lc++", "-o", OUTPUT / "swift-peer")
     run(*common, "Shared/WiFiPairing.swift", "Mac/BLEClient.swift",

@@ -19,7 +19,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 </dict></plist>
 PLIST
 swiftc -parse-as-library -I local/rust-bindings/swift local/rust-bindings/swift/ShenglinRust.swift \
-    Shared/Protocol.swift Shared/PeerState.swift Shared/PairingProtocol.swift Shared/WiFiPeer.swift Shared/WiFiPairing.swift \
+    Shared/Localization.swift Shared/Protocol.swift Shared/PeerState.swift Shared/PairingProtocol.swift Shared/WiFiPeer.swift Shared/WiFiPairing.swift \
     scripts/test-android-ble-peripheral.swift local/rust-target/aarch64-apple-darwin/release/libshenglin_core.a \
     -lc++ -o "$app/Contents/MacOS/ShenglinBLEProbe"
 codesign --force --sign - "$app"

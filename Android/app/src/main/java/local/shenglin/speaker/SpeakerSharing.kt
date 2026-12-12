@@ -1,5 +1,8 @@
 package local.shenglin.speaker
 
+import local.shenglin.R
+import local.shenglin.UiMessage
+import local.shenglin.errorText
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
@@ -20,21 +23,21 @@ import java.nio.ByteOrder
 import java.nio.channels.SocketChannel
 import java.util.concurrent.atomic.AtomicBoolean
 
-internal class SpeakerSharing(context: Context, private val changed: () -> Unit) : Closeable {
+internal class SpeakerSharing(private val context: Context, private val changed: () -> Unit) : Closeable {
     private val main = Handler(Looper.getMainLooper())
     private val power = context.getSystemService(PowerManager::class.java)
     private val server = PeerAudioServer(context, AudioKind.SPEAKER, ::report, ::serve)
     private val inUse = AtomicBoolean()
-    private var availability = "接收已关闭"
-    var status = availability
-        private set
+    private var availability = UiMessage(R.string.reception_off)
+    private var message = availability
+    val status get() = message.resolve(context)
 
     fun update(enabled: Boolean, address: InetAddress?, peers: List<AudioPeer>) {
         val waiting = when {
-            !enabled -> "接收已关闭"
-            address == null && peers.none { it.directAudioPort != null } -> "等待局域网连接"
-            peers.isEmpty() -> "请在设备详情中授权 Mac"
-            else -> "等待 Mac 投放"
+            !enabled -> UiMessage(R.string.reception_off)
+            address == null && peers.none { it.directAudioPort != null } -> UiMessage(R.string.waiting_lan)
+            peers.isEmpty() -> UiMessage(R.string.authorize_mac)
+            else -> UiMessage(R.string.waiting_for_mac)
         }
         if (waiting != availability) {
             availability = waiting
@@ -43,9 +46,10 @@ internal class SpeakerSharing(context: Context, private val changed: () -> Unit)
         server.update(address, if (enabled) peers else emptyList())
     }
 
-    private fun report(message: String) {
-        if (status != message) {
-            status = message
+    private fun report(reason: String) = report(UiMessage(R.string.speaker_error, listOf(reason)))
+    private fun report(value: UiMessage) {
+        if (message != value) {
+            message = value
             main.post(changed)
         }
     }
@@ -60,15 +64,15 @@ internal class SpeakerSharing(context: Context, private val changed: () -> Unit)
                         wire.respond(JSONObject().put("available", true))
                         return
                     }
-                    require(operation == "play") { "不支持的扬声器请求" }
-                    check(inUse.compareAndSet(false, true)) { "另一台 Mac 正在投放" }
+                    require(operation == "play") { context.getString(R.string.unsupported_speaker_request) }
+                    check(inUse.compareAndSet(false, true)) { context.getString(R.string.speaker_busy) }
                     try { play(peer, wire, channel) }
                     finally {
                         inUse.set(false)
                         main.post { if (!inUse.get()) report(availability) }
                     }
                 } catch (error: Exception) {
-                    if (channel.isOpen) wire.respond(JSONObject().put("error", error.message?.take(120) ?: "播放失败"))
+                    if (channel.isOpen) wire.respond(JSONObject().put("error", context.errorText(error, R.string.playback_failed).take(120)))
                 }
             }
         } catch (_: Exception) { /* 未认证的连接和断线直接关闭。 */ }
@@ -78,7 +82,7 @@ internal class SpeakerSharing(context: Context, private val changed: () -> Unit)
         val mask = AudioFormat.CHANNEL_OUT_STEREO
         val encoding = AudioFormat.ENCODING_PCM_FLOAT
         val min = AudioTrack.getMinBufferSize(SpeakerPcm.sampleRate, mask, encoding)
-        check(min > 0) { "设备不支持 48 kHz 立体声播放" }
+        check(min > 0) { context.getString(R.string.stereo_unsupported) }
         val wake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "shenglin:speaker")
         val track = AudioTrack.Builder()
             .setAudioFormat(AudioFormat.Builder().setSampleRate(SpeakerPcm.sampleRate).setChannelMask(mask).setEncoding(encoding).build())
@@ -87,12 +91,12 @@ internal class SpeakerSharing(context: Context, private val changed: () -> Unit)
             .setBufferSizeInBytes(maxOf(min, SpeakerPcm.packetBytes * 4))
             .build()
         try {
-            check(channel.isOpen && track.state == AudioTrack.STATE_INITIALIZED) { "媒体输出不可用" }
+            check(channel.isOpen && track.state == AudioTrack.STATE_INITIALIZED) { context.getString(R.string.output_unavailable) }
             wake.acquire()
             track.play()
-            check(track.playState == AudioTrack.PLAYSTATE_PLAYING) { "系统未允许播放音频" }
+            check(track.playState == AudioTrack.PLAYSTATE_PLAYING) { context.getString(R.string.playback_denied) }
             wire.respond(JSONObject().put("ready", true))
-            main.post { if (channel.isOpen) report("正在播放来自 ${peer.name} 的音频") }
+            main.post { if (channel.isOpen) report(UiMessage(R.string.playing_from, listOf(peer.name))) }
             val samples = FloatArray(SpeakerPcm.samplesPerPacket)
             var packets = 0
             while (channel.isOpen) {
@@ -100,9 +104,9 @@ internal class SpeakerSharing(context: Context, private val changed: () -> Unit)
                 val deadline = SystemClock.elapsedRealtime() + 300
                 var offset = 0
                 while (offset < samples.size) {
-                    check(channel.isOpen && SystemClock.elapsedRealtime() < deadline) { "远端播放缓冲已满或接收已停止" }
+                    check(channel.isOpen && SystemClock.elapsedRealtime() < deadline) { context.getString(R.string.playback_stopped) }
                     val written = track.write(samples, offset, samples.size - offset, AudioTrack.WRITE_NON_BLOCKING)
-                    check(written >= 0) { "系统音频播放失败：$written" }
+                    check(written >= 0) { context.getString(R.string.system_playback_failed, written) }
                     if (written == 0) Thread.sleep(4)
                     offset += written
                 }
@@ -130,11 +134,11 @@ internal object SpeakerPcm {
     const val acknowledgementInterval = 4
 
     fun decode(frame: ByteArray, destination: FloatArray) {
-        require(frame.size == packetBytes + 1 && frame[0] == 2.toByte()) { "扬声器音频包格式无效" }
+        require(frame.size == packetBytes + 1 && frame[0] == 2.toByte()) { "Invalid speaker audio packet format" }
         val bytes = ByteBuffer.wrap(frame, 1, packetBytes).order(ByteOrder.LITTLE_ENDIAN)
         for (index in destination.indices) {
             val sample = bytes.float
-            require(sample.isFinite()) { "扬声器音频包含无效样本" }
+            require(sample.isFinite()) { "Invalid sample in speaker audio" }
             destination[index] = sample
         }
     }

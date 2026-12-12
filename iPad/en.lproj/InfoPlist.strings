@@ -1,0 +1,5 @@
+"CFBundleName" = "Shenglin";
+"CFBundleDisplayName" = "Shenglin";
+"NSBluetoothAlwaysUsageDescription" = "Use Bluetooth to coordinate recording activity and media volume with paired devices.";
+"NSLocalNetworkUsageDescription" = "Find paired devices, coordinate volume, and stream audio between authorized devices on your local network.";
+"NSMicrophoneUsageDescription" = "Share the built-in microphone with paired devices you authorize.";

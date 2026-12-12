@@ -47,7 +47,7 @@ enum ExclusionStore {
 BrowserNativeHost.run()
 ''')
     host = directory / 'native-host'
-    subprocess.run(['swiftc', str(root / 'Mac/BrowserAdapter.swift'),
+    subprocess.run(['swiftc', root / 'Shared/Localization.swift', str(root / 'Mac/BrowserAdapter.swift'),
                     str(root / 'Mac/ControlIPC.swift'), str(source), '-o', str(host)], check=True)
     environment = dict(os.environ, SHENGLIN_TEST_DIRECTORY=temporary)
     process = subprocess.Popen([str(host), origin], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -72,7 +72,7 @@ BrowserNativeHost.run()
     try:
         send_snapshot()
         reply = read_reply()
-        assert reply['ok'] is False and '从应用程序打开声邻' in reply['message'], reply
+        assert reply['ok'] is False and reply['message'] == 'appUnavailable', reply
         assert reply.get('browser') is None
         assert process.poll() is None, 'Unavailable App must not terminate the native host.'
 

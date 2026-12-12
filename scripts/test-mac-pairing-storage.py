@@ -84,5 +84,5 @@ with tempfile.TemporaryDirectory(prefix="shenglin-mac-pairing-") as temporary:
     source = path / "main.swift"
     source.write_text(store + peer_types + probe)
     executable = path / "check"
-    subprocess.run(["swiftc", "-j1", str(source), "-o", str(executable)], check=True)
+    subprocess.run(["swiftc", root / 'Shared/Localization.swift', "-j1", str(source), "-o", str(executable)], check=True)
     subprocess.run([str(executable)], check=True)

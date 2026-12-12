@@ -45,7 +45,7 @@ pub fn capture(id: &str, mut consume: impl FnMut(Vec<u8>) -> Result<bool>) -> Re
     let dev = enumerator.get_device(id)?;
     ensure!(
         dev.get_direction() == Direction::Capture,
-        "设备不是麦克风输入"
+        tr!(not_input)
     );
     let mut client = dev.get_iaudioclient()?;
     let format = WaveFormat::new(32, 32, &SampleType::Float, 48000, 1, None);
@@ -113,7 +113,7 @@ impl SpeakerPlayback {
             },
         )?;
         let prefill = (client.get_buffer_size()? as usize).min(2 * SPEAKER_PACKET_FRAMES);
-        ensure!(prefill > 0, "默认播放设备未提供音频缓冲");
+        ensure!(prefill > 0, tr!(no_playback_buffer));
         let writer = client.get_audiorenderclient()?;
         Ok(Self {
             writer,
@@ -131,7 +131,7 @@ impl SpeakerPlayback {
             let frames = (self.client.get_available_space_in_frames()? as usize)
                 .min(pending.len() / STEREO_FRAME_BYTES);
             if frames == 0 {
-                ensure!(Instant::now() < deadline, "播放缓冲已满");
+                ensure!(Instant::now() < deadline, tr!(buffer_full));
                 std::thread::sleep(Duration::from_millis(4));
                 continue;
             }
@@ -162,13 +162,13 @@ impl Drop for SpeakerPlayback {
 pub fn speaker_pcm(packet: &[u8]) -> Result<&[u8]> {
     ensure!(
         packet.len() == 1 + SPEAKER_PACKET_FRAMES * STEREO_FRAME_BYTES && packet[0] == 2,
-        "扬声器音频包格式无效"
+        tr!(invalid_packet)
     );
     let data = &packet[1..];
     ensure!(
         data.chunks_exact(size_of::<f32>())
             .all(|sample| f32::from_le_bytes(sample.try_into().unwrap()).is_finite()),
-        "扬声器音频包含无效样本"
+        tr!(invalid_speaker_sample)
     );
     Ok(data)
 }
@@ -181,7 +181,7 @@ pub fn probe(id: &str, seconds: u64) -> Result<serde_json::Value> {
     capture(id, |data| {
         for bytes in data.chunks_exact(4) {
             let n = f32::from_le_bytes(bytes.try_into().unwrap());
-            ensure!(n.is_finite(), "非有限音频样本");
+            ensure!(n.is_finite(), tr!(invalid_sample));
             if n.abs() > 0.000001 {
                 nonzero += 1;
             }

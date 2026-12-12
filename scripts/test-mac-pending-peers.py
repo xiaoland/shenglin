@@ -187,5 +187,5 @@ with tempfile.TemporaryDirectory(prefix="mac-pending-peers-") as temp:
     harness = Path(temp) / "main.swift"
     binary = Path(temp) / "pending-peer-contracts"
     harness.write_text(swift)
-    subprocess.run(["swiftc", str(harness), "-o", str(binary)], check=True)
+    subprocess.run(["swiftc", ROOT / 'Shared/Localization.swift', str(harness), "-o", str(binary)], check=True)
     subprocess.run([str(binary)], check=True)

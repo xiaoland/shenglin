@@ -1,0 +1,5 @@
+"CFBundleName" = "声邻";
+"CFBundleDisplayName" = "声邻";
+"NSBluetoothAlwaysUsageDescription" = "通过蓝牙与已配对设备协调录音状态和媒体音量。";
+"NSLocalNetworkUsageDescription" = "在局域网内发现已配对设备、协调音量，并在已授权设备间传送音频。";
+"NSMicrophoneUsageDescription" = "将内置麦克风共享给你授权的已配对设备。";

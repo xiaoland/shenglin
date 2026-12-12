@@ -17,14 +17,14 @@ struct MacPeerDisplay: Identifiable, Equatable {
     let bleAuthenticated: Bool
     var connected: Bool { authenticated || bleAuthenticated }
     var link: String {
-        if authenticated && bleAuthenticated { return "蓝牙与局域网已认证" }
-        if bleAuthenticated { return "蓝牙已认证" }
-        return authenticated ? "局域网已认证" : "未连接"
+        if authenticated && bleAuthenticated { return L("Bluetooth and LAN verified") }
+        if bleAuthenticated { return L("Bluetooth verified") }
+        return authenticated ? L("LAN verified") : L("Disconnected")
     }
     var status: String {
-        if pending { return "\(name)：正在验证新配对" }
-        if requiresBLE { return "\(name)：等待蓝牙近距验证" }
-        return "\(name)：\(link) · \(spaceAllowed ? (connected ? "允许协同" : "短断连宽限") : "等待空间条件")"
+        if pending { return L("%@: verifying new pairing", name) }
+        if requiresBLE { return L("%@: waiting for Bluetooth proximity verification", name) }
+        return "\(name) · \(link) · \(spaceAllowed ? (connected ? L("Coordination allowed") : L("Reconnection grace period")) : L("Waiting for proximity requirements"))"
     }
 }
 
@@ -50,9 +50,9 @@ struct PeerDisplay: Identifiable, Equatable {
     var supportsAudio = true
 
     var summary: String {
-        if pending { return "正在验证配对" }
-        if spaceAllowed { return connected ? "可协同" : "短断连宽限" }
-        return connected ? "等待空间条件" : "等待连接"
+        if pending { return L("Verifying pairing") }
+        if spaceAllowed { return connected ? L("Ready") : L("Reconnection grace period") }
+        return connected ? L("Waiting for proximity requirements") : L("Waiting to connect")
     }
 }
 
@@ -61,7 +61,7 @@ struct PeerDisplay: Identifiable, Equatable {
     let key: Data
     var name: String
     var peripheralID: UUID?
-    var connectionState = BLEConnectionState.message("正在连接")
+    var connectionState = BLEConnectionState.message(L("Connecting"))
     var bleReachable = false
     var wifiVerified = false
     var wifiEvidence = false
@@ -93,7 +93,7 @@ struct PeerDisplay: Identifiable, Equatable {
     let iPadInstallation = IPadInstallationModel()
     @Published private(set) var speakerStatus = ""
     @Published private(set) var speakerDriverReady = false
-    @Published private(set) var lastAction = "尚无音量操作"
+    @Published private(set) var lastAction = L("No volume changes yet")
     @Published private(set) var lastAckSequence: UInt64?
     @Published private(set) var sources = [SourceCandidate]()
     @Published private(set) var sourceActivityUnknown = false
@@ -121,10 +121,10 @@ struct PeerDisplay: Identifiable, Equatable {
     @Published var macTarget = 0.0
     @Published private(set) var localDuckingEnabled: Bool
     @Published var localDuckingTarget: Double
-    @Published private(set) var outputStatus = "应用输出保持原状"
+    @Published private(set) var outputStatus = L("App volume unchanged")
     @Published private(set) var outputNotice: String?
-    @Published private(set) var protectedOutputStatus = "暂无受保护的原生输入应用"
-    @Published private(set) var browserStatus = "尚未接入网页；浏览器录音请通过扩展参与"
+    @Published private(set) var protectedOutputStatus = L("No native input apps protected")
+    @Published private(set) var browserStatus = L("No tabs connected. Use the extension for browser recording.")
     @Published private(set) var networkScope: NetworkScope
     @Published private(set) var spaceMode: SpaceMode
     @Published private(set) var nearbyMacs = [NearbyMac]()
@@ -140,6 +140,7 @@ struct PeerDisplay: Identifiable, Equatable {
     @Published var macPairCodeInput = ""
     @Published var showPairing = false
     @Published var errorMessage = ""
+    private var microphoneUpdateError: String?
     @Published private(set) var enabled: Bool
 
     private let preferences = MacPreferences.defaults
@@ -203,7 +204,7 @@ struct PeerDisplay: Identifiable, Equatable {
     }
     var connection: String {
         let statuses = padPeerDisplays.map(\.status) + macPeerDisplays.map(\.status)
-        return statuses.isEmpty ? "尚未配对设备" : statuses.joined(separator: "；")
+        return statuses.isEmpty ? L("No devices paired") : statuses.joined(separator: " · ")
     }
     var isConnected: Bool { padPeerDisplays.contains(where: \.connected) || directMacCount > 0 }
     private func nativePIDs(_ pids: Set<pid_t>) -> Set<pid_t> {
@@ -216,21 +217,21 @@ struct PeerDisplay: Identifiable, Equatable {
         (input?.participatingPIDs.allSatisfy { !sourceIdentities(pid: $0).isEmpty } ?? true)) }
     var localInputActive: Bool { !nativePIDs(input?.localDemandPIDs ?? []).isEmpty || browser.needsQuiet }
     var coordinationStatus: String {
-        if !enabled { return "自动协同已暂停" }
+        if !enabled { return L("Auto Coordination paused") }
         let peers = peerDisplays.filter { !$0.pending }
         let ready = peers.filter { $0.connected && $0.spaceAllowed }.count
-        if ready > 0 { return "\(ready) 台设备可协同" }
-        if pairingPendingActivation { return "正在验证新配对" }
-        if peers.isEmpty { return localDuckingEnabled ? "本机协同已开启" : "尚未添加设备" }
-        if peers.contains(where: \.spaceAllowed) { return "设备短断连宽限" }
-        return peers.contains(where: \.connected) ? "等待空间条件" : "等待设备连接"
+        if ready > 0 { return L("Devices ready: %@", ready) }
+        if pairingPendingActivation { return L("Verifying new pairing") }
+        if peers.isEmpty { return localDuckingEnabled ? L("Local Coordination is on") : L("No devices added") }
+        if peers.contains(where: \.spaceAllowed) { return L("Waiting for devices to reconnect") }
+        return peers.contains(where: \.connected) ? L("Waiting for proximity requirements") : L("Waiting for devices to connect")
     }
     var inputError: String? {
         inputState.error ?? microphoneAgentError
     }
     var spaceStatus: String {
         let allowed = padPeerDisplays.filter(\.spaceAllowed).count + macPeerAllowed.count
-        return "\(allowed) / \(padPeerDisplays.count + macPeerCount) 台设备满足空间条件"
+        return L("Devices meeting proximity requirements: %@ / %@", allowed, padPeerDisplays.count + macPeerCount)
     }
 
     var iconName: String {
@@ -268,9 +269,9 @@ struct PeerDisplay: Identifiable, Equatable {
         checkMicrophoneService(registerIfNeeded: true)
         do {
             controlServer = try ControlServer { [weak self] request in
-                await self?.handleControl(request) ?? ControlResponse(ok: false, message: "应用正在退出", status: nil)
+                await self?.handleControl(request) ?? ControlResponse(ok: false, message: L("App is quitting"), status: nil)
             }
-        } catch { errorMessage = "本机控制入口不可用：\(error.localizedDescription)" }
+        } catch { errorMessage = L("Local control unavailable: %@", error.localizedDescription) }
         refreshSources()
         refreshPhysicalInputNames()
         var devicesProperty = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices,
@@ -312,7 +313,7 @@ struct PeerDisplay: Identifiable, Equatable {
                 var pending: MacCredentials.Pending?
                 var pendingError: String?
                 do { pending = try MacCredentials.pendingPairing(excluding: peers) }
-                catch { pendingError = "无法读取待激活配对：\(error.localizedDescription)" }
+                catch { pendingError = L("Could not read pending pairing: %@", error.localizedDescription) }
                 await self?.loadedKeys(peers, pending: pending, errorMessage: pendingError, generation: generation)
             } catch {
                 await self?.startupFailed(error.localizedDescription, generation: generation)
@@ -331,7 +332,7 @@ struct PeerDisplay: Identifiable, Equatable {
             pendingExpiresAt = pending.expiresAt
             pendingPadName = pending.name
             pendingPadPeripheralID = pending.peripheralID
-            pairingStatus = "正在验证上次的新配对"
+            pairingStatus = L("Verifying the last pairing")
             if let peer = try? PairedPeer(key: pending.key,
                                           name: PeerName.display(pending.name, fallback: "iPad"),
                                           platform: .ipad, localRole: .initiator,
@@ -351,12 +352,12 @@ struct PeerDisplay: Identifiable, Equatable {
 
     private func refreshPadDisplays() {
         let displays: [PadPeerDisplay] = padSessions.values.map { session in
-            let link = session.bleReachable ? "蓝牙已认证" : session.wifiVerified ? "局域网已认证" : session.connectionState.text
+            let link = session.bleReachable ? L("Bluetooth verified") : session.wifiVerified ? L("LAN verified") : session.connectionState.text
             let space = session.spaceAllowed
-                ? (session.bleReachable || session.wifiVerified ? "允许协同" : "短断连宽限")
-                : "等待空间条件"
+                ? (session.bleReachable || session.wifiVerified ? L("Coordination allowed") : L("Reconnection grace period"))
+                : L("Waiting for proximity requirements")
             return PadPeerDisplay(id: session.id, name: session.name,
-                                  status: "\(session.name)：\(link) · \(space)",
+                                  status: "\(session.name) · \(link) · \(space)",
                                   link: link,
                                   connected: session.bleReachable || session.wifiVerified,
                                   spaceAllowed: session.spaceAllowed, target: session.target,
@@ -406,7 +407,7 @@ struct PeerDisplay: Identifiable, Equatable {
                     do {
                         try MacCredentials.updatePadPeripheralID(session.key, peripheralID: peripheralID)
                         session.peripheralID = peripheralID
-                    } catch { self.errorMessage = "无法保存设备标识：\(error.localizedDescription)" }
+                    } catch { self.errorMessage = L("Could not save device ID: %@", error.localizedDescription) }
                 }
             }, onPeerName: { [weak self, weak session] name in
                 Task { @MainActor [weak self, weak session] in
@@ -438,7 +439,7 @@ struct PeerDisplay: Identifiable, Equatable {
                 self.refreshPadSpace(session)
             }, onIssue: { [unowned self, unowned session] issue in
                 session.wifiIssue = issue
-                if let issue { self.errorMessage = "\(session.name) 局域网：\(issue)" }
+                if let issue { self.errorMessage = L("%@ LAN: %@", session.name, issue) }
             })
         session.wifiPeer?.start()
         publishLocalDemand()
@@ -449,14 +450,14 @@ struct PeerDisplay: Identifiable, Equatable {
             if pendingKey == session.key { pendingPadName = name }
             else { try MacCredentials.updatePeerName(session.key, name: name) }
             session.name = name
-            lastAction = "\(name) 设备名称已更新"
+            lastAction = L("Updated device name for %@", name)
             refreshPadDisplays()
-        } catch { errorMessage = "无法保存设备名称：\(error.localizedDescription)" }
+        } catch { errorMessage = L("Could not save device name: %@", error.localizedDescription) }
     }
 
     func audioPeer(_ id: String) throws -> PairedPeer {
         guard let peer = try MacCredentials.peers().first(where: { sourceID(for: $0.key) == id }) else {
-            throw audioFailure("设备已解除配对")
+            throw audioFailure(L("Device has been unpaired"))
         }
         return peer
     }
@@ -465,7 +466,7 @@ struct PeerDisplay: Identifiable, Equatable {
         guard !pendingMacIDs.contains(id), pendingKey.map({ sourceID(for: $0) }) != id,
               let key = savedMacPeers.first(where: { sourceID(for: $0.key) == id })?.key ?? padSessions[id]?.key else { return }
         do { try MacCredentials.removePeer(key) }
-        catch { errorMessage = "无法取消配对：\(error.localizedDescription)"; return }
+        catch { errorMessage = L("Could not unpair: %@", error.localizedDescription); return }
         // Persist first: a Keychain failure must leave the live relationship intact.
         savedMacPeers.removeAll { $0.key == key }
         removePadSession(for: key)
@@ -482,7 +483,7 @@ struct PeerDisplay: Identifiable, Equatable {
         macPeerCount = savedMacPeers.count - pendingMacIDs.count
         directMacCount = macPeerVerified.count
         refreshMacPeerSpaces()
-        lastAction = "已取消配对"
+        lastAction = L("Unpaired")
     }
 
     private func removePadSession(for key: Data) {
@@ -510,10 +511,10 @@ struct PeerDisplay: Identifiable, Equatable {
                 preferences.set(confirmedName, forKey: "pairedPadName")
                 padSessions[sourceID(for: key)]?.name = confirmedName
                 refreshPadDisplays()
-                pairingStatus = "配对完成，\(confirmedName) 已接受新密钥"
+                pairingStatus = L("Paired. %@ accepted the new key.", confirmedName)
                 showPairing = false
             } catch {
-                errorMessage = "iPad 已接受新配对，但 Mac 保存失败：\(error.localizedDescription)"
+                errorMessage = L("iPad accepted the pairing but this Mac could not save it: %@", error.localizedDescription)
                 pairingStatus = errorMessage
             }
         }
@@ -547,7 +548,7 @@ struct PeerDisplay: Identifiable, Equatable {
             pendingMacIDs = Set(pending.map { sourceID(for: $0.key) })
             peers = try MacCredentials.peers().filter { $0.platform == .mac || $0.transport == .wifiDirect } + pending
         } catch {
-            errorMessage = "无法读取配对：\(error.localizedDescription)"
+            errorMessage = L("Could not read pairing: %@", error.localizedDescription)
             return
         }
         savedMacPeers = peers
@@ -573,7 +574,7 @@ struct PeerDisplay: Identifiable, Equatable {
                     try MacCredentials.updatePeerName(peer.key, name: name)
                     self.savedMacPeers[index].name = name
                     self.refreshMacPeerSpaces()
-                } catch { self.errorMessage = "无法保存设备名称：\(error.localizedDescription)" }
+                } catch { self.errorMessage = L("Could not save device name: %@", error.localizedDescription) }
             }, receiveUpdate: { [unowned self] update in
                 (self.receivePeerState(update, key: peer.key, expectedOrigin: remoteOrigin,
                                        allowed: self.macPeerAllowed.contains(source)), nil)
@@ -587,7 +588,7 @@ struct PeerDisplay: Identifiable, Equatable {
                             self.pendingMacIDs.remove(source)
                             self.macPeerCount += 1
                             self.startDirectBLEPeer(peer)
-                        } catch { self.errorMessage = "无法保存已验证设备：\(error.localizedDescription)" }
+                        } catch { self.errorMessage = L("Could not save verified device: %@", error.localizedDescription) }
                     }
                 }
                 else { self.macPeerVerified.remove(source) }
@@ -600,7 +601,7 @@ struct PeerDisplay: Identifiable, Equatable {
                 else { self.macPeerWiFiEvidence.remove(source) }
                 self.refreshMacPeerSpaces()
             }, onIssue: { [unowned self] issue in
-                if let issue { self.macPairStatus = "\(peer.name) 链路：\(issue)" }
+                if let issue { self.macPairStatus = L("%@ connection: %@", peer.name, issue) }
             })
             macWifiPeers[source] = link
             link.start()
@@ -639,7 +640,7 @@ struct PeerDisplay: Identifiable, Equatable {
                     do {
                         try MacCredentials.updatePadPeripheralID(peer.key, peripheralID: peripheralID)
                         self.savedMacPeers[index].peripheralID = peripheralID
-                    } catch { self.errorMessage = "无法保存蓝牙设备标识：\(error.localizedDescription)" }
+                    } catch { self.errorMessage = L("Could not save Bluetooth device ID: %@", error.localizedDescription) }
                 }
             })
         directBLEPeers[source] = client
@@ -673,7 +674,7 @@ struct PeerDisplay: Identifiable, Equatable {
             }
             directMacCount = macPeerVerified.count
             refreshMacPeerSpaces()
-        } catch { errorMessage = "无法检查待验证配对：\(error.localizedDescription)" }
+        } catch { errorMessage = L("Could not check pending pairing: %@", error.localizedDescription) }
     }
 
     private func refreshMacPeerSpaces() {
@@ -773,7 +774,7 @@ struct PeerDisplay: Identifiable, Equatable {
         guard change.ended else { return }
         persistPeerLedger()
         updateOutputQuiet()
-        lastAction = change.manualAtEnd ? "保留了你手动调整的 Mac 音量" : "远端请求超时，Mac 音量正在恢复"
+        lastAction = change.manualAtEnd ? L("Kept your Mac volume setting") : L("Remote request timed out. Restoring Mac volume.")
     }
 
     func setEnabled(_ value: Bool) {
@@ -851,16 +852,16 @@ struct PeerDisplay: Identifiable, Equatable {
                 peerLedger.takeOver(at: now)
                 persistPeerLedger()
             }
-            if !wasManual { lastAction = "已解除本轮应用衰减，保留手动音量" }
+            if !wasManual { lastAction = L("Stopped lowering apps for this session. Keeping your volume setting.") }
         }
         let result = localOutput.update(action, protected: input?.protectedIdentities ?? [], inputKnown: outputInputKnown)
         let nextStatus = localOutput.status
         if outputStatus != nextStatus { outputStatus = nextStatus }
         let nextNotice: String?
         switch result {
-        case "preservedManual": nextNotice = "已保留手动音量，本轮不再降低。"
-        case "outputUnsupported": nextNotice = "部分应用暂时无法降低音量。"
-        case "unknown": nextNotice = "输入状态未知，暂时保持原音量。"
+        case "preservedManual": nextNotice = L("Kept your volume setting. No more adjustments this session.")
+        case "outputUnsupported": nextNotice = L("Some apps cannot be turned down right now.")
+        case "unknown": nextNotice = L("Input status unknown. Keeping volume unchanged.")
         default: nextNotice = nil
         }
         if outputNotice != nextNotice { outputNotice = nextNotice }
@@ -868,7 +869,7 @@ struct PeerDisplay: Identifiable, Equatable {
             let identities = sourceIdentities(pid: pid)
             return sources.first { identities.contains($0.selector) }?.name ?? NSRunningApplication(processIdentifier: pid)?.localizedName
         }).sorted()
-        let nextProtected = protectedNames.isEmpty ? "暂无受保护的原生输入应用" : "保留输出：\(protectedNames.joined(separator: "、"))"
+        let nextProtected = protectedNames.isEmpty ? L("No native input apps protected") : L("Protected audio: %@", protectedNames.joined(separator: ", "))
         if protectedOutputStatus != nextProtected { protectedOutputStatus = nextProtected }
         let nextBrowser = browser.summary
         if browserStatus != nextBrowser { browserStatus = nextBrowser }
@@ -880,7 +881,7 @@ struct PeerDisplay: Identifiable, Equatable {
         do {
             let folder = try BrowserNativeHost.install()
             NSWorkspace.shared.activateFileViewerSelecting([folder])
-            lastAction = "已安装本机连接。请在 Helium 扩展管理页加载显示的 extension 文件夹。"
+            lastAction = L("Native host installed. Load the displayed extension folder on the Helium extensions page.")
         } catch { errorMessage = error.localizedDescription }
     }
 
@@ -893,7 +894,7 @@ struct PeerDisplay: Identifiable, Equatable {
             let next = try availableSources(active: active ?? [])
             if sources != next { sources = next }
         }
-        catch { errorMessage = "无法列出应用：\(error.localizedDescription)" }
+        catch { errorMessage = L("Could not list apps: %@", error.localizedDescription) }
         refreshMicrophoneAgentStatus()
     }
 
@@ -921,7 +922,7 @@ struct PeerDisplay: Identifiable, Equatable {
                     try service.register()
                     return service.status == .enabled
                 }
-            } catch { errorMessage = "后台麦克风服务无法启动：\(error.localizedDescription)" }
+            } catch { errorMessage = L("Could not start the background microphone service: %@", error.localizedDescription) }
         }
     }
 
@@ -934,7 +935,7 @@ struct PeerDisplay: Identifiable, Equatable {
         let driverReady = RemoteSpeaker.driver != nil
         if speakerDriverReady != driverReady { speakerDriverReady = driverReady }
         let speakerMessage = status?.speaker ?? (microphoneServiceEnabled == false
-            ? "请在系统设置中允许声邻在后台运行" : "暂时无法读取后台服务状态")
+            ? L("Allow Shenglin to run in the background in System Settings") : L("Background service status unavailable"))
         if speakerMessage != speakerStatus { speakerStatus = speakerMessage }
         let forensics = status?.forensics ?? [:]
         if forensicStatuses != forensics { forensicStatuses = forensics }
@@ -943,7 +944,7 @@ struct PeerDisplay: Identifiable, Equatable {
         else if let status { error = status.error }
         else {
             error = microphoneServiceEnabled == false
-                ? "请在系统设置中允许声邻后台麦克风服务" : "暂时无法读取后台麦克风服务状态"
+                ? L("Allow the Shenglin microphone service in System Settings") : L("Background microphone service status unavailable")
         }
         if microphoneAgentError != error { microphoneAgentError = error }
     }
@@ -959,7 +960,7 @@ struct PeerDisplay: Identifiable, Equatable {
             input?.poll()
             return true
         } catch {
-            errorMessage = "无法保存排除设置：\(error.localizedDescription)"
+            errorMessage = L("Could not save exclusions: %@", error.localizedDescription)
             return false
         }
     }
@@ -976,15 +977,15 @@ struct PeerDisplay: Identifiable, Equatable {
                 muteFeedback?.play()
             }
         }
-        catch { errorMessage = "无法读取麦克风静音设置：\(error.localizedDescription)" }
+        catch { errorMessage = L("Could not read microphone mute settings: %@", error.localizedDescription) }
     }
 
     var sharedShortcutStatus: String? {
-        if microphoneShortcuts.isEmpty { return "共享模式已选定；录入快捷键后才开始监听。" }
+        if microphoneShortcuts.isEmpty { return L("Shared mode selected. Listening starts after you set a shortcut.") }
         if sharedShortcutActive {
-            return "共享模式运行中：macOS 会交付所有按键按下事件；声邻只处理已配置组合，不记录其他按键。"
+            return L("Shared mode is on. macOS sends all key presses. Shenglin handles configured shortcuts only and does not record other keys.")
         }
-        return shortcutMessage.isEmpty ? "共享快捷键尚未启用，请重新检查授权。" : nil
+        return shortcutMessage.isEmpty ? L("Shared shortcuts are off. Check access again.") : nil
     }
 
     func setSharedShortcutEnabled(_ value: Bool) {
@@ -1008,7 +1009,7 @@ struct PeerDisplay: Identifiable, Equatable {
             try HotKeyStore.save(saved)
             microphoneShortcuts = saved
             activateMicrophoneShortcuts()
-        } catch { shortcutMessage = "无法恢复麦克风快捷键：\(error.localizedDescription)" }
+        } catch { shortcutMessage = L("Could not restore microphone shortcuts: %@", error.localizedDescription) }
     }
 
     private func activateMicrophoneShortcuts() {
@@ -1022,24 +1023,24 @@ struct PeerDisplay: Identifiable, Equatable {
             }
             for (selector, shortcut) in microphoneShortcuts {
                 do { try manager.register(shortcut, for: selector) }
-                catch { shortcutMessage = "\(selector) 的快捷键无法启用：\(error.localizedDescription)" }
+                catch { shortcutMessage = L("Could not enable shortcut for %@: %@", selector, error.localizedDescription) }
             }
             hotKeys = manager
             sharedShortcutActive = manager.usesPassiveTap
-        } catch { shortcutMessage = "快捷键未启用：\(error.localizedDescription)" }
+        } catch { shortcutMessage = L("Shortcut disabled: %@", error.localizedDescription) }
     }
 
     func recordShortcut(for source: SourceCandidate) {
         cancelShortcutRecording()
         recordingShortcutFor = source.selector
-        shortcutMessage = "请按至少两个修饰键（⌃、⌥、⌘）和一个字母或数字；Esc 取消。"
+        shortcutMessage = L("Press at least two modifiers (⌃, ⌥, ⌘) and a letter or digit. Press Esc to cancel.")
         NSApp.activate(ignoringOtherApps: true)
         shortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, self.recordingShortcutFor == source.selector else { return event }
             if event.keyCode == 53 { self.cancelShortcutRecording(); return nil }
             guard !event.isARepeat else { return nil }
             guard let shortcut = MicrophoneHotKey(event: event) else {
-                self.shortcutMessage = "组合不可用：请用至少两个修饰键加字母或数字，避开系统保留键。"
+                self.shortcutMessage = L("Use at least two modifiers and a letter or digit. Avoid system shortcuts.")
                 return nil
             }
             self.setShortcut(shortcut, for: source.selector)
@@ -1057,7 +1058,7 @@ struct PeerDisplay: Identifiable, Equatable {
     private func setShortcut(_ shortcut: MicrophoneHotKey, for selector: String) {
         guard !microphoneShortcuts.contains(where: { $0.key != selector &&
             $0.value.keyCode == shortcut.keyCode && $0.value.modifiers == shortcut.modifiers }) else {
-            shortcutMessage = "该组合已分配给另一台专用麦克风。"
+            shortcutMessage = L("Another dedicated microphone already uses this shortcut.")
             return
         }
         do {
@@ -1068,7 +1069,7 @@ struct PeerDisplay: Identifiable, Equatable {
             cancelShortcutRecording()
             activateMicrophoneShortcuts()
         } catch {
-            shortcutMessage = "无法设置快捷键：\(error.localizedDescription)"
+            shortcutMessage = L("Could not set shortcut: %@", error.localizedDescription)
         }
     }
 
@@ -1080,14 +1081,14 @@ struct PeerDisplay: Identifiable, Equatable {
             microphoneShortcuts = updated
             if recordingShortcutFor == selector { cancelShortcutRecording() }
             activateMicrophoneShortcuts()
-        } catch { shortcutMessage = "无法清除快捷键：\(error.localizedDescription)" }
+        } catch { shortcutMessage = L("Could not clear shortcut: %@", error.localizedDescription) }
     }
 
     private func setMuted(_ selector: String, add: Bool) -> Bool {
         do {
             guard try MicrophoneStore.load().contains(where: { $0.selector == selector }) else {
                 throw NSError(domain: "Shenglin", code: 1,
-                    userInfo: [NSLocalizedDescriptionKey: "请先为该应用添加专用麦克风"])
+                    userInfo: [NSLocalizedDescriptionKey: L("Add a dedicated microphone for this app first")])
             }
             try MuteStore.change(selector, add: add)
             AudioForensics.shared.event(selector, "mute-changed", ["muted": add])
@@ -1095,7 +1096,7 @@ struct PeerDisplay: Identifiable, Equatable {
             input?.poll()
             return true
         } catch {
-            errorMessage = "无法保存麦克风静音设置：\(error.localizedDescription)"
+            errorMessage = L("Could not save microphone mute settings: %@", error.localizedDescription)
             return false
         }
     }
@@ -1110,19 +1111,19 @@ struct PeerDisplay: Identifiable, Equatable {
                 !pendingMacIDs.contains(sourceID(for: $0.key)) && MicrophoneProtocol.peerID($0) == remote.peerID
             }?.name ?? padSessions.values.first {
                 $0.key != pendingKey && serviceName(key: $0.key) == remote.peerID
-            }?.name ?? (peerNamesAvailable ? "已解除配对的设备" : "暂时无法读取设备名称")
-            return "远端：\(name) · 48000 Hz / 单声道"
+            }?.name ?? (peerNamesAvailable ? L("Unpaired device") : L("Device name unavailable"))
+            return L("Remote: %@ · 48000 Hz / mono", name)
         }
         let name = device.sourceUID.flatMap { physicalInputNames[$0] }
-            ?? (device.sourceUID == nil ? "系统默认输入（旧设备）" : "上游已断开")
-        return "上游：\(name) · \(device.outputSampleRate) Hz / \(device.outputChannels) 声道"
+            ?? (device.sourceUID == nil ? L("System default input (legacy)") : L("Source disconnected"))
+        return L("Source: %@ · %@ Hz / channels: %@", name, device.outputSampleRate, device.outputChannels)
     }
 
     @discardableResult func setMicrophoneGain(_ selector: String, gain: Float) -> Bool {
         do {
             var devices = try MicrophoneStore.load()
             guard let index = devices.firstIndex(where: { $0.selector == selector && $0.remoteSource != nil }) else {
-                throw MicrophoneProtocol.failure("远端麦克风不存在")
+                throw MicrophoneProtocol.failure(L("Remote microphone not found"))
             }
             devices[index].gain = gain == 1 ? nil : gain
             try MicrophoneStore.save(devices)
@@ -1130,15 +1131,15 @@ struct PeerDisplay: Identifiable, Equatable {
             refreshSources()
             return true
         } catch {
-            errorMessage = "无法保存输入增益：\(error.localizedDescription)"
+            errorMessage = L("Could not save input gain: %@", error.localizedDescription)
             return false
         }
     }
 
     func changeMicrophoneSource(_ source: SourceCandidate) {
         guard !sourceActivityUnknown && !source.microphoneInUse else {
-            errorMessage = sourceActivityUnknown ? "无法确认麦克风是否正在使用，暂不能切换上游。"
-                : "请先结束使用 \(source.microphoneName ?? source.name) 的录音，再切换上游。"
+            errorMessage = sourceActivityUnknown ? L("Cannot switch sources while microphone use is unknown.")
+                : L("Stop recording with %@ before switching sources.", source.microphoneName ?? source.name)
             return
         }
         guard let selected = choosePhysicalSource() else { return }
@@ -1146,10 +1147,10 @@ struct PeerDisplay: Identifiable, Equatable {
     }
 
     func forensicDescription(for selector: String) -> String {
-        guard let status = forensicStatuses[selector] else { return "暂时无法读取音频取证状态" }
+        guard let status = forensicStatuses[selector] else { return L("Audio history status unavailable") }
         let minutes = status.coverageSeconds / 60
         let seconds = status.coverageSeconds % 60
-        return "取证回看 \(minutes)分\(seconds)秒 · 上游丢块 \(status.droppedSourceBlocks) · 驱动丢块 \(status.droppedDriverBlocks) · 写盘错误 \(status.writeErrors)"
+        return L("History: %@ min %@ s · Dropped blocks: %@ at source, %@ at driver · Write errors: %@", minutes, seconds, status.droppedSourceBlocks, status.droppedDriverBlocks, status.writeErrors)
     }
 
     func forensicWarning(for selector: String) -> String? {
@@ -1160,45 +1161,45 @@ struct PeerDisplay: Identifiable, Equatable {
 
     func markForensics(_ source: SourceCandidate) {
         AudioForensics.shared.mark(source.selector)
-        diagnosticMessage = "已标记 \(source.name) 的现场；取证会持续自动记录。"
+        diagnosticMessage = L("Marked an event for %@. Recording continues automatically.", source.name)
     }
 
     func chooseForensicLocation() {
         guard !sourceActivityUnknown && !sources.contains(where: { $0.microphoneInUse }) else {
-            diagnosticMessage = sourceActivityUnknown ? "无法确认麦克风是否正在使用，暂不能更换取证目录。"
-                : "请先结束专用麦克风录音，再更换取证目录。"
+            diagnosticMessage = sourceActivityUnknown ? L("Cannot change the diagnostics folder while microphone use is unknown.")
+                : L("Stop recording with dedicated microphones before changing the diagnostics folder.")
             return
         }
         let panel = NSOpenPanel()
-        panel.message = "选择原始音频取证存储目录；可使用外挂 SSD"
+        panel.message = L("Choose a folder for raw audio. You can use an external SSD.")
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
         NSApp.activate(ignoringOtherApps: true)
         guard panel.runModal() == .OK, let url = panel.url else { return }
         AudioForensics.shared.setLocation(url)
-        diagnosticMessage = "后续取证将写入 \(url.path)；旧目录内容保留。"
+        diagnosticMessage = L("New recordings will go to %@. Existing files will stay in the previous folder.", url.path)
     }
 
     func setForensicLimitGB(_ value: Int) {
         AudioForensics.shared.setLimitGB(value)
-        diagnosticMessage = "取证存储上限已设为 \(value) GB。"
+        diagnosticMessage = L("Storage limit set to %@ GB.", value)
     }
 
     func exportForensics() {
         guard !sourceActivityUnknown && !sources.contains(where: { $0.microphoneInUse }) else {
-            diagnosticMessage = sourceActivityUnknown ? "无法确认麦克风是否正在使用，暂不能导出诊断包。"
-                : "请先结束专用麦克风录音，再导出一致的诊断包；取证数据会自动保存。"
+            diagnosticMessage = sourceActivityUnknown ? L("Cannot export diagnostics while microphone use is unknown.")
+                : L("Stop recording with dedicated microphones before exporting diagnostics. Audio history is saved automatically.")
             return
         }
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "Shenglin-Diagnostics.zip"
         NSApp.activate(ignoringOtherApps: true)
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        diagnosticMessage = "正在导出本地诊断包…"
+        diagnosticMessage = L("Exporting diagnostics…")
         AudioForensics.shared.export(to: url) { [weak self] error in
             Task { @MainActor [weak self] in
-                self?.diagnosticMessage = error.map { "导出失败：\($0.localizedDescription)" } ?? "诊断包已保存到 \(url.path)"
+                self?.diagnosticMessage = error.map { L("Export failed: %@", $0.localizedDescription) } ?? L("Diagnostics saved to %@", url.path)
             }
         }
     }
@@ -1206,20 +1207,20 @@ struct PeerDisplay: Identifiable, Equatable {
     private func choosePhysicalSource() -> PhysicalInputSource? {
         let sources = PhysicalInputSource.available()
         guard !sources.isEmpty else {
-            errorMessage = "没有可用的单声道或双声道物理麦克风。"
+            errorMessage = L("No mono or stereo hardware microphones available.")
             return nil
         }
         let alert = NSAlert()
-        alert.messageText = "选择物理上游麦克风"
-        alert.informativeText = "虚拟设备创建时采用所选输入的采样率与声道数；切换不同格式的上游会重建虚拟设备。"
+        alert.messageText = L("Select a Physical Microphone")
+        alert.informativeText = L("The virtual device uses the selected input’s sample rate and channel count. Switching to a different format recreates the virtual device.")
         let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 320, height: 28))
         for source in sources {
-            picker.addItem(withTitle: "\(source.name) · \(source.sampleRate) Hz / \(source.channels) 声道\(source.isDefault ? " · 当前默认" : "")")
+            picker.addItem(withTitle: L("%@ · %@ Hz / channels: %@%@", source.name, source.sampleRate, source.channels, source.isDefault ? L(" · Current default") : ""))
         }
         picker.selectItem(at: sources.firstIndex(where: \.isDefault) ?? 0)
         alert.accessoryView = picker
-        alert.addButton(withTitle: "选择")
-        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: L("Select"))
+        alert.addButton(withTitle: L("Cancel"))
         NSApp.activate(ignoringOtherApps: true)
         return alert.runModal() == .alertFirstButtonReturn ? sources[picker.indexOfSelectedItem] : nil
     }
@@ -1229,7 +1230,7 @@ struct PeerDisplay: Identifiable, Equatable {
         do {
             guard selector.hasPrefix("bundle:"), VirtualMicrophone.pluginID != nil else {
                 throw NSError(domain: "Shenglin", code: 1,
-                    userInfo: [NSLocalizedDescriptionKey: "需要新版驱动和有效的应用 bundle ID"])
+                    userInfo: [NSLocalizedDescriptionKey: L("A newer driver and a valid app bundle ID are required")])
             }
             var devices = try MicrophoneStore.load()
             if add {
@@ -1239,7 +1240,7 @@ struct PeerDisplay: Identifiable, Equatable {
                         if let id = VirtualMicrophone.deviceID(uid: devices[old].uid),
                            (activeInputPIDs(on: id)?.isEmpty != true) {
                             throw NSError(domain: "Shenglin", code: 2,
-                                userInfo: [NSLocalizedDescriptionKey: "请先停止使用该专用麦克风，再切换上游"])
+                                userInfo: [NSLocalizedDescriptionKey: L("Stop using this dedicated microphone before changing sources")])
                         }
                         devices[old] = DedicatedMicrophone(bundle: String(selector.dropFirst(7)), name: name,
                             sourceUID: source.id, sampleRate: source.sampleRate, channels: source.channels)
@@ -1249,14 +1250,14 @@ struct PeerDisplay: Identifiable, Equatable {
                     }
                 } else if !devices.contains(where: { $0.selector == selector }) {
                     throw NSError(domain: "Shenglin", code: 2,
-                        userInfo: [NSLocalizedDescriptionKey: "请先连接并选择物理上游麦克风"])
+                        userInfo: [NSLocalizedDescriptionKey: L("Connect and select a physical microphone first")])
                 }
             } else {
                 if let existing = devices.first(where: { $0.selector == selector }),
                    let id = VirtualMicrophone.deviceID(uid: existing.uid) {
                     guard let clients = activeInputPIDs(on: id), clients.isEmpty else {
                         throw NSError(domain: "Shenglin", code: 2,
-                            userInfo: [NSLocalizedDescriptionKey: "请先停止使用该专用麦克风，再移除设备"])
+                            userInfo: [NSLocalizedDescriptionKey: L("Stop using this dedicated microphone before removing it")])
                     }
                 }
                 devices.removeAll { $0.selector == selector }
@@ -1266,10 +1267,12 @@ struct PeerDisplay: Identifiable, Equatable {
             if !add { clearShortcut(for: selector) }
             input?.poll()
             refreshSources()
-            if errorMessage.hasPrefix("无法更新专用麦克风：") { errorMessage = "" }
+            if errorMessage == microphoneUpdateError { errorMessage = "" }
+            microphoneUpdateError = nil
             return true
         } catch {
-            errorMessage = "无法更新专用麦克风：\(error.localizedDescription)"
+            errorMessage = L("Could not update dedicated microphone: %@", error.localizedDescription)
+            microphoneUpdateError = errorMessage
             return false
         }
     }
@@ -1281,25 +1284,25 @@ struct PeerDisplay: Identifiable, Equatable {
             for device in devices {
                 if let id = VirtualMicrophone.deviceID(uid: device.uid) {
                     guard let users = activeInputPIDs(on: id), users.isEmpty else {
-                        driverInstallStatus = "请先停止使用专用麦克风，再安装驱动。"
+                        driverInstallStatus = L("Stop using dedicated microphones before installing the driver.")
                         return
                     }
                 }
             }
         } catch {
-            driverInstallStatus = "无法核对专用麦克风状态：\(error.localizedDescription)"
+            driverInstallStatus = L("Could not check dedicated microphone status: %@", error.localizedDescription)
             return
         }
         guard let helper = Bundle.main.url(forResource: "install-mac-driver", withExtension: "sh"),
               Bundle.main.url(forResource: "ShenglinDriver", withExtension: "driver") != nil else {
-            driverInstallStatus = "应用未包含已签名驱动，请重新构建 声邻。"
+            driverInstallStatus = L("Signed driver missing. Rebuild Shenglin.")
             return
         }
         let path = helper.path.replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
         let script = "do shell script (\"/bin/sh \" & quoted form of \"\(path)\") with administrator privileges"
         driverInstalling = true
-        driverInstallStatus = "等待 macOS 管理员认证…"
+        driverInstallStatus = L("Waiting for macOS administrator authentication…")
         NSApp.activate(ignoringOtherApps: true)
         Task { [weak self] in
             let result = await Task.detached(priority: .userInitiated) { () -> String? in
@@ -1318,7 +1321,7 @@ struct PeerDisplay: Identifiable, Equatable {
             }.value
             guard let self else { return }
             self.driverInstalling = false
-            self.driverInstallStatus = result == nil ? "驱动已安装，音频服务正在恢复。" : "驱动安装未完成：\(result!)"
+            self.driverInstallStatus = result == nil ? L("Driver installed. Audio services are restarting.") : L("Driver installation incomplete: %@", result!)
             try? await Task.sleep(nanoseconds: 2_000_000_000)
             self.refreshSources()
         }
@@ -1326,7 +1329,7 @@ struct PeerDisplay: Identifiable, Equatable {
 
     func addApp(_ url: URL, microphone: Bool) {
         guard let bundle = Bundle(url: url)?.bundleIdentifier else {
-            errorMessage = "所选应用没有可用的 bundle ID"
+            errorMessage = L("The selected app has no usable bundle ID")
             return
         }
         if microphone {
@@ -1340,7 +1343,7 @@ struct PeerDisplay: Identifiable, Equatable {
     func beginPairing() {
         if pendingKey != nil {
             do { try MacCredentials.clearPendingPairing() }
-            catch { errorMessage = "无法清除上次待激活配对：\(error.localizedDescription)"; return }
+            catch { errorMessage = L("Could not clear the previous pending pairing: %@", error.localizedDescription); return }
             if let pendingKey { removePadSession(for: pendingKey) }
             pendingKey = nil
             pendingExpiresAt = nil
@@ -1356,7 +1359,7 @@ struct PeerDisplay: Identifiable, Equatable {
         pairingAwaitingCode = false
         pairingPadName = ""
         pairingActive = true
-        pairingStatus = "正在查找附近的 iPad"
+        pairingStatus = L("Searching for nearby iPads")
         errorMessage = ""
         pairClient = PairClient(onDevices: { [weak self] devices in
             guard let self, self.pairingGeneration == generation else { return }
@@ -1384,12 +1387,12 @@ struct PeerDisplay: Identifiable, Equatable {
                 self.pendingExpiresAt = deadline
                 self.pendingPadName = name
                 self.pendingPadPeripheralID = peripheralID
-                self.pairingStatus = "验证码已通过，正在验证新密钥"
+                self.pairingStatus = L("Code verified. Checking the new key.")
                 self.startPadPeer(try PairedPeer(key: key, name: name, platform: .ipad,
                                                  localRole: .initiator, peripheralID: peripheralID))
             } catch {
                 self.restorePreviousPairing()
-                self.errorMessage = "无法保存新配对：\(error.localizedDescription)"
+                self.errorMessage = L("Could not save new pairing: %@", error.localizedDescription)
             }
         }, onFailure: { [weak self] message in
             guard let self, self.pairingGeneration == generation else { return }
@@ -1437,7 +1440,7 @@ struct PeerDisplay: Identifiable, Equatable {
     }
     @discardableResult func submitPairingCode(_ code: String) -> Bool {
         guard pairingAwaitingCode, let pairClient else {
-            pairingStatus = "请先选择处于配对模式的 iPad"
+            pairingStatus = L("Select an iPad in pairing mode first")
             return false
         }
         do {
@@ -1460,7 +1463,7 @@ struct PeerDisplay: Identifiable, Equatable {
         pairingAwaitingCode = false
         if pendingKey != nil {
             do { try MacCredentials.clearPendingPairing() }
-            catch { errorMessage = "无法取消待激活配对：\(error.localizedDescription)" }
+            catch { errorMessage = L("Could not cancel pending pairing: %@", error.localizedDescription) }
         }
         restorePreviousPairing()
         showPairing = false
@@ -1480,11 +1483,11 @@ struct PeerDisplay: Identifiable, Equatable {
             })
             macPairServer = server
             macPairCode = server.code
-            macPairStatus = "在另一台设备输入此验证码，有效期 2 分钟"
+            macPairStatus = L("Enter this code on the other device within two minutes")
             try server.start()
         } catch {
             cancelMacPairing()
-            macPairStatus = "无法开始设备配对：\(error.localizedDescription)"
+            macPairStatus = L("Could not start device pairing: %@", error.localizedDescription)
         }
     }
 
@@ -1499,7 +1502,7 @@ struct PeerDisplay: Identifiable, Equatable {
             if status == .expired { self?.cancelMacPairing() }
         }, onReadyForCode: { [weak self] in
             self?.macPairAwaitingCode = true
-            self?.macPairStatus = "请输入另一台设备显示的验证码"
+            self?.macPairStatus = L("Enter the code shown on the other device")
         }, onComplete: { [weak self] peer in
             try MacCredentials.stageMacPeer(peer)
             self?.startMacPeers()
@@ -1547,14 +1550,14 @@ struct PeerDisplay: Identifiable, Equatable {
     private func expirePendingPairing() {
         guard let pendingExpiresAt, Date() >= pendingExpiresAt else { return }
         do { try MacCredentials.clearPendingPairing() }
-        catch { errorMessage = "无法清除过期配对：\(error.localizedDescription)"; return }
+        catch { errorMessage = L("Could not clear expired pairing: %@", error.localizedDescription); return }
         if let pendingKey { removePadSession(for: pendingKey) }
         pendingKey = nil
         self.pendingExpiresAt = nil
         pendingPadName = nil
         pendingPadPeripheralID = nil
         restorePreviousPairing()
-        errorMessage = "新配对未能连接 iPad，旧配对已保留；请重新配对。"
+        errorMessage = L("Could not connect to the iPad. The previous pairing was kept. Pair again.")
     }
 
     private func controlStatus() -> ControlStatus {
@@ -1599,29 +1602,29 @@ struct PeerDisplay: Identifiable, Equatable {
                     return ControlResponse(ok: true, message: nil, status: nil, mounts: try MicrophoneStore.load().filter { $0.remoteSource != nil })
                 case "microphone.remote.gain":
                     guard let selector = request.value, let gain = request.gain else {
-                        throw MicrophoneProtocol.failure("缺少挂载标识或输入增益")
+                        throw MicrophoneProtocol.failure(L("Missing mount ID or input gain"))
                     }
                     guard setMicrophoneGain(selector, gain: gain) else {
                         throw MicrophoneProtocol.failure(errorMessage)
                     }
-                    return ControlResponse(ok: true, message: "输入增益已保存", status: nil)
+                    return ControlResponse(ok: true, message: L("Input gain saved"), status: nil)
                 case "microphone.remote.sources", "microphone.remote.mount":
-                    guard let id = request.value else { throw MicrophoneProtocol.failure("缺少 peer ID") }
+                    guard let id = request.value else { throw MicrophoneProtocol.failure(L("Missing peer ID")) }
                     let peer = try RemoteMicrophoneMount.peer(id)
                     let sources = try await Task.detached { try MicrophoneProtocol.sources(peer: peer) }.value
                     if request.command == "microphone.remote.sources" {
                         return ControlResponse(ok: true, message: nil, status: nil, microphones: sources)
                     }
-                    guard let source = sources.first(where: { $0.id == request.sourceID }) else { throw MicrophoneProtocol.failure("对端未授权该输入设备") }
+                    guard let source = sources.first(where: { $0.id == request.sourceID }) else { throw MicrophoneProtocol.failure(L("The other device has not granted access to this input")) }
                     let device = try RemoteMicrophoneMount.add(peerID: id, microphone: source)
                     refreshSources()
                     return ControlResponse(ok: true, message: nil, status: nil, mounts: [device])
                 case "microphone.remote.unmount":
-                    guard let selector = request.value else { throw MicrophoneProtocol.failure("缺少挂载标识") }
+                    guard let selector = request.value else { throw MicrophoneProtocol.failure(L("Missing mount ID")) }
                     try RemoteMicrophoneMount.remove(selector)
                     clearShortcut(for: selector); input?.poll(); refreshSources()
-                    return ControlResponse(ok: true, message: "远端麦克风已移除", status: nil)
-                default: throw MicrophoneProtocol.failure("未知麦克风操作")
+                    return ControlResponse(ok: true, message: L("Remote microphone removed"), status: nil)
+                default: throw MicrophoneProtocol.failure(L("Unknown microphone operation"))
                 }
             } catch { return ControlResponse(ok: false, message: error.localizedDescription, status: nil) }
         }
@@ -1641,7 +1644,7 @@ struct PeerDisplay: Identifiable, Equatable {
         case "driver.install": installDriver()
         case "microphone.agent.stop":
             do { try await performServiceOperation { try MicrophoneAgentStatus.service.unregister() } }
-            catch { problem = "无法停止后台麦克风服务：\(error.localizedDescription)" }
+            catch { problem = L("Could not stop the background microphone service: %@", error.localizedDescription) }
         case "pair.start":
             beginPairing()
             if !pairingActive { problem = errorMessage }
@@ -1649,33 +1652,33 @@ struct PeerDisplay: Identifiable, Equatable {
         case "pair.choose":
             if let value = request.value, let id = UUID(uuidString: value),
                nearbyPads.contains(where: { $0.id == id }), pairingActive { choosePad(id) }
-            else { problem = "设备不在当前扫描列表或配对未启动" }
+            else { problem = L("Device not in scan results or pairing not started") }
         case "pair.code":
             if let value = request.value, !submitPairingCode(value) { problem = pairingStatus }
-            else if request.value == nil { problem = "请输入 6 位验证码" }
+            else if request.value == nil { problem = L("Enter the 6-digit code") }
         case "enabled.on": setEnabled(true)
         case "enabled.off": setEnabled(false)
         case "exclude.add", "exclude.remove":
             if let value = request.value, let selector = ExclusionStore.normalized(value) {
                 if !setExcluded(selector, add: request.command == "exclude.add") { problem = errorMessage }
-            } else { problem = "应用标识无效" }
+            } else { problem = L("Invalid app ID") }
         case "mute.add", "mute.remove":
             if let value = request.value, let selector = ExclusionStore.normalized(value) {
                 if !setMuted(selector, add: request.command == "mute.add") { problem = errorMessage }
-            } else { problem = "应用标识无效" }
+            } else { problem = L("Invalid app ID") }
         case "microphone.add", "microphone.remove":
             if let value = request.value, let selector = ExclusionStore.normalized(value), selector.hasPrefix("bundle:") {
                 let name = sources.first(where: { $0.selector == selector })?.name ?? String(selector.dropFirst(7))
                 if !setMicrophone(selector, name: name, add: request.command == "microphone.add") { problem = errorMessage }
-            } else { problem = "请输入应用 bundle ID" }
+            } else { problem = L("Enter the app bundle ID") }
         case "target.set":
             if let value = request.value, let split = value.lastIndex(of: ":"),
                let number = Double(value[value.index(after: split)...]), (0...0.5).contains(number),
                let session = padSessions[String(value[..<split])] {
                 setPadTarget(session.id, value: number)
                 padTargetEditChanged(session.id, false)
-            } else { problem = "请提供已配对设备 ID 和 0 到 0.5 的目标音量" }
-        default: problem = "未知命令"
+            } else { problem = L("Specify a paired device ID and a target volume from 0 to 0.5") }
+        default: problem = L("Unknown command")
         }
         return ControlResponse(ok: problem == nil, message: problem, status: controlStatus())
     }
@@ -1712,9 +1715,9 @@ struct PeerDisplay: Identifiable, Equatable {
                     return service.status == .enabled
                 }
                 if enabled == true && !loginEnabled {
-                    errorMessage = "登录启动需要在系统设置的“登录项”中批准。"
+                    errorMessage = L("Approve Open at Login in System Settings → Login Items.")
                 }
-            } catch { errorMessage = "无法更改登录启动：\(error.localizedDescription)" }
+            } catch { errorMessage = L("Could not change login settings: %@", error.localizedDescription) }
         }
     }
 

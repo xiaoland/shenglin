@@ -1,5 +1,7 @@
 package local.shenglin.ble
 
+import local.shenglin.R
+import local.shenglin.errorText
 import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.*
@@ -38,7 +40,7 @@ class BlePeers(context: Context, private val listener: Listener) {
         private val key = key.clone()
 
         init {
-            require(key.size == 32 && (localRole == "initiator" || localRole == "responder")) { "无效配对关系" }
+            require(key.size == 32 && (localRole == "initiator" || localRole == "responder")) { "Invalid pairing" }
             BleProtocol.central(platform, localRole)
         }
 
@@ -84,7 +86,7 @@ class BlePeers(context: Context, private val listener: Listener) {
     }
 
     private fun assertMain() {
-        check(Looper.myLooper() == Looper.getMainLooper()) { "BLE 必须在主线程调用" }
+        check(Looper.myLooper() == Looper.getMainLooper()) { "BLE requires the main thread" }
     }
 
     fun setPeers(values: List<Peer>) {
@@ -153,7 +155,7 @@ class BlePeers(context: Context, private val listener: Listener) {
         stopRuntime()
         if (!started || peers.isEmpty()) return
         if (!permissions()) {
-            issue("蓝牙权限未授予，近距条件尚未验证")
+            issue(context.getString(R.string.bluetooth_denied))
             return
         }
         val manager = context.getSystemService(BluetoothManager::class.java)
@@ -161,7 +163,7 @@ class BlePeers(context: Context, private val listener: Listener) {
         try {
             val bluetooth = adapter
             if (bluetooth == null || !bluetooth.isEnabled) {
-                issue("蓝牙未开启，近距条件尚未验证")
+                issue(context.getString(R.string.bluetooth_off))
                 return
             }
             val needCentral = peers.values.any { BleProtocol.central(it.platform, it.localRole) }
@@ -169,9 +171,9 @@ class BlePeers(context: Context, private val listener: Listener) {
             if (needCentral) startScan()
             if (needPeripheral && manager != null) startServer(manager)
         } catch (error: SecurityException) {
-            issue("蓝牙启动失败：${error.message}")
+            issue(context.getString(R.string.bluetooth_start_failed, context.errorText(error)))
         } catch (error: IllegalStateException) {
-            issue("蓝牙启动失败：${error.message}")
+            issue(context.getString(R.string.bluetooth_start_failed, context.errorText(error)))
         }
     }
 
@@ -245,7 +247,7 @@ class BlePeers(context: Context, private val listener: Listener) {
         scanner = adapter?.bluetoothLeScanner
         val activeScanner = scanner
         if (activeScanner == null) {
-            issue("此设备无法扫描蓝牙设备")
+            issue(context.getString(R.string.no_scan))
             return
         }
         val generation = epoch
@@ -255,7 +257,7 @@ class BlePeers(context: Context, private val listener: Listener) {
             }
 
             override fun onScanFailed(code: Int) {
-                main.post { if (generation == epoch) issue("蓝牙扫描失败：$code") }
+                main.post { if (generation == epoch) issue(context.getString(R.string.scan_failed, code)) }
             }
         }
         activeScanner.startScan(
@@ -276,17 +278,17 @@ class BlePeers(context: Context, private val listener: Listener) {
                 return
             }
         } catch (_: SecurityException) {
-            issue("蓝牙连接权限不可用")
+            issue(context.getString(R.string.connect_denied))
         }
     }
 
     private fun encode(value: JSONObject): ByteArray = value.toString().toByteArray(StandardCharsets.UTF_8).also {
-        require(it.size <= BleProtocol.MAX_VALUE) { "蓝牙消息超过 512 字节" }
+        require(it.size <= BleProtocol.MAX_VALUE) { context.getString(R.string.ble_too_large) }
     }
 
     @Throws(JSONException::class)
     private fun decode(value: ByteArray?): JSONObject {
-        if (value == null || value.isEmpty() || value.size > BleProtocol.MAX_VALUE) throw JSONException("蓝牙消息长度无效")
+        if (value == null || value.isEmpty() || value.size > BleProtocol.MAX_VALUE) throw JSONException(context.getString(R.string.ble_invalid_length))
         return JSONObject(String(value, StandardCharsets.UTF_8))
     }
 
@@ -412,10 +414,10 @@ class BlePeers(context: Context, private val listener: Listener) {
             try {
                 pumpOperation()
             } catch (error: SecurityException) {
-                issue("蓝牙操作不可用：${error.message}")
+                issue(context.getString(R.string.ble_unavailable, context.errorText(error)))
                 close()
             } catch (error: IllegalStateException) {
-                issue("蓝牙操作不可用：${error.message}")
+                issue(context.getString(R.string.ble_unavailable, context.errorText(error)))
                 close()
             }
         }
@@ -472,7 +474,7 @@ class BlePeers(context: Context, private val listener: Listener) {
                 proof.sent(update)
                 write(STATE_WRITE, encode(Wire.json(update)))
             } catch (error: Exception) {
-                issue("蓝牙状态发送失败：${error.message}")
+                issue(context.getString(R.string.ble_send_failed, context.errorText(error)))
                 close()
             }
         }
@@ -544,7 +546,7 @@ class BlePeers(context: Context, private val listener: Listener) {
         advertiser = adapter?.bluetoothLeAdvertiser
         val activeAdvertiser = advertiser
         if (activeAdvertiser == null) {
-            issue("此设备不支持蓝牙外设广播，部分设备无法验证近距条件")
+            issue(context.getString(R.string.no_advertising))
             return
         }
         val generation = epoch
@@ -554,14 +556,14 @@ class BlePeers(context: Context, private val listener: Listener) {
                     if (generation == epoch && server != null) try {
                         action()
                     } catch (_: SecurityException) {
-                        issue("蓝牙权限不可用")
+                        issue(context.getString(R.string.ble_permission))
                     }
                 }
             }
 
             override fun onServiceAdded(status: Int, service: BluetoothGattService) = post {
                 if (status != BluetoothGatt.GATT_SUCCESS) {
-                    issue("蓝牙服务注册失败：$status")
+                    issue(context.getString(R.string.ble_register_failed, status))
                     return@post
                 }
                 advertise(generation)
@@ -651,7 +653,7 @@ class BlePeers(context: Context, private val listener: Listener) {
         server = manager.openGattServer(context, callback)
         val activeServer = server
         if (activeServer == null) {
-            issue("无法创建蓝牙外设服务")
+            issue(context.getString(R.string.create_peripheral_failed))
             return
         }
         val service = BluetoothGattService(SERVICE, BluetoothGattService.SERVICE_TYPE_PRIMARY)
@@ -661,7 +663,7 @@ class BlePeers(context: Context, private val listener: Listener) {
         stateCharacteristic = readable(PEER_STATE)
         service.addCharacteristic(ackCharacteristic)
         service.addCharacteristic(stateCharacteristic)
-        if (!activeServer.addService(service)) issue("无法注册蓝牙外设服务")
+        if (!activeServer.addService(service)) issue(context.getString(R.string.register_peripheral_failed))
     }
 
     private fun readable(id: UUID) = BluetoothGattCharacteristic(
@@ -682,7 +684,7 @@ class BlePeers(context: Context, private val listener: Listener) {
             override fun onStartFailure(code: Int) {
                 main.post {
                     if (generation == epoch && advertiseCallback === callback && started && server != null)
-                        issue("蓝牙广播失败：$code")
+                        issue(context.getString(R.string.advertising_failed, code))
                 }
             }
         }
@@ -694,9 +696,9 @@ class BlePeers(context: Context, private val listener: Listener) {
                 callback,
             )
         } catch (_: SecurityException) {
-            if (generation == epoch && advertiseCallback === callback) issue("蓝牙广播权限不可用")
+            if (generation == epoch && advertiseCallback === callback) issue(context.getString(R.string.advertise_denied))
         } catch (_: IllegalStateException) {
-            if (generation == epoch && advertiseCallback === callback) issue("无法启动蓝牙广播")
+            if (generation == epoch && advertiseCallback === callback) issue(context.getString(R.string.advertise_failed))
         }
     }
 
@@ -708,8 +710,8 @@ class BlePeers(context: Context, private val listener: Listener) {
         val previous = advertiseCallback
         if (previous != null) {
             try { activeAdvertiser.stopAdvertising(previous) }
-            catch (_: SecurityException) { issue("蓝牙广播权限不可用"); return }
-            catch (_: IllegalStateException) { issue("无法重启蓝牙广播"); return }
+            catch (_: SecurityException) { issue(context.getString(R.string.advertise_denied)); return }
+            catch (_: IllegalStateException) { issue(context.getString(R.string.advertise_restart_failed)); return }
         }
         advertiseCallback = null
         if (started && generation == epoch && server != null) advertise(generation)
@@ -719,7 +721,7 @@ class BlePeers(context: Context, private val listener: Listener) {
         try {
             server?.sendResponse(device, request, status, offset, value)
         } catch (_: SecurityException) {
-            issue("蓝牙响应权限不可用")
+            issue(context.getString(R.string.response_denied))
         }
     }
 
@@ -733,7 +735,7 @@ class BlePeers(context: Context, private val listener: Listener) {
         try {
             if (offset == 0) {
                 val value = (if (id == STATE_ACK) peripheral.ack else if (started) localState(peripheral) else peripheral.outgoing)
-                    ?: throw IllegalArgumentException("尚无状态")
+                    ?: throw IllegalArgumentException(context.getString(R.string.no_status))
                 peripheral.snapshots[id] = value
             }
             val bytes = BleProtocol.slice(peripheral.snapshots[id], offset, peripheral.mtu)
@@ -797,7 +799,7 @@ class BlePeers(context: Context, private val listener: Listener) {
                 return BluetoothGatt.GATT_SUCCESS
             }
         } catch (error: Exception) {
-            issue("蓝牙消息处理失败：${error.message}")
+            issue(context.getString(R.string.ble_processing_failed, context.errorText(error)))
         }
         return BluetoothGatt.GATT_FAILURE
     }
@@ -815,7 +817,7 @@ class BlePeers(context: Context, private val listener: Listener) {
         try {
             notifyValue(peripheral, stateCharacteristic, localState(peripheral))
         } catch (error: Exception) {
-            issue("蓝牙状态发布失败：${error.message}")
+            issue(context.getString(R.string.ble_publish_failed, context.errorText(error)))
         }
     }
 
@@ -852,7 +854,7 @@ class BlePeers(context: Context, private val listener: Listener) {
         } catch (_: SecurityException) {
             notifying = false
             notifications.clear()
-            issue("蓝牙通知权限不可用")
+            issue(context.getString(R.string.notification_denied))
         }
         if (!notifying) notifyNext()
     }

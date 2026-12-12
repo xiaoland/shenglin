@@ -11,25 +11,25 @@ struct RemoteMicrophonePanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("挂载远端麦克风").font(.title2)
-            Picker("已配对设备", selection: $selected) {
-                Text("选择设备").tag("")
+            Text(L("Mount Remote Microphone")).font(.title2)
+            Picker(L("Paired devices"), selection: $selected) {
+                Text(L("Select a device")).tag("")
                 ForEach(peers, id: \.key) { peer in
-                    Text("\(peer.name)（\(peer.platform.displayName)）").tag(MicrophoneProtocol.peerID(peer))
+                    Text("\(peer.name) (\(peer.platform.displayName))").tag(MicrophoneProtocol.peerID(peer))
                 }
             }.disabled(loading)
-            Button(loading ? "正在连接…" : "读取已授权麦克风", action: loadSources)
+            Button(loading ? L("Connecting…") : L("List Authorized Microphones"), action: loadSources)
                 .disabled(loading || selected.isEmpty)
             if !microphones.isEmpty {
                 List(microphones) { microphone in
                     HStack {
                         Text(microphone.name)
                         Spacer()
-                        Button("挂载") {
+                        Button(L("Mount")) {
                             do {
                                 let device = try RemoteMicrophoneMount.add(peerID: selected, microphone: microphone)
                                 model.refreshSources()
-                                message = "已挂载“\(device.deviceName)”，请在录音应用中选择这个输入。"
+                                message = L("Mounted “%@”. Select this input in your recording app.", device.deviceName)
                             } catch { message = error.localizedDescription }
                         }
                     }
@@ -38,7 +38,7 @@ struct RemoteMicrophonePanel: View {
             if !message.isEmpty {
                 Text(message).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
             }
-            HStack { Spacer(); Button("完成") { dismiss() }.keyboardShortcut(.defaultAction) }
+            HStack { Spacer(); Button(L("Done")) { dismiss() }.keyboardShortcut(.defaultAction) }
         }
         .padding(24).frame(width: 520)
         .task { do { peers = try MacCredentials.peers() } catch { message = error.localizedDescription } }
@@ -54,7 +54,7 @@ struct RemoteMicrophonePanel: View {
             do {
                 let values = try await Task.detached { try MicrophoneProtocol.sources(peer: peer) }.value
                 microphones = values
-                message = values.isEmpty ? "对端尚未向本机授权麦克风。" : ""
+                message = values.isEmpty ? L("The other device has not shared any microphones with this Mac.") : ""
             } catch { message = error.localizedDescription }
             loading = false
         }

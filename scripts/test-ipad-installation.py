@@ -107,7 +107,7 @@ sys.stdout.buffer.write(plistlib.dumps(profile, fmt=plistlib.FMT_XML))
     main_source = base / "main.swift"
     main_source.write_text(harness)
     executable = base / "check"
-    subprocess.run(["swiftc", "-parse-as-library", str(swift_source), str(main_source), "-o", str(executable)], check=True)
+    subprocess.run(["swiftc", root / 'Shared/Localization.swift', "-parse-as-library", str(swift_source), str(main_source), "-o", str(executable)], check=True)
 
     def run_case(name, expected, **modes):
         log = base / f"{name}.jsonl"

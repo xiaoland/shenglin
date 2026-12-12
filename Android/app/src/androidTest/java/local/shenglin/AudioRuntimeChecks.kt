@@ -92,7 +92,7 @@ object AudioRuntimeChecks {
             await { state().microphoneCapturing && state().recording == false }
             Client(endpoint, key).use { busy ->
                 busy.request(JSONObject().put("operation", "stream").put("sourceID", "android.builtin"))
-                check(busy.json().getString("error").contains("另一接收设备"))
+                check(busy.json().getString("error") == context.getString(R.string.mic_busy))
             }
             client.packets(10)
             client.close(); client = null
@@ -156,13 +156,13 @@ object AudioRuntimeChecks {
         Client(endpoint, key, "speaker").use { client ->
             client.startPlayback()
             client.playPackets(16)
-            await { mediaPlayers() > baseline && service.state.value.speakerStatus.startsWith("正在播放") }
+            await { mediaPlayers() > baseline && service.state.value.speakerStatus == context.getString(R.string.playing_from, "音频验收客户端") }
             Client(endpoint, key, "speaker").use { busy ->
                 busy.request(JSONObject().put("operation", "play"))
-                check(busy.json().getString("error").contains("正在投放"))
+                check(busy.json().getString("error") == context.getString(R.string.speaker_busy))
             }
             test.runOnMainSync { service.setSpeakerShared(id, false) }
-            await { mediaPlayers() == baseline && service.state.value.speakerStatus.contains("授权") }
+            await { mediaPlayers() == baseline && service.state.value.speakerStatus == context.getString(R.string.authorize_mac) }
             check(runCatching { client.playPackets(4) }.exceptionOrNull() is java.io.IOException)
         }
         test.runOnMainSync { service.setSpeakerShared(id, true) }

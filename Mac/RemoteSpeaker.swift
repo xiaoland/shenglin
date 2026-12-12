@@ -31,7 +31,7 @@ final class RemoteSpeaker {
     private var pairingObserver: NSObjectProtocol?
     private var failedSelection: String?
     private var lastFailure: String?
-    private(set) var status = "等待已授权的接收设备"
+    private(set) var status = L("Waiting for an authorized receiver")
 
     init() {
         guard #available(macOS 14.2, *) else { return }
@@ -116,7 +116,7 @@ final class RemoteSpeaker {
 
     func poll() {
         guard #available(macOS 14.2, *) else {
-            status = "远程扬声器需要 macOS 14.2 或更新版本"
+            status = L("Remote Speaker requires macOS 14.2 or later")
             return
         }
         let driver = Self.driver
@@ -139,7 +139,7 @@ final class RemoteSpeaker {
         if let route, isRemote, driver == nil || online[peerID] == nil {
             stop()
             restoreOutput(route)
-            lastFailure = "接收设备已离线或收回授权"
+            lastFailure = L("Receiver offline or access revoked")
         }
         if let driver, plugin != driver || names != published ||
             names.keys.contains(where: { VirtualMicrophone.deviceID(uid: OutputRoute.remoteSpeakerPrefix + $0) == nil }) {
@@ -148,7 +148,7 @@ final class RemoteSpeaker {
                 var value = data
                 var address = outputAddress(Self.list)
                 try outputCheck(AudioObjectSetPropertyData(driver, &address, 0, nil,
-                    UInt32(MemoryLayout<CFData>.size), &value), "更新系统声音输出列表")
+                    UInt32(MemoryLayout<CFData>.size), &value), L("Update system sound outputs"))
                 published = names
                 plugin = driver
             } catch {
@@ -160,13 +160,13 @@ final class RemoteSpeaker {
             stop()
             plugin = nil
             published.removeAll()
-            status = "请更新声邻驱动"
+            status = L("Update the Shenglin driver")
             return
         }
         guard let route, isRemote, let peer = online[peerID] else {
             stop()
             failedSelection = nil
-            status = lastFailure ?? (names.isEmpty ? "等待已授权的接收设备" : "请在系统声音输出中选择设备")
+            status = lastFailure ?? (names.isEmpty ? L("Waiting for an authorized receiver") : L("Select a device in Sound Output"))
             return
         }
         guard selectedUID != route.uid, failedSelection != route.uid else { return }
@@ -197,16 +197,16 @@ final class RemoteSpeaker {
         let wire = PeerAudioConnection(kind: .speaker)
         self.wire = wire
         selectedUID = uid
-        status = "正在连接 \(peer.name)…"
+        status = L("Connecting to %@…", peer.name)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             do {
                 try wire.connect(peer: peer, discoveredEndpoint: endpoint)
                 try wire.request(["operation": "play"])
                 let response = try JSONSerialization.jsonObject(with: wire.response()) as? [String: Bool]
-                guard response?["ready"] == true else { throw audioFailure("对端未确认可以播放") }
+                guard response?["ready"] == true else { throw audioFailure(L("The other device did not confirm playback")) }
                 let packets = try DispatchQueue.main.sync {
                     guard let self, self.wire === wire, (try? OutputRoute.current().uid) == uid else {
-                        throw audioFailure("已切换系统声音输出")
+                        throw audioFailure(L("System audio output changed"))
                     }
                     let tap = try SpeakerCapture(uid: uid)
                     try tap.start()
@@ -216,7 +216,7 @@ final class RemoteSpeaker {
                 try SpeakerProtocol.play(over: wire, packets: packets) {
                     DispatchQueue.main.async { [weak self] in
                         guard let self, self.wire === wire else { return }
-                        self.status = "正在向 \(peer.name) 播放"
+                        self.status = L("Playing on %@", peer.name)
                     }
                 }
             } catch {
@@ -230,7 +230,7 @@ final class RemoteSpeaker {
                     }
                     self.failedSelection = uid
                     if let route = try? OutputRoute.current(), route.uid == uid { self.restoreOutput(route) }
-                    let message = "远程播放已结束。\(error.localizedDescription)"
+                    let message = L("Remote playback ended. %@", error.localizedDescription)
                     self.lastFailure = message
                     self.status = message
                     NSLog("Shenglin remote speaker: %@", message)
@@ -250,7 +250,7 @@ final class RemoteSpeaker {
 
 @available(macOS 14.2, *)
 final class SpeakerCapture {
-    let packets = AudioPacketBuffer(packetBytes: SpeakerProtocol.packetBytes, subject: "系统音频")
+    let packets = AudioPacketBuffer(packetBytes: SpeakerProtocol.packetBytes, subject: L("System audio"))
     private var tap: AudioObjectID = 0
     private var aggregate: AudioObjectID = 0
     private var io: AudioDeviceIOProcID?
@@ -258,31 +258,31 @@ final class SpeakerCapture {
 
     init(uid: String) throws {
         let description = CATapDescription(excludingProcesses: [], deviceUID: uid, stream: 0)
-        description.name = "声邻远程扬声器"
+        description.name = L("Shenglin Remote Speaker")
         description.isPrivate = true
 
         var id = AudioObjectID(0)
-        try outputCheck(AudioHardwareCreateProcessTap(description, &id), "创建系统音频 Tap（请检查系统音频录制授权）")
+        try outputCheck(AudioHardwareCreateProcessTap(description, &id), L("Create system audio tap (check system audio recording access)"))
         do {
             var stream = AudioStreamBasicDescription()
             var address = outputAddress(kAudioTapPropertyFormat)
             var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
-            try outputCheck(AudioObjectGetPropertyData(id, &address, 0, nil, &size, &stream), "读取系统音频格式")
+            try outputCheck(AudioObjectGetPropertyData(id, &address, 0, nil, &size, &stream), L("Read system audio format"))
             guard stream.mSampleRate == Double(SpeakerProtocol.sampleRate),
                   stream.mFormatID == kAudioFormatLinearPCM,
                   stream.mFormatFlags & kAudioFormatFlagIsFloat != 0,
                   stream.mFormatFlags & (kAudioFormatFlagIsNonInterleaved | kAudioFormatFlagIsBigEndian) == 0,
                   stream.mChannelsPerFrame == 2, stream.mBitsPerChannel == 32, stream.mBytesPerFrame == 8 else {
-                throw audioFailure("远程扬声器的系统输出格式无效")
+                throw audioFailure(L("Invalid system output format for Remote Speaker"))
             }
             tap = id
             let composition: [String: Any] = [
-                kAudioAggregateDeviceNameKey: "声邻远程扬声器（临时）",
+                kAudioAggregateDeviceNameKey: L("Shenglin Remote Speaker (temporary)"),
                 kAudioAggregateDeviceUIDKey: UUID().uuidString, kAudioAggregateDeviceIsPrivateKey: true,
                 kAudioAggregateDeviceTapAutoStartKey: true,
                 kAudioAggregateDeviceTapListKey: [[kAudioSubTapUIDKey: description.uuid.uuidString,
                                                    kAudioSubTapDriftCompensationKey: true]]]
-            try outputCheck(AudioHardwareCreateAggregateDevice(composition as CFDictionary, &aggregate), "创建系统音频采集设备")
+            try outputCheck(AudioHardwareCreateAggregateDevice(composition as CFDictionary, &aggregate), L("Create system audio capture device"))
             let samples = packets
             try outputCheck(AudioDeviceCreateIOProcIDWithBlock(&io, aggregate, nil) { _, input, _, _, _ in
                 let buffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
@@ -290,7 +290,7 @@ final class SpeakerCapture {
                       let data = buffers[0].mData else { return }
                 let size = Int(buffers[0].mDataByteSize)
                 if size > 0 && size % 8 == 0 { samples.append(Data(bytes: data, count: size)) }
-            }, "创建系统音频采集回调")
+            }, L("Create system audio capture callback"))
         } catch {
             if let io { AudioDeviceDestroyIOProcID(aggregate, io) }
             if aggregate != 0 { AudioHardwareDestroyAggregateDevice(aggregate) }
@@ -303,7 +303,7 @@ final class SpeakerCapture {
     }
 
     func start() throws {
-        try outputCheck(AudioDeviceStart(aggregate, io), "启动系统音频采集")
+        try outputCheck(AudioDeviceStart(aggregate, io), L("Start system audio capture"))
         running = true
     }
 

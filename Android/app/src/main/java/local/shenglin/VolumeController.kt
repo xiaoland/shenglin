@@ -24,7 +24,7 @@ class VolumeController(private val port: Port) {
     private var manual = false
     private var result = "alreadyRestored"
     fun result() = result
-    private fun outcome(code: String, message: String): String { result = code; return message }
+    private fun outcome(code: String, message: UiMessage): UiMessage { result = code; return message }
 
     constructor(context: Context, audio: AudioManager) : this(object : Port {
         private val saved = context.getSharedPreferences("volume-recovery", Context.MODE_PRIVATE)
@@ -48,19 +48,19 @@ class VolumeController(private val port: Port) {
         override fun save(snapshot: Snapshot?) {
             val edit = saved.edit().clear()
             snapshot?.let { edit.putInt("original", it.original).putInt("applied", it.applied).putString("route", it.route) }
-            check(edit.commit()) { "无法保存音量恢复记录" }
+            check(edit.commit()) { context.getString(R.string.save_recovery_failed) }
         }
     })
     private fun baseline() { baselineRoute = port.route(); baselineVolume = port.current() }
     private fun changed() = baselineRoute != null && (baselineRoute != port.route() || baselineVolume != port.current())
     fun isManual() = manual
-    fun recover(): String = restore().also { if (result == "preservedManualOrRoute") manual = true }
-    @JvmOverloads fun update(demand: Boolean, recording: Boolean?, targetPercent: Int, inheritedManual: Boolean = false): String {
+    fun recover(): UiMessage = restore().also { if (result == "preservedManualOrRoute") manual = true }
+    @JvmOverloads fun update(demand: Boolean, recording: Boolean?, targetPercent: Int, inheritedManual: Boolean = false): UiMessage {
         try {
             if (inheritedManual) { manual = true; round = true; return preserveAfterRestore() }
             if (!demand) { val message = restore(); round = false; manual = false; baselineRoute = null; return message }
-            if (port.fixed()) return outcome("outputUnsupported", "此设备使用固定音量，暂不调整音量")
-            if (port.route() == null) return outcome("outputUnsupported", "当前媒体输出路由无法确认，暂不调整音量")
+            if (port.fixed()) return outcome("outputUnsupported", UiMessage(R.string.fixed_volume))
+            if (port.route() == null) return outcome("outputUnsupported", UiMessage(R.string.unknown_route))
             if (!round) { round = true; baseline() }
             if (changed()) { manual = true; clear(); baseline() }
             if (manual) return preserveAfterRestore()
@@ -68,42 +68,42 @@ class VolumeController(private val port: Port) {
                 val message = restore(); baseline()
                 return if (result == "restoreFailed" || result == "outputUnsupported") message else outcome(
                     if (recording == null) "unknown" else "protectedLocal",
-                    if (recording == null) "录音状态未知，保护本机输出" else "本机正在录音，保护本机输出")
+                    if (recording == null) UiMessage(R.string.recording_unavailable) else UiMessage(R.string.recording_protected))
             }
             val now = port.current()
             val wanted = minOf(now, port.maximum() * targetPercent.coerceIn(0, 50) / 100)
-            if (wanted == now) return outcome("alreadyBelowTarget", "媒体音量已符合目标")
+            if (wanted == now) return outcome("alreadyBelowTarget", UiMessage(R.string.within_limit))
             val original = port.load()?.original ?: now
             port.save(Snapshot(original, wanted, port.route()))
             port.set(wanted)
             val actual = port.current()
             port.save(Snapshot(original, actual, port.route())); baseline()
-            return if (actual <= wanted) outcome("applied", "已降低媒体音量") else outcome("setFailed", "错误：系统未接受音量调整")
-        } catch (error: RuntimeException) { return outcome("setFailed", "错误：音量操作失败（${error.javaClass.simpleName}）") }
+            return if (actual <= wanted) outcome("applied", UiMessage(R.string.volume_lowered)) else outcome("setFailed", UiMessage(R.string.volume_rejected))
+        } catch (error: RuntimeException) { return outcome("setFailed", UiMessage(R.string.adjustment_failed, listOf(error.javaClass.simpleName))) }
     }
-    private fun preserveAfterRestore(): String {
+    private fun preserveAfterRestore(): UiMessage {
         val message = restore()
         return if (result == "restoreFailed" || result == "outputUnsupported") message
-        else outcome("preservedManualOrRoute", "保留你手动调整的音量或输出设备")
+        else outcome("preservedManualOrRoute", UiMessage(R.string.kept_selection))
     }
-    fun restoreNow(): String {
+    fun restoreNow(): UiMessage {
         val message = restore()
         if (round) manual = true
-        try { baseline() } catch (_: RuntimeException) { return outcome("readFailed", "错误：读取媒体音量失败") }
+        try { baseline() } catch (_: RuntimeException) { return outcome("readFailed", UiMessage(R.string.read_failed)) }
         return message
     }
     private fun clear() = port.save(null)
-    private fun restore(): String {
+    private fun restore(): UiMessage {
         try {
-            val saved = port.load() ?: return outcome("alreadyRestored", "媒体音量保持原状")
-            if (port.fixed()) return outcome("outputUnsupported", "此设备使用固定音量，保留恢复记录")
-            val route = port.route() ?: return outcome("outputUnsupported", "当前媒体输出路由无法确认，保留恢复记录")
+            val saved = port.load() ?: return outcome("alreadyRestored", UiMessage(R.string.volume_unchanged))
+            if (port.fixed()) return outcome("outputUnsupported", UiMessage(R.string.recovery_fixed))
+            val route = port.route() ?: return outcome("outputUnsupported", UiMessage(R.string.recovery_unknown))
             if (route != saved.route || port.current() != saved.applied) {
-                clear(); return outcome("preservedManualOrRoute", "保留你手动调整的音量或输出设备")
+                clear(); return outcome("preservedManualOrRoute", UiMessage(R.string.kept_selection))
             }
             port.set(saved.original)
-            if (port.current() != saved.original) return outcome("restoreFailed", "错误：恢复音量失败，将稍后重试")
-            clear(); return outcome("restored", "媒体音量已恢复")
-        } catch (error: RuntimeException) { return outcome("restoreFailed", "错误：恢复音量失败（${error.javaClass.simpleName}）") }
+            if (port.current() != saved.original) return outcome("restoreFailed", UiMessage(R.string.restore_retry))
+            clear(); return outcome("restored", UiMessage(R.string.volume_restored))
+        } catch (error: RuntimeException) { return outcome("restoreFailed", UiMessage(R.string.restore_failed, listOf(error.javaClass.simpleName))) }
     }
 }

@@ -6,22 +6,22 @@ import ShenglinRust
 public enum PeerResult {
     public static func message(_ result: String, device: String) -> String {
         switch result {
-        case "applied": "\(device) 音量已降低"
-        case "restored", "restoring": "\(device) 音量正在恢复"
-        case "alreadyRestored": "\(device) 音量保持原状"
-        case "alreadyQuiet", "alreadyBelowTarget": "\(device) 音量已符合目标"
-        case "preservedManualOrRoute", "preservedManual": "保留了你手动调整的音量或新输出设备"
-        case "paused": "\(device) 已暂停协同"
-        case "outsideSpace": "\(device) 未满足空间条件"
-        case "unknown": "\(device) 录音状态暂不可用"
-        case "protectedLocal": "\(device) 正在使用本机输入，保留本机输出"
-        case "partialOutput": "\(device) 已协调可控输出，部分输出暂不支持"
-        case "outputRouted": "\(device) 正在投放系统音频，已暂停本机应用调音"
-        case "selectiveApplied": "\(device) 已降低其他应用，保留输入应用的输出"
+        case "applied": L("%@ volume lowered", device)
+        case "restored", "restoring": L("Restoring %@ volume", device)
+        case "alreadyRestored": L("%@ volume unchanged", device)
+        case "alreadyQuiet", "alreadyBelowTarget": L("%@ volume already within limit", device)
+        case "preservedManualOrRoute", "preservedManual": L("Kept your volume or output selection")
+        case "paused": L("%@ paused coordination", device)
+        case "outsideSpace": L("%@ does not meet proximity requirements", device)
+        case "unknown": L("%@ recording status unavailable", device)
+        case "protectedLocal": L("%@ is using local input. Local output unchanged.", device)
+        case "partialOutput": L("%@ adjusted supported outputs only", device)
+        case "outputRouted": L("%@ is streaming system audio. Local app volume adjustments paused.", device)
+        case "selectiveApplied": L("%@ lowered other apps and kept audio from input apps", device)
         case "readFailed", "readFailedAfterSet", "setFailed", "restoreFailed", "unsupported", "outputUnsupported":
-            "\(device) 音量操作失败"
-        case "stalePairing": "\(device) 配对需要重新验证"
-        default: "\(device) 响应异常"
+            L("Could not adjust volume on %@", device)
+        case "stalePairing": L("Verify pairing with %@ again", device)
+        default: L("Unexpected response from %@", device)
         }
     }
 }

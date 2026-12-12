@@ -11,13 +11,17 @@ async function execute(message) {
     case 'status': return {active: sessions.active(message.tabId)};
     case 'targets': sessions.targets(message.gain); return {};
     case 'capture': return sessions.capture(message.tabId, message.streamId);
-    default: throw Error('捕获参数无效');
+    default: throw Error('invalidCapture');
   }
 }
 setInterval(() => { sessions.expire().catch(() => {}); }, 250);
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (message.target !== 'audio' || sender.id !== chrome.runtime.id ||
       sender.tab || (sender.url !== undefined && sender.url !== chrome.runtime.getURL('background.js'))) return;
-  execute(message).then(reply, error => reply({error: error.message}));
+  execute(message).then(reply, error => {
+    // Only the service worker can look up translated messages for the offscreen document.
+    const known = ['invalidCapture', 'invalidGain', 'playbackFailed'].includes(error.message);
+    reply(known ? {errorKey: error.message} : {error: error.message});
+  });
   return true;
 });

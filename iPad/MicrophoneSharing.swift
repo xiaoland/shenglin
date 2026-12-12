@@ -5,7 +5,7 @@ import UIKit
 
 @MainActor final class MicrophoneSharing {
     private(set) var enabled = false
-    private(set) var status = "共享已关闭"
+    private(set) var status = L("Sharing off")
     var capturing: Bool { capture != nil }
     var changed: () -> Void = {}
     private let session: RemoteAudioSession
@@ -27,13 +27,13 @@ import UIKit
         }
         for name in [AVAudioSession.interruptionNotification, AVAudioSession.mediaServicesWereResetNotification] {
             notifications.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.stopCapture(message: "录音已被系统中断，请重新开启共享"); self?.disableAfterInterruption() }
+                Task { @MainActor in self?.stopCapture(message: L("Recording interrupted. Turn sharing back on.")); self?.disableAfterInterruption() }
             })
         }
         notifications.append(NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 guard let self, let capture = self.capture, !capture.routeMatches else { return }
-                self.stopCapture(message: "输入路由已变化，请重新开启共享")
+                self.stopCapture(message: L("Audio input changed. Turn sharing back on."))
                 self.disableAfterInterruption()
             }
         })
@@ -48,7 +48,7 @@ import UIKit
                 guard let self, self.permissionRequest == request else { return }
                 self.enabled = granted
                 self.reconcile()
-                if !granted { self.status = "麦克风权限未授予，请在系统设置中允许"; self.changed() }
+                if !granted { self.status = L("Allow microphone access in Settings"); self.changed() }
             }
         }
     }
@@ -73,13 +73,13 @@ import UIKit
             clients.removeValue(forKey: id)?.wire.cancel()
         }
         let available = enabled && (foreground || capturing)
-        status = !enabled ? "共享已关闭" : capturing ? "正在共享内置麦克风" :
-            !available ? "回到 iPad 后可再次使用" : peers.isEmpty ? "请为接收设备开启麦克风授权" : "等待接收设备使用"
+        status = !enabled ? L("Sharing off") : capturing ? L("Sharing built-in microphone") :
+            !available ? L("Return to the iPad to use it again") : peers.isEmpty ? L("Allow microphone access for the receiving device") : L("Waiting for a device to use the microphone")
         changed()
         listeners.update(enabled && foreground ? peers : [:], accept: { [weak self] connection, peer, binding in
             self?.accept(connection, peer: peer, binding: binding)
         }, failure: { [weak self] error in
-            self?.status = "麦克风监听失败。\(error.localizedDescription)"
+            self?.status = L("Could not start the microphone listener. %@", error.localizedDescription)
             self?.changed()
         })
     }
@@ -105,19 +105,19 @@ import UIKit
                     switch request?["operation"] {
                     case "probe": try wire.respond(["available": true])
                     case "list":
-                        try wire.respond(["sources": [["id": "ipad.builtin", "name": "内置麦克风", "sampleRate": 48000, "channels": 1]]])
+                        try wire.respond(["sources": [["id": "ipad.builtin", "name": L("Built-in microphone"), "sampleRate": 48000, "channels": 1]]])
                     case "stream":
-                        guard request?["sourceID"] == "ipad.builtin" else { throw MicrophoneProtocol.failure("麦克风不存在或未授权") }
+                        guard request?["sourceID"] == "ipad.builtin" else { throw MicrophoneProtocol.failure(L("Microphone unavailable or access denied")) }
                         let samples: AudioPacketBuffer = try DispatchQueue.main.sync {
-                            guard let self, self.enabled, self.clients[id] != nil, self.peers[peerID] != nil else { throw MicrophoneProtocol.failure("共享已停止") }
-                            guard UIApplication.shared.applicationState == .active else { throw MicrophoneProtocol.failure("请回到 iPad 恢复共享") }
+                            guard let self, self.enabled, self.clients[id] != nil, self.peers[peerID] != nil else { throw MicrophoneProtocol.failure(L("Sharing stopped")) }
+                            guard UIApplication.shared.applicationState == .active else { throw MicrophoneProtocol.failure(L("Return to the iPad to resume sharing")) }
                             let capture = try self.session.start(MicrophoneCapture(), for: id)
                             self.reconcile()
                             return capture.samples
                         }
                         try wire.respond(["sampleRate": 48000, "channels": 1, "encoding": "f32le", "packetFrames": 960])
                         while true { try wire.send(Data([2]) + samples.next()) }
-                    default: throw MicrophoneProtocol.failure("不支持的麦克风请求")
+                    default: throw MicrophoneProtocol.failure(L("Unsupported microphone request"))
                     }
                 } catch {
                     try wire.respond(["error": String(error.localizedDescription.prefix(120))])
@@ -151,14 +151,14 @@ import UIKit
         try session.setPreferredSampleRate(48000)
         try session.setPreferredIOBufferDuration(0.02)
         try session.setActive(true); activated = true
-        guard let builtin = session.availableInputs?.first(where: { $0.portType == .builtInMic }) else { throw MicrophoneProtocol.failure("内置麦克风不可用") }
+        guard let builtin = session.availableInputs?.first(where: { $0.portType == .builtInMic }) else { throw MicrophoneProtocol.failure(L("Built-in microphone unavailable")) }
         try session.setPreferredInput(builtin); inputUID = builtin.uid
-        guard routeMatches else { throw MicrophoneProtocol.failure("无法选择内置麦克风") }
+        guard routeMatches else { throw MicrophoneProtocol.failure(L("Could not select the built-in microphone")) }
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0,
               let outputFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48000, channels: 1, interleaved: false),
-              let converter = AVAudioConverter(from: format, to: outputFormat) else { throw MicrophoneProtocol.failure("麦克风格式不受支持") }
+              let converter = AVAudioConverter(from: format, to: outputFormat) else { throw MicrophoneProtocol.failure(L("Unsupported microphone format")) }
         let samples = samples
         input.installTap(onBus: 0, bufferSize: 960, format: format) { buffer, _ in
             let capacity = AVAudioFrameCount(ceil(Double(buffer.frameLength) * 48000 / format.sampleRate)) + 32
@@ -168,7 +168,7 @@ import UIKit
                 guard !supplied else { status.pointee = .noDataNow; return nil }
                 supplied = true; status.pointee = .haveData; return buffer
             }
-            guard result != .error, let values = output.floatChannelData?[0] else { samples.close(error ?? MicrophoneProtocol.failure("音频转换失败")); return }
+            guard result != .error, let values = output.floatChannelData?[0] else { samples.close(error ?? MicrophoneProtocol.failure(L("Audio conversion failed"))); return }
             samples.append(Data(bytes: values, count: Int(output.frameLength) * MemoryLayout<Float>.size))
         }
         tapped = true

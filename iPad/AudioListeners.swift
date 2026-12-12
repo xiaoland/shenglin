@@ -60,7 +60,7 @@ import Network
         if let port {
             guard (DirectAudioAddress.firstPort...49150).contains(port), port.isMultiple(of: 2),
                   let value = NWEndpoint.Port(rawValue: kind == .speaker ? port + 1 : port) else {
-                throw audioFailure("跨网音频端口无效")
+                throw audioFailure(L("Invalid cross-network audio port"))
             }
             return try NWListener(using: parameters, on: value)
         }

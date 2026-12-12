@@ -68,5 +68,5 @@ print("BLE rediscovery boundaries passed")
 '''
 with tempfile.TemporaryDirectory() as td:
  p=Path(td); (p/'main.swift').write_text(source)
- subprocess.run(['swiftc', str(p/'main.swift'), '-o', str(p/'test')], check=True)
+ subprocess.run(['swiftc', root / 'Shared/Localization.swift', str(p/'main.swift'), '-o', str(p/'test')], check=True)
  subprocess.run([str(p/'test')], check=True)

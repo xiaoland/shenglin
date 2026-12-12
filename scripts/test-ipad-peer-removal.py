@@ -79,5 +79,5 @@ print("iPad 单设备取消配对：存储失败保留关系，成功仅撤销�
 with tempfile.TemporaryDirectory() as temp:
     path = Path(temp)
     (path / 'main.swift').write_text(source)
-    subprocess.run(['swiftc', str(path / 'main.swift'), '-o', str(path / 'check')], check=True)
+    subprocess.run(['swiftc', root / 'Shared/Localization.swift', str(path / 'main.swift'), '-o', str(path / 'check')], check=True)
     subprocess.run([str(path / 'check')], check=True)

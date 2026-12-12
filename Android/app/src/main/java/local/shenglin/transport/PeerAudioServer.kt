@@ -1,5 +1,7 @@
 package local.shenglin.transport
 
+import local.shenglin.R
+import local.shenglin.errorText
 import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
@@ -20,9 +22,9 @@ import java.util.concurrent.TimeUnit
 
 internal data class AudioPeer(val id: String, val name: String, val key: ByteArray, val role: String, val directAudioPort: Int?)
 
-internal enum class AudioKind(val serviceType: String, val authenticationLabel: String, val label: String) {
-    MICROPHONE("_shenglin-mic._tcp.", "microphone", "麦克风"),
-    SPEAKER("_shenglin-spk._tcp.", "speaker", "扬声器"),
+internal enum class AudioKind(val serviceType: String, val authenticationLabel: String, val label: Int) {
+    MICROPHONE("_shenglin-mic._tcp.", "microphone", R.string.microphone),
+    SPEAKER("_shenglin-spk._tcp.", "speaker", R.string.speaker),
 }
 
 internal data class AudioBinding(val peerID: String, val address: InetAddress?, val port: Int)
@@ -38,7 +40,7 @@ internal fun AudioKind.bindings(address: InetAddress?, peers: List<AudioPeer>) =
 }
 
 internal class PeerAudioServer(
-    context: Context,
+    private val context: Context,
     private val kind: AudioKind,
     private val reportFailure: (String) -> Unit,
     private val serve: (AudioPeer, SocketChannel) -> Unit,
@@ -63,7 +65,7 @@ internal class PeerAudioServer(
             try { endpoints[binding] = Endpoint(binding, peer).also { it.start() } }
             catch (error: Exception) {
                 retryAfter[binding] = SystemClock.elapsedRealtime() + 5000
-                reportFailure("${kind.label}服务启动失败：${error.message}")
+                reportFailure(context.getString(R.string.audio_service_failed, context.getString(kind.label), context.errorText(error)))
             }
         }
     }
@@ -87,9 +89,9 @@ internal class PeerAudioServer(
         private val name = "${Crypto.serviceName(peer.key)}-${peer.role}"
         private val registration = object : NsdManager.RegistrationListener {
             override fun onServiceRegistered(info: NsdServiceInfo) {
-                main.post { if (!closed && info.serviceName != name) fail("${kind.label}服务名称冲突") }
+                main.post { if (!closed && info.serviceName != name) fail(context.getString(R.string.audio_name_conflict, context.getString(kind.label))) }
             }
-            override fun onRegistrationFailed(info: NsdServiceInfo, code: Int) { main.post { registered = false; if (!closed) fail("${kind.label}发现服务失败：$code") } }
+            override fun onRegistrationFailed(info: NsdServiceInfo, code: Int) { main.post { registered = false; if (!closed) fail(context.getString(R.string.audio_discovery_failed, context.getString(kind.label), code)) } }
             override fun onServiceUnregistered(info: NsdServiceInfo) = Unit
             override fun onUnregistrationFailed(info: NsdServiceInfo, code: Int) = Unit
         }
@@ -119,7 +121,7 @@ internal class PeerAudioServer(
                         }
                     } catch (_: RejectedExecutionException) { clients.remove(channel); channel.close() }
                 }
-            } catch (error: Exception) { if (!closed) main.post { if (!closed) fail("${kind.label}连接服务中断：${error.message}") } }
+            } catch (error: Exception) { if (!closed) main.post { if (!closed) fail(context.getString(R.string.audio_interrupted, context.getString(kind.label), context.errorText(error))) } }
         }
         override fun close() {
             closed = true; server.close(); clients.forEach { it.close() }

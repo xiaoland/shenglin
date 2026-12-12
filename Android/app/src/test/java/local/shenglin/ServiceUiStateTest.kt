@@ -13,9 +13,9 @@ class ServiceUiStateTest {
             peer.copy(id = "three", lanConnected = false, bleConnected = false, spaceEligible = true),
             peer.copy(id = "four", pending = true),
         )
-        assertEquals("已连接 2 台，共配对 3 台", ServiceUiState(status = "配对已取消", peers = peers).connectionSummary())
-        assertEquals("尚无已配对设备", ServiceUiState().connectionSummary())
-        assertEquals("等待设备完成配对", ServiceUiState(peers = listOf(peer.copy(pending = true))).connectionSummary())
+        assertEquals(UiMessage(R.string.connection_summary, listOf(2, 3)), ServiceUiState(status = "配对已取消", peers = peers).connectionSummary())
+        assertEquals(UiMessage(R.string.no_paired_devices), ServiceUiState().connectionSummary())
+        assertEquals(UiMessage(R.string.pending_pairing), ServiceUiState(peers = listOf(peer.copy(pending = true))).connectionSummary())
     }
 
     @Test fun linkChangesProduceIndependentObservableSnapshots() {

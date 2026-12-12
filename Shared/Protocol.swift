@@ -195,7 +195,7 @@ public enum DedicatedMicrophoneStore {
                    $0.sampleRate != nil && $0.channels != nil &&
                    (8000...192000).contains($0.sampleRate!) && (1...2).contains($0.channels!)) }) else {
             throw NSError(domain: "Shenglin", code: 3,
-                          userInfo: [NSLocalizedDescriptionKey: "专用麦克风配置无效（最多 32 个，应用标识不得重复）"])
+                          userInfo: [NSLocalizedDescriptionKey: L("Invalid microphone configuration. Use up to 32 unique app IDs.")])
         }
     }
 

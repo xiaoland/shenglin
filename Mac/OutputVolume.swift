@@ -63,7 +63,7 @@ private struct MacOutput {
             preferences.removeObject(forKey: key)
             return nil
         }
-        guard MacOutput.write(original, on: output.id) else { return "旧版声邻的音量尚未恢复，请手动检查系统音量" }
+        guard MacOutput.write(original, on: output.id) else { return L("The previous version of Shenglin did not restore volume. Check your system volume.") }
         preferences.removeObject(forKey: key)
         preferences.synchronize()
         return nil

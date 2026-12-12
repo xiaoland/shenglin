@@ -1,5 +1,7 @@
 package local.shenglin.transport
 
+import local.shenglin.R
+import local.shenglin.errorText
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.LinkAddress
@@ -48,7 +50,7 @@ import java.util.concurrent.Executors
 class PeerTransport(context: Context, private val listener: Listener, private val secureStore: SecureStore) {
     interface Listener {
         fun onDemand(quiet: Boolean, manualTakeover: Boolean): String
-        fun onStatus(message: String)
+        fun onStatus(message: String, isError: Boolean)
         fun onPeersChanged()
     }
 
@@ -154,7 +156,7 @@ class PeerTransport(context: Context, private val listener: Listener, private va
             override fun receiveUpdate(peerId: String, update: PeerState.Update) = receiveBleUpdate(peerId, update)
             override fun receivedAck(peerId: String, ack: PeerState.Ack) = Unit
             override fun verifiedChanged(peerId: String, verified: Boolean) = bleVerificationChanged(peerId, verified)
-            override fun issue(message: String) { postStatus(message) }
+            override fun issue(message: String) { postStatus(message, isError = true) }
         })
         restore()
     }
@@ -184,7 +186,7 @@ class PeerTransport(context: Context, private val listener: Listener, private va
         started = false
         val token = ++stopGeneration
         main.removeCallbacks(tick)
-        stopPairing("配对已取消")
+        stopPairing(context.getString(R.string.pairing_canceled))
         stopPairDiscovery()
         blePeers.stop()
         val closingLinks = links.values.toList()
@@ -282,9 +284,9 @@ class PeerTransport(context: Context, private val listener: Listener, private va
 
     @Throws(Exception::class)
     fun beginPairing(): String {
-        check(Looper.myLooper() == Looper.getMainLooper()) { "必须在主线程调用" }
-        check(lanNetwork != null && started) { "请先连接 Wi-Fi 或以太网并启动协同" }
-        if (pairServer != null || pairSocket != null || pairInitiator != null) stopPairing("重新开始配对")
+        check(Looper.myLooper() == Looper.getMainLooper()) { "Must run on the main thread" }
+        check(lanNetwork != null && started) { context.getString(R.string.network_required) }
+        if (pairServer != null || pairSocket != null || pairInitiator != null) stopPairing(context.getString(R.string.restart_pairing))
         val server = ServerSocket().apply {
             reuseAddress = true
             bind(java.net.InetSocketAddress(lanAddress, 0))
@@ -303,11 +305,11 @@ class PeerTransport(context: Context, private val listener: Listener, private va
         pairRegistration = object : NsdManager.RegistrationListener {
             override fun onServiceRegistered(serviceInfo: NsdServiceInfo) {
                 rememberLocalPairService(serviceInfo.serviceName, ownAddresses, server.localPort, pairDeadline)
-                if (pairServer === server && pairingEpoch.isCurrent(serverSession)) postStatus("正在等待另一台设备输入验证码")
+                if (pairServer === server && pairingEpoch.isCurrent(serverSession)) postStatus(context.getString(R.string.awaiting_code))
             }
             override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
                 if (pairServer === server && pairingEpoch.isCurrent(serverSession)) {
-                    pairingStatus = "failed"; postStatus("配对服务注册失败：$errorCode"); stopPairing(null)
+                    pairingStatus = "failed"; postStatus(context.getString(R.string.pair_registration_failed, errorCode), isError = true); stopPairing(null)
                 }
             }
             override fun onServiceUnregistered(serviceInfo: NsdServiceInfo) = Unit
@@ -333,13 +335,13 @@ class PeerTransport(context: Context, private val listener: Listener, private va
         return PairingSnapshot(code, TransportLifecycle.pairingStatusAt(state, deadline, now), deadline)
     }
 
-    fun cancelPairing() = runMain { pairingStatus = "cancelled"; stopPairing("配对已取消") }
+    fun cancelPairing() = runMain { pairingStatus = "cancelled"; stopPairing(context.getString(R.string.pairing_canceled)) }
 
     fun pair(discoveredId: String, code: String?) = runMain {
         val service = pairCandidates[discoveredId]
-        if (service == null || lanNetwork == null) { postStatus("配对设备已不可用，请重新查找"); return@runMain }
-        if (code == null || !Regex("[0-9]{6}").matches(code)) { postStatus("请输入 6 位配对码"); return@runMain }
-        if (pairServer != null || pairSocket != null || pairInitiator != null) stopPairing("切换到所选设备")
+        if (service == null || lanNetwork == null) { postStatus(context.getString(R.string.search_again), isError = true); return@runMain }
+        if (code == null || !Regex("[0-9]{6}").matches(code)) { postStatus(context.getString(R.string.enter_code), isError = true); return@runMain }
+        if (pairServer != null || pairSocket != null || pairInitiator != null) stopPairing(context.getString(R.string.switching_device))
         try {
             pairInitiator = Pairing.Initiator(code, deviceName, nowSeconds())
             pairingStatus = "verifying"
@@ -349,12 +351,12 @@ class PeerTransport(context: Context, private val listener: Listener, private va
             pairDeadline = SystemClock.elapsedRealtime() + HANDSHAKE_MS
             val handshake = checkNotNull(pairInitiator)
             val network = checkNotNull(lanNetwork)
-            postStatus("正在验证配对码")
+            postStatus(context.getString(R.string.verifying))
             val query = NsdServiceInfo().apply { serviceName = discoveredId; serviceType = PAIR_TYPE }
             enqueueResolve(ResolveRequest.forPair(query, network, handshake, clientSession), true)
             main.postDelayed(pairTimeout, HANDSHAKE_MS)
         } catch (error: Exception) {
-            pairingStatus = "failed"; cancelPairClient(); postStatus("无法连接配对设备：${safeMessage(error)}")
+            pairingStatus = "failed"; cancelPairClient(); postStatus(context.getString(R.string.pair_connection_failed, context.errorText(error)), isError = true)
         }
     }
 
@@ -375,7 +377,7 @@ class PeerTransport(context: Context, private val listener: Listener, private va
                 }
             } catch (error: Exception) {
                 close(socket)
-                main.post { failPairClient(handshake, clientSession, "无法连接配对设备：${safeMessage(error)}") }
+                main.post { failPairClient(handshake, clientSession, context.getString(R.string.pair_connection_failed, context.errorText(error))) }
             }
         }
     }
@@ -384,7 +386,7 @@ class PeerTransport(context: Context, private val listener: Listener, private va
         if (pairInitiator !== handshake || !pairingEpoch.isCurrent(clientSession)) return
         pairingStatus = "failed"
         cancelPairClient()
-        postStatus(message)
+        postStatus(message, isError = true)
     }
 
     fun forget(id: String) {
@@ -392,7 +394,7 @@ class PeerTransport(context: Context, private val listener: Listener, private va
         val record = peers.remove(id) ?: return
         if (!ledger.removePeer(id, nowSeconds(), ::persist)) {
             peers[id] = record
-            error("无法保存配对记录，请重试取消配对")
+            error(context.getString(R.string.save_unpair_failed))
         }
         val link = links.remove(id)
         link?.stop()
@@ -403,11 +405,11 @@ class PeerTransport(context: Context, private val listener: Listener, private va
             pairingStatus = "idle"; pairingPeerId = null
         }
         syncBlePeers(); publishPeers(); recomputeDemand()
-        postStatus("已取消与“${record.name}”的配对")
+        postStatus(context.getString(R.string.unpaired_name, record.name))
     }
 
     fun peers(): List<Peer> {
-        check(Looper.myLooper() == Looper.getMainLooper()) { "必须在主线程读取" }
+        check(Looper.myLooper() == Looper.getMainLooper()) { "Must read on the main thread" }
         return peers.values.map { record ->
             val lan = record.id in verifiedLan
             val ble = record.id in verifiedBle
@@ -422,11 +424,11 @@ class PeerTransport(context: Context, private val listener: Listener, private va
         .map { AudioPeer(it.id, it.name, it.key.clone(), it.localRole, it.directAudioPort) }
     fun setMicrophoneShared(id: String, shared: Boolean) {
         check(Looper.myLooper() == Looper.getMainLooper())
-        val peer = checkNotNull(peers[id]) { "设备已取消配对" }
-        check(!peer.pending) { "请先完成配对" }
+        val peer = checkNotNull(peers[id]) { context.getString(R.string.no_longer_paired) }
+        check(!peer.pending) { context.getString(R.string.finish_pairing) }
         val previous = peer.microphoneShared
         peer.microphoneShared = shared
-        if (!persist()) { peer.microphoneShared = previous; error("无法保存麦克风授权") }
+        if (!persist()) { peer.microphoneShared = previous; error(context.getString(R.string.mic_save_failed)) }
         publishPeers()
     }
 
@@ -435,29 +437,29 @@ class PeerTransport(context: Context, private val listener: Listener, private va
 
     fun setDirectAudio(id: String, enabled: Boolean) {
         check(Looper.myLooper() == Looper.getMainLooper())
-        val peer = checkNotNull(peers[id]) { "设备已取消配对" }
-        check(!peer.pending && peer.platform == "mac") { "请先完成与 Mac 的配对" }
+        val peer = checkNotNull(peers[id]) { context.getString(R.string.no_longer_paired) }
+        check(!peer.pending && peer.platform == "mac") { context.getString(R.string.finish_mac_pairing) }
         val previous = peer.directAudioPort
         peer.directAudioPort = if (!enabled) null else previous ?: (42470..49150 step 2).first { port ->
             peers.values.none { it.directAudioPort == port }
         }
-        if (!persist()) { peer.directAudioPort = previous; error("无法保存跨网音频授权") }
+        if (!persist()) { peer.directAudioPort = previous; error(context.getString(R.string.direct_save_failed)) }
         publishPeers()
     }
 
     fun setSpeakerShared(id: String, shared: Boolean) {
         check(Looper.myLooper() == Looper.getMainLooper())
-        val peer = checkNotNull(peers[id]) { "设备已取消配对" }
-        check(!peer.pending && peer.platform == "mac") { "请先完成与 Mac 的配对" }
+        val peer = checkNotNull(peers[id]) { context.getString(R.string.no_longer_paired) }
+        check(!peer.pending && peer.platform == "mac") { context.getString(R.string.finish_mac_pairing) }
         val previous = peer.speakerShared
         peer.speakerShared = shared
-        if (!persist()) { peer.speakerShared = previous; error("无法保存扬声器授权") }
+        if (!persist()) { peer.speakerShared = previous; error(context.getString(R.string.speaker_save_failed)) }
         publishPeers()
     }
 
     /** Read-only snapshot for service diagnostics; does not advance a SpaceGate or expose credentials. */
     fun diagnostics(): String {
-        check(Looper.myLooper() == Looper.getMainLooper()) { "必须在主线程读取" }
+        check(Looper.myLooper() == Looper.getMainLooper()) { "Must read on the main thread" }
         val now = nowSeconds()
         val records = ledger.records()
         val rows = JSONArray()
@@ -508,9 +510,9 @@ class PeerTransport(context: Context, private val listener: Listener, private va
     }
 
     fun discovered(): List<Peer> {
-        check(Looper.myLooper() == Looper.getMainLooper()) { "必须在主线程读取" }
+        check(Looper.myLooper() == Looper.getMainLooper()) { "Must read on the main thread" }
         return pairCandidates.map { (id, service) ->
-            Peer(id, service.serviceName ?: "附近设备", discoveredPlatform(service), false, false, false, false)
+            Peer(id, service.serviceName ?: context.getString(R.string.nearby_device), discoveredPlatform(service), false, false, false, false)
         }.sortedBy { it.name.lowercase(Locale.ROOT) }
     }
 
@@ -533,14 +535,14 @@ class PeerTransport(context: Context, private val listener: Listener, private va
             }
             if (removedPending) { persist(); syncBlePeers(); publishPeers() }
             if ((pairServer != null || pairInitiator != null) && SystemClock.elapsedRealtime() >= pairDeadline) {
-                pairingStatus = "expired"; stopPairing("配对已超时")
+                pairingStatus = "expired"; stopPairing(context.getString(R.string.pairing_expired))
             }
             main.postDelayed(this, 1000)
         }
     }
 
     private val pairTimeout = Runnable {
-        if (pairServer != null || pairSocket != null || pairInitiator != null) { pairingStatus = "expired"; stopPairing("配对已超时") }
+        if (pairServer != null || pairSocket != null || pairInitiator != null) { pairingStatus = "expired"; stopPairing(context.getString(R.string.pairing_expired)) }
     }
 
     private fun requestWifi() {
@@ -571,14 +573,14 @@ class PeerTransport(context: Context, private val listener: Listener, private va
         if (!started) return
         val old = lanNetwork
         val pathChanged = old != null && (old != network || lanMedium != medium)
-        if (pathChanged) resetLanPath("局域网路径已变化")
+        if (pathChanged) resetLanPath(context.getString(R.string.route_changed))
         lanNetwork = network
         lanMedium = medium
         updateLanAddress(connectivity.getLinkProperties(network))
-        if (lanAddress == null) { postStatus("正在等待局域网地址"); return }
+        if (lanAddress == null) { postStatus(context.getString(R.string.awaiting_address)); return }
         startPairDiscovery()
         peers.values.forEach(::startLink)
-        postStatus("已连接局域网，正在查找已配对设备")
+        postStatus(context.getString(R.string.searching_paired))
     }
 
     private fun updateLanAddress(properties: LinkProperties?) {
@@ -588,22 +590,22 @@ class PeerTransport(context: Context, private val listener: Listener, private va
             .firstOrNull { it is Inet4Address && !it.isLoopbackAddress && !it.isLinkLocalAddress }
         lanAddress = chosen
         if (previous != chosen && started) {
-            resetLanPath("局域网地址已变化")
+            resetLanPath(context.getString(R.string.address_changed))
             if (chosen != null) { startPairDiscovery(); peers.values.forEach(::startLink) }
         }
     }
 
     private fun lanLost() {
         lanNetwork = null; lanAddress = null; lanMedium = null
-        stopPairDiscovery(); stopPairing("局域网已断开，配对已取消")
+        stopPairDiscovery(); stopPairing(context.getString(R.string.lan_pairing_canceled))
         links.values.toList().forEach(StateLink::stop)
         verifiedLan.clear(); verifiedWifi.clear(); refreshSpaceAfterProofChange()
-        blePeers.publish(); publishPeers(); postStatus("局域网已断开")
+        blePeers.publish(); publishPeers(); postStatus(context.getString(R.string.lan_disconnected))
     }
 
     private fun resetLanPath(reason: String) {
         stopPairDiscovery()
-        if (pairServer != null || pairSocket != null || pairInitiator != null) stopPairing("$reason，配对已取消")
+        if (pairServer != null || pairSocket != null || pairInitiator != null) stopPairing(context.getString(R.string.pairing_canceled_reason, reason))
         val old = links.values.toList()
         links.clear(); verifiedLan.clear(); verifiedWifi.clear()
         old.forEach(StateLink::stop)
@@ -653,7 +655,7 @@ class PeerTransport(context: Context, private val listener: Listener, private va
                 if (pairCandidates.remove(serviceInfo.serviceName) != null) publishPeers()
             } }
             override fun onDiscoveryStopped(serviceType: String) = Unit
-            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) { postStatus("配对设备发现失败：$errorCode"); stopPairDiscovery() }
+            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) { postStatus(context.getString(R.string.discovery_failed, errorCode), isError = true); stopPairDiscovery() }
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
         }
         pairDiscovery = discovery
@@ -690,8 +692,8 @@ class PeerTransport(context: Context, private val listener: Listener, private va
         activeResolve = null
         resolveTimeout?.let(main::removeCallbacks); resolveTimeout = null
         if (request.initiator != null && request.initiator === pairInitiator && pairingEpoch.isCurrent(request.session)) {
-            if (errorCode != 0 || resolved == null) failPairClient(request.initiator, request.session, "无法刷新配对设备地址：$errorCode")
-            else if (resolved.host == null || resolved.port <= 0 || request.network != lanNetwork) failPairClient(request.initiator, request.session, "配对设备地址已变化，请重新查找")
+            if (errorCode != 0 || resolved == null) failPairClient(request.initiator, request.session, context.getString(R.string.refresh_address_failed, errorCode))
+            else if (resolved.host == null || resolved.port <= 0 || request.network != lanNetwork) failPairClient(request.initiator, request.session, context.getString(R.string.search_address_changed))
             else connectPairCandidate(resolved, request.network!!, request.initiator, request.session)
         } else if (request.discovery != null && request.discovery === pairDiscovery && started && errorCode == 0 && resolved?.host != null && resolved.port > 0) {
             if (!TransportLifecycle.sameServiceEndpointOnAddresses(request.localPairAddresses, request.localPairPort, resolved.host, resolved.port)) {
@@ -729,11 +731,11 @@ class PeerTransport(context: Context, private val listener: Listener, private va
         try {
             socket.soTimeout = HANDSHAKE_MS.toInt()
             val start = Wire.pairing(readFrame(socket.getInputStream()))
-            if (start.version != 4 || start.kind != "start" || !validPlatform(start.platform.orEmpty())) throw IOException("只支持 v4 配对")
-            val code = pairCode ?: throw IOException("配对窗口已结束")
+            if (start.version != 4 || start.kind != "start" || !validPlatform(start.platform.orEmpty())) throw IOException(context.getString(R.string.only_v4))
+            val code = pairCode ?: throw IOException(context.getString(R.string.window_closed))
             synchronized(this) {
                 if (pairServer !== server || !pairingEpoch.isCurrent(serverSession) || pairResponder != null || pairAttempts > 3 || SystemClock.elapsedRealtime() >= pairDeadline)
-                    throw IOException("配对窗口不可用")
+                    throw IOException(context.getString(R.string.window_unavailable))
                 responder = Pairing.Responder(start, code, deviceName, nowSeconds())
                 pairResponder = responder
             }
@@ -741,9 +743,9 @@ class PeerTransport(context: Context, private val listener: Listener, private va
             writeFrame(socket.getOutputStream(), Wire.json(activeResponder.offerFrame()))
             val confirm = Wire.pairing(readFrame(socket.getInputStream()))
             val finish = activeResponder.receiveConfirm(confirm, nowSeconds())
-            val key = activeResponder.confirmedKey() ?: throw IOException("配对密钥生成失败")
-            val peerName = activeResponder.peerName ?: throw IOException("配对名称缺失")
-            val peerPlatform = activeResponder.peerPlatform ?: throw IOException("配对平台缺失")
+            val key = activeResponder.confirmedKey() ?: throw IOException(context.getString(R.string.key_failed))
+            val peerName = activeResponder.peerName ?: throw IOException(context.getString(R.string.no_pair_name))
+            val peerPlatform = activeResponder.peerPlatform ?: throw IOException(context.getString(R.string.no_pair_platform))
             val pending = PeerRecord(key, peerName, peerPlatform, "responder", false)
             writeFrame(socket.getOutputStream(), Wire.json(finish))
             main.post {
@@ -753,7 +755,7 @@ class PeerTransport(context: Context, private val listener: Listener, private va
             activeResponder.close()
             close(socket)
         } catch (error: Exception) {
-            main.post { if (pairServer === server && pairSocket === socket && pairingEpoch.isCurrent(serverSession)) postStatus("配对验证失败：${safeMessage(error)}") }
+            main.post { if (pairServer === server && pairSocket === socket && pairingEpoch.isCurrent(serverSession)) postStatus(context.getString(R.string.verification_failed, context.errorText(error)), isError = true) }
             close(socket)
         } finally {
             val finishedResponder = responder
@@ -774,8 +776,8 @@ class PeerTransport(context: Context, private val listener: Listener, private va
             writeFrame(socket.getOutputStream(), Wire.json(confirm))
             val finish = Wire.pairing(readFrame(socket.getInputStream()))
             val key = session.receiveFinish(finish, nowSeconds())
-            val peerName = session.peerName ?: throw IOException("配对名称缺失")
-            val peerPlatform = session.peerPlatform ?: throw IOException("配对平台缺失")
+            val peerName = session.peerName ?: throw IOException(context.getString(R.string.no_pair_name))
+            val peerPlatform = session.peerPlatform ?: throw IOException(context.getString(R.string.no_pair_platform))
             val pending = PeerRecord(key, peerName, peerPlatform, "initiator", false)
             session.close()
             main.post {
@@ -787,7 +789,7 @@ class PeerTransport(context: Context, private val listener: Listener, private va
         } catch (error: Exception) {
             main.post {
                 if (pairInitiator === session && pairSocket === socket && pairingEpoch.isCurrent(clientSession)) {
-                    pairingStatus = "failed"; cancelPairClient(); postStatus("配对验证失败：${safeMessage(error)}")
+                    pairingStatus = "failed"; cancelPairClient(); postStatus(context.getString(R.string.verification_failed, context.errorText(error)), isError = true)
                 }
             }
         }
@@ -796,16 +798,16 @@ class PeerTransport(context: Context, private val listener: Listener, private va
     private fun installPending(peer: PeerRecord) {
         pairingPeerId = peer.id
         if (peers.containsKey(peer.id)) {
-            pairingStatus = "activated"; stopPairing("该设备已经配对"); return
+            pairingStatus = "activated"; stopPairing(context.getString(R.string.already_paired)); return
         }
         peer.pending = true
         peer.pendingExpiresAtMillis = System.currentTimeMillis() + PENDING_TTL_MS
         peers[peer.id] = peer
         if (!persist()) {
-            pairingStatus = "failed"; peers.remove(peer.id); stopPairing("无法保存待确认设备，配对未完成"); publishPeers(); return
+            pairingStatus = "failed"; peers.remove(peer.id); stopPairing(context.getString(R.string.pending_save_failed)); publishPeers(); return
         }
         pairingStatus = "verified"
-        stopPairing("配对码已验证，正在建立安全链路")
+        stopPairing(context.getString(R.string.securing_connection))
         startLink(peer)
         publishPeers()
     }
@@ -839,7 +841,7 @@ class PeerTransport(context: Context, private val listener: Listener, private va
         pairResponder?.close(); pairResponder = null
         pairInitiator?.close(); pairInitiator = null
         pairCode = null
-        if (message != null) postStatus(message)
+        if (message != null) postStatus(message, isError = pairingStatus == "failed")
     }
 
     private fun discoveredPlatform(service: NsdServiceInfo): String {
@@ -898,9 +900,9 @@ class PeerTransport(context: Context, private val listener: Listener, private va
                 if (!persist()) {
                     link.peer.pending = true; link.peer.pendingExpiresAtMillis = pendingDeadline
                     links.remove(link.peer.id); verifiedLan.remove(link.peer.id); verifiedWifi.remove(link.peer.id)
-                    link.stop(); postStatus("安全链路已验证，但无法保存配对；正在重试"); retryPending(link.peer); return
+                    link.stop(); postStatus(context.getString(R.string.pairing_save_retry), isError = true); retryPending(link.peer); return
                 }
-                postStatus("已完成双向安全认证")
+                postStatus(context.getString(R.string.verified_both))
                 if (pairingStatus == "verified") pairingStatus = "activated"
                 syncBlePeers()
             }
@@ -940,7 +942,7 @@ class PeerTransport(context: Context, private val listener: Listener, private va
 
     private fun receiveBleUpdate(peerId: String, update: PeerState.Update): PeerState.Ack {
         val peer = peers[peerId]
-        require(peer != null && !peer.pending) { "未知 BLE 配对设备" }
+        require(peer != null && !peer.pending) { context.getString(R.string.unknown_ble_device) }
         return acceptRemoteUpdate(peer, update, "ble")
     }
 
@@ -998,13 +1000,13 @@ class PeerTransport(context: Context, private val listener: Listener, private va
 
     private fun localUpdateFor(peerId: String): PeerState.Update {
         val peer = peers[peerId]
-        require(started && peer != null && !peer.pending) { "BLE 配对设备不可用" }
+        require(started && peer != null && !peer.pending) { context.getString(R.string.ble_device_unavailable) }
         localRevision = incrementRevision(localRevision)
         val update = TransportLifecycle.localUpdate(
             peer.localRole, localRevision, enabled, localRecordingKnown, localRecording,
             spaceAllows(peerId), !enabled, nowSeconds(), peer.key,
         )
-        check(persist()) { "无法保存状态版本" }
+        check(persist()) { context.getString(R.string.status_save_failed) }
         return update
     }
 
@@ -1043,7 +1045,7 @@ class PeerTransport(context: Context, private val listener: Listener, private va
     }
 
     private fun publishPeers() = listener.onPeersChanged()
-    private fun postStatus(status: String) = main.post { listener.onStatus(status) }
+    private fun postStatus(status: String, isError: Boolean = false) = main.post { listener.onStatus(status, isError) }
     private fun runMain(action: () -> Unit) { if (Looper.myLooper() == Looper.getMainLooper()) action() else main.post(action) }
     private fun logFailure(stage: String, error: Exception) { Log.w(LOG_TAG, "$stage failed (${error.javaClass.simpleName})") }
 
@@ -1059,7 +1061,7 @@ class PeerTransport(context: Context, private val listener: Listener, private va
             val key = Crypto.decode(item.getString("key"))
             val role = item.getString("role")
             val platform = item.getString("platform")
-            if (key.size != 32 || role !in setOf("initiator", "responder") || !validPlatform(platform)) throw JSONException("配对记录无效")
+            if (key.size != 32 || role !in setOf("initiator", "responder") || !validPlatform(platform)) throw JSONException(context.getString(R.string.invalid_record))
             val pending = item.optBoolean("pending", false)
             val expiresAt = item.optLong("pendingExpiresAtMillis", 0)
             if (pending && TransportLifecycle.pendingExpired(expiresAt, System.currentTimeMillis())) { expiredPending = true; continue }
@@ -1069,7 +1071,7 @@ class PeerTransport(context: Context, private val listener: Listener, private va
                 directAudioPort = item.optInt("directAudioPort").takeIf { !pending && platform == "mac" && it in 42470..49150 && it % 2 == 0 }
                 speakerShared = !pending && platform == "mac" && item.optBoolean("speakerShared", false)
             }
-            if (peer.id != item.getString("id")) throw JSONException("设备标识无效")
+            if (peer.id != item.getString("id")) throw JSONException(context.getString(R.string.invalid_id))
             peers[peer.id] = peer
         }
         val savedLedger = root.optJSONObject("ledger")
@@ -1124,7 +1126,7 @@ class PeerTransport(context: Context, private val listener: Listener, private va
         secureStore.write(root.toString().toByteArray(StandardCharsets.UTF_8))
         true
     } catch (error: Exception) {
-        postStatus("无法保存配对记录：${safeMessage(error)}")
+        postStatus(context.getString(R.string.pairing_save_failed, context.errorText(error)), isError = true)
         false
     }
 
@@ -1164,28 +1166,27 @@ class PeerTransport(context: Context, private val listener: Listener, private va
         return value.substring(start, end)
     }
 
-    private fun safeMessage(error: Exception) = error.message ?: error.javaClass.simpleName
-    private fun parseUnsigned(value: String): Long = try { java.lang.Long.parseUnsignedLong(value) } catch (_: Exception) { throw JSONException("无效的版本号") }
+    private fun parseUnsigned(value: String): Long = try { java.lang.Long.parseUnsignedLong(value) } catch (_: Exception) { throw JSONException(context.getString(R.string.invalid_version)) }
     private fun fingerprint(key: ByteArray): String = Crypto.sha256(key).take(8).joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and 255) }
 
     private fun readFrame(input: InputStream): JSONObject {
         val bytes = ByteArrayOutputStream()
         while (true) {
             val value = input.read()
-            if (value == -1) throw IOException("连接关闭")
+            if (value == -1) throw IOException(context.getString(R.string.closed))
             if (value == '\n'.code) {
                 val line = bytes.toByteArray()
-                if (line.size > MAX_LINE) throw IOException("消息过大")
+                if (line.size > MAX_LINE) throw IOException(context.getString(R.string.message_too_large))
                 return JSONObject(String(line, StandardCharsets.UTF_8))
             }
-            if (bytes.size() >= MAX_LINE) throw IOException("消息过大")
+            if (bytes.size() >= MAX_LINE) throw IOException(context.getString(R.string.message_too_large))
             bytes.write(value)
         }
     }
 
     private fun writeFrame(output: OutputStream, objectValue: JSONObject) {
         val data = objectValue.toString().toByteArray(StandardCharsets.UTF_8)
-        if (data.size > MAX_LINE) throw IOException("消息过大")
+        if (data.size > MAX_LINE) throw IOException(context.getString(R.string.message_too_large))
         output.write(data); output.write('\n'.code); output.flush()
     }
 
@@ -1298,13 +1299,13 @@ class PeerTransport(context: Context, private val listener: Listener, private va
                 }
                 registration = object : NsdManager.RegistrationListener {
                     override fun onServiceRegistered(serviceInfo: NsdServiceInfo) = Unit
-                    override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) { postStatus("局域网状态服务注册失败：$errorCode") }
+                    override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) { postStatus(context.getString(R.string.lan_register_failed, errorCode), isError = true) }
                     override fun onServiceUnregistered(serviceInfo: NsdServiceInfo) = Unit
                     override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) = Unit
                 }
                 nsd.registerService(info, NsdManager.PROTOCOL_DNS_SD, registration!!)
                 io.execute { acceptState(active) }
-            } catch (error: IOException) { postStatus("无法监听局域网状态连接：${safeMessage(error)}") }
+            } catch (error: IOException) { postStatus(context.getString(R.string.lan_listen_failed, context.errorText(error)), isError = true) }
         }
 
         private fun acceptState(active: ServerSocket) {
@@ -1406,7 +1407,7 @@ class PeerTransport(context: Context, private val listener: Listener, private va
             when (val kind = frame.getString("kind")) {
                 "challenge" -> {
                     val remoteNonce = frame.getString("nonce")
-                    if (Crypto.decode(remoteNonce).size != 16) throw IOException("无效挑战")
+                    if (Crypto.decode(remoteNonce).size != 16) throw IOException(context.getString(R.string.invalid_challenge))
                     val proof = JSONObject().put("kind", "proof").put("nonce", remoteNonce)
                         .put("signature", Crypto.wifiProof(localOrigin, remoteNonce, peer.key))
                     if (localMedium == "wifi" || localMedium == "ethernet") {
@@ -1417,7 +1418,7 @@ class PeerTransport(context: Context, private val listener: Listener, private va
                 "proof" -> {
                     val remoteNonce = frame.getString("nonce")
                     val signature = frame.getString("signature")
-                    if (nonce == null || Crypto.base64(nonce!!) != remoteNonce || !Crypto.validWifiProof(signature, remoteOrigin, remoteNonce, peer.key)) throw IOException("局域网身份验证失败")
+                    if (nonce == null || Crypto.base64(nonce!!) != remoteNonce || !Crypto.validWifiProof(signature, remoteOrigin, remoteNonce, peer.key)) throw IOException(context.getString(R.string.lan_auth_failed))
                     val mediumValue = frame.opt("medium")
                     val signatureValue = frame.opt("mediumSignature")
                     remoteMedium = mediumValue as? String
@@ -1427,30 +1428,30 @@ class PeerTransport(context: Context, private val listener: Listener, private va
                     send(current, attachedGeneration, "ready", JSONObject().put("kind", "ready"))
                 }
                 "ready" -> {
-                    if (!remoteProven) throw IOException("状态链路尚未验证")
+                    if (!remoteProven) throw IOException(context.getString(R.string.status_unverified))
                     if (!verified) { verified = true; lastAckElapsed = SystemClock.elapsedRealtime(); main.post { linkVerified(this, true, attachedGeneration) } }
                 }
                 "name" -> {
-                    if (!verified) throw IOException("未认证名称")
+                    if (!verified) throw IOException(context.getString(R.string.name_unverified))
                     val claim = Wire.name(frame.getJSONObject("name"))
-                    if (!claim.valid(peer.key)) throw IOException("设备名称签名无效")
+                    if (!claim.valid(peer.key)) throw IOException(context.getString(R.string.name_invalid))
                     main.post { if (isCurrent(current, attachedGeneration)) receiveName(this, claim) }
                 }
                 "update" -> {
-                    if (!verified) throw IOException("未认证状态")
+                    if (!verified) throw IOException(context.getString(R.string.unverified_status))
                     val update = Wire.update(frame.getJSONObject("update"))
-                    if (!update.valid(peer.key, remoteOrigin, nowSeconds())) throw IOException("设备状态签名无效")
+                    if (!update.valid(peer.key, remoteOrigin, nowSeconds())) throw IOException(context.getString(R.string.status_invalid))
                     main.post { if (isCurrent(current, attachedGeneration)) receiveUpdate(this, update, current, attachedGeneration) }
                 }
                 "ack" -> {
-                    if (!verified) throw IOException("未认证确认")
+                    if (!verified) throw IOException(context.getString(R.string.ack_unverified))
                     val ack = Wire.ack(frame.getJSONObject("ack"))
                     synchronized(pending) {
-                        if (!ack.valid(peer.key, remoteOrigin) || !pending.remove(ack.revision)) throw IOException("确认签名或版本无效")
+                        if (!ack.valid(peer.key, remoteOrigin) || !pending.remove(ack.revision)) throw IOException(context.getString(R.string.ack_invalid))
                     }
                     main.post { if (isCurrent(current, attachedGeneration)) receiveAck(this, ack) }
                 }
-                else -> throw IOException("未知状态消息：$kind")
+                else -> throw IOException(context.getString(R.string.unknown_status, kind))
             }
         }
 
@@ -1466,7 +1467,7 @@ class PeerTransport(context: Context, private val listener: Listener, private va
                     localOrigin, localRevision, enabled, localRecordingKnown, localRecording,
                     spaceAllows(peer.id), paused || !enabled, nowSeconds(), peer.key,
                 )
-                check(persist()) { "无法保存状态版本" }
+                check(persist()) { context.getString(R.string.status_save_failed) }
                 synchronized(pending) { pending.add(update.revision); if (pending.size > 8) pending.remove(pending.iterator().next()) }
                 send(current, expectedGeneration, "update", JSONObject().put("kind", "update").put("update", Wire.json(update)))
                 lastSentElapsed = SystemClock.elapsedRealtime()

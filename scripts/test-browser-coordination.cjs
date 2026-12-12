@@ -69,7 +69,7 @@ async function replay() {
     {id: 'test', url: chrome.runtime.getURL('background.js')}, resolve));
   assert.equal((await send({command: 'capture', tabId: 7, streamId: 'grant'})).active, true);
   await send({command: 'targets', gain: 0.2}); assert.equal(currentGain, 0.2);
-  assert.ok((await send({command: 'targets', gain: NaN})).error);
+  assert.equal((await send({command: 'targets', gain: NaN})).errorKey, 'invalidGain');
   now = 5999; checkLease(); assert.equal(stopped, 0);
   now = 6000; checkLease(); await Promise.resolve();
   assert.equal(stopped, 1); assert.equal(closed, 1);
@@ -86,7 +86,9 @@ async function worker() {
   const captured = new Set(), frames = [];
   let handler, onUpdated, onRemoved, timer, onNativeMessage, onNativeDisconnect;
   let connections = 0;
+  const messages = JSON.parse(fs.readFileSync(path.join(root, '_locales/zh_CN/messages.json'), 'utf8'));
   const chrome = {
+    i18n: { getMessage: key => messages[key].message },
     runtime: {id: 'test', getURL: file => 'chrome-extension://test/' + file,
       getContexts: async () => [{}],
       sendMessage: async message => {

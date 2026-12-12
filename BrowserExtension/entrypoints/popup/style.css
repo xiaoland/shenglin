@@ -13,7 +13,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .connection:enabled:hover { background: var(--line); }
 .connection:disabled { cursor: default; }
 .roles { display: flex; padding: 3px; border: 1px solid var(--line); border-radius: 9px; }
-.roles button { flex: 1; min-width: 0; padding: 6px 0; border: 0; border-radius: 6px; background: none; color: var(--muted); }
+.roles button { flex: 1 0 auto; padding: 6px 0; border: 0; border-radius: 6px; background: none; color: var(--muted); }
 .roles button[aria-pressed="true"] { background: var(--selected); color: var(--accent); box-shadow: 0 1px 3px #0000000d; }
 .roles button:disabled:not([aria-pressed="true"]) { opacity: .4; cursor: default; }
 .roles button:enabled:hover { color: var(--accent); }

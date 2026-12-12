@@ -25,14 +25,14 @@ import SwiftUI
     func chooseRepository() {
         guard !installing else { return }
         let panel = NSOpenPanel()
-        panel.message = "选择声邻源码目录，将构建并安装此目录中的 iPad 版本。"
+        panel.message = L("Choose the Shenglin source folder to build and install its iPad app.")
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
         if !repository.isEmpty { panel.directoryURL = URL(fileURLWithPath: repository) }
         guard panel.runModal() == .OK, let url = panel.url else { return }
         guard FileManager.default.fileExists(atPath: url.appendingPathComponent("iPad/ShenglinPad.xcodeproj/project.pbxproj").path) else {
-            status = "所选目录没有声邻 iPad 工程，请选择声邻源码目录。"
+            status = L("No iPad project found. Choose the Shenglin source folder.")
             return
         }
         repository = url.path
@@ -43,7 +43,7 @@ import SwiftUI
     func refreshDevices() {
         guard !refreshing && !installing else { return }
         refreshing = true
-        status = "正在查找 iPad…"
+        status = L("Searching for iPads…")
         Task {
             let result = await Task.detached(priority: .userInitiated) {
                 Result { try IPadInstaller.devices() }
@@ -55,7 +55,7 @@ import SwiftUI
                 if !found.contains(where: { $0.id == selectedDeviceID }) {
                     selectedDeviceID = found.first?.id ?? ""
                 }
-                status = found.isEmpty ? "未找到 iPad。请通过 USB 连接并解锁 iPad，确认信任此 Mac 后刷新。" : ""
+                status = found.isEmpty ? L("No iPad found. Connect it via USB, unlock it, trust this Mac and refresh.") : ""
             case .failure(let error):
                 devices = []
                 selectedDeviceID = ""
@@ -72,15 +72,15 @@ import SwiftUI
         let team = teamID.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         teamID = team
         installing = true
-        status = "正在构建、签名并安装到 iPad，请稍候…"
+        status = L("Building, signing and installing on iPad…")
         Task {
             let result = await Task.detached(priority: .userInitiated) {
                 Result { try IPadInstaller.install(repository: source, deviceID: deviceID, teamID: team) }
             }.value
             installing = false
             switch result {
-            case .success: status = "已安装到 iPad。"
-            case .failure(let error): status = "安装未完成：\(error.localizedDescription)"
+            case .success: status = L("Installed on iPad.")
+            case .failure(let error): status = L("Installation incomplete: %@", error.localizedDescription)
             }
         }
     }
@@ -92,31 +92,31 @@ struct IPadInstallationPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("安装到 iPad").font(.title2)
+            Text(L("Install on iPad")).font(.title2)
             Form {
                 HStack {
-                    Text("源码目录")
-                    Text(model.repository.isEmpty ? "尚未选择" : model.repository)
+                    Text(L("Source folder"))
+                    Text(model.repository.isEmpty ? L("None selected") : model.repository)
                         .lineLimit(2).truncationMode(.middle).help(model.repository)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    Button("选择…", action: model.chooseRepository)
-                        .accessibilityLabel("选择声邻源码目录")
+                    Button(L("Choose…"), action: model.chooseRepository)
+                        .accessibilityLabel(L("Choose Shenglin Source Folder"))
                         .disabled(model.installing)
                 }
-                TextField("签名团队 ID", text: $model.teamID)
+                TextField(L("Signing team ID"), text: $model.teamID)
                     .disabled(model.installing)
                 HStack {
                     Picker("iPad", selection: $model.selectedDeviceID) {
-                        Text("请选择 iPad").tag("")
+                        Text(L("Select an iPad")).tag("")
                         ForEach(model.devices) { device in
                             Text(device.name).tag(device.id)
                         }
                     }
-                    Button("刷新", action: model.refreshDevices)
+                    Button(L("Refresh"), action: model.refreshDevices)
                 }
                 .disabled(model.installing || model.refreshing)
             }
-            Text("需要安装 Xcode，并在其中登录签名团队对应的 Apple 账号。通过 USB 连接并解锁 iPad，信任此 Mac 后安装。将覆盖安装所选源码目录的版本。")
+            Text(L("Install Xcode and sign in with the signing team’s Apple Account. Connect your iPad via USB, unlock it and trust this Mac. The selected source version will replace the installed app."))
                 .font(.caption).foregroundStyle(.secondary)
             if !model.status.isEmpty {
                 ScrollView {
@@ -130,8 +130,8 @@ struct IPadInstallationPanel: View {
                     ProgressView().controlSize(.small)
                 }
                 Spacer()
-                Button("关闭") { dismiss() }.disabled(model.installing)
-                Button("安装", action: model.install)
+                Button(L("Close")) { dismiss() }.disabled(model.installing)
+                Button(L("Install"), action: model.install)
                     .buttonStyle(.borderedProminent)
                     .disabled(model.installing || model.refreshing || model.repository.isEmpty ||
                         model.teamID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||

@@ -14,7 +14,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /** Keeps the existing encrypted format and alias so upgrades retain paired identities. */
-class SecureStore(context: Context) {
+class SecureStore(private val context: Context) {
     private val file = AtomicFile(File(context.noBackupFilesDir, "peers.enc"))
     private val key: SecretKey
     init {
@@ -35,7 +35,7 @@ class SecureStore(context: Context) {
             if (!file.baseFile.exists() && !File(file.baseFile.path + ".bak").exists()) return null
             throw error
         }
-        if (encoded.size < 28) throw IOException("配对记录损坏")
+        if (encoded.size < 28) throw IOException(context.getString(R.string.corrupt_pairing))
         return Cipher.getInstance("AES/GCM/NoPadding").run {
             init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, encoded, 0, 12))
             doFinal(encoded, 12, encoded.size - 12)

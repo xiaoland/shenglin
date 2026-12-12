@@ -30,4 +30,4 @@ print("Pairing self-discovery and stale timeout boundaries passed")
 '''
 with tempfile.TemporaryDirectory() as td:
  p=Path(td);(p/'main.swift').write_text(source)
- subprocess.run(['swiftc',str(p/'main.swift'),'-o',str(p/'check')],check=True);subprocess.run([str(p/'check')],check=True)
+ subprocess.run(['swiftc',root/'Shared/Localization.swift',str(p/'main.swift'),'-o',str(p/'check')],check=True);subprocess.run([str(p/'check')],check=True)

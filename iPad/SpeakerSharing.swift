@@ -10,7 +10,7 @@ import UIKit
     }
 
     private(set) var enabled = false
-    private(set) var status = "接收已关闭"
+    private(set) var status = L("Reception off")
     var changed: () -> Void = {}
     private let session: RemoteAudioSession
 
@@ -37,7 +37,7 @@ import UIKit
                     if event == .AVAudioEngineConfigurationChange && (note.object as? AVAudioEngine) !== player.engine { return }
                     self.stopPlayback()
                     self.reconcile()
-                    self.report("播放已被系统中断，请从 Mac 重新投放")
+                    self.report(L("Playback interrupted. Start playback again from your Mac."))
                 }
             })
         }
@@ -61,15 +61,15 @@ import UIKit
             clients.removeValue(forKey: id)?.wire.cancel()
         }
         if let playingID, let peerID = clients[playingID]?.binding.peerID, let name = peers[peerID]?.name {
-            report("正在播放来自 \(name) 的音频")
+            report(L("Playing audio from %@", name))
         } else {
-            report(!enabled ? "接收已关闭" : peers.isEmpty ? "请在设备详情中授权 Mac" :
-                foreground ? "等待 Mac 投放" : "回到声邻后可开始新的投放")
+            report(!enabled ? L("Reception off") : peers.isEmpty ? L("Grant this Mac access in Device Details") :
+                foreground ? L("Waiting for audio from a Mac") : L("Return to Shenglin to start a new stream"))
         }
         listeners.update(enabled && foreground ? peers : [:], accept: { [weak self] connection, peer, binding in
             self?.accept(connection, peer: peer, binding: binding)
         }, failure: { [weak self] error in
-            self?.report("扬声器监听失败。\(error.localizedDescription)")
+            self?.report(L("Could not start the speaker listener. %@", error.localizedDescription))
         })
     }
 
@@ -105,10 +105,10 @@ import UIKit
                 do {
                     let request = try JSONSerialization.jsonObject(with: wire.response()) as? [String: String]
                     if request?["operation"] == "probe" { try wire.respond(["available": true]); return }
-                    guard request?["operation"] == "play" else { throw audioFailure("不支持的扬声器请求") }
+                    guard request?["operation"] == "play" else { throw audioFailure(L("Unsupported speaker request")) }
                     let slots = try DispatchQueue.main.sync {
                         guard let self, self.enabled, self.clients[id] != nil, self.peers[peerID] != nil,
-                              UIApplication.shared.applicationState == .active else { throw audioFailure("请回到声邻并开启接收") }
+                              UIApplication.shared.applicationState == .active else { throw audioFailure(L("Return to Shenglin and enable reception")) }
                         let player = try self.session.start(SpeakerPlayback(), for: id)
                         self.reconcile()
                         return player.slots
@@ -118,11 +118,11 @@ import UIKit
                     while true {
                         let pcm = try SpeakerProtocol.pcm(from: wire.next())
                         guard slots.wait(timeout: .now() + 0.3) == .success else {
-                            playbackError = "播放跟不上接收速度，请从 Mac 重新投放"
-                            throw audioFailure("远端播放缓冲已满")
+                            playbackError = L("Playback is falling behind. Start streaming again from your Mac.")
+                            throw audioFailure(L("Remote playback buffer full"))
                         }
                         try DispatchQueue.main.sync {
-                            guard let self, self.playingID == id, let player = self.player else { throw audioFailure("接收已停止") }
+                            guard let self, self.playingID == id, let player = self.player else { throw audioFailure(L("Reception stopped")) }
                             try player.enqueue(pcm)
                         }
                         received += 1
@@ -168,7 +168,7 @@ import UIKit
 
     func enqueue(_ pcm: Data) throws {
         guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(SpeakerProtocol.packetFrames)),
-              let channels = buffer.floatChannelData else { throw audioFailure("无法分配播放缓冲") }
+              let channels = buffer.floatChannelData else { throw audioFailure(L("Could not allocate playback buffer")) }
         buffer.frameLength = buffer.frameCapacity
         pcm.withUnsafeBytes { bytes in
             for frame in 0..<SpeakerProtocol.packetFrames {

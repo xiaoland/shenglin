@@ -8,13 +8,13 @@ root = Path(__file__).resolve().parents[1]
 model = (root / 'MacGUI/AppModel.swift').read_text()
 views = (root / 'MacGUI/App.swift').read_text()
 pad_views = (root / 'iPad/App.swift').read_text()
-assert 'Button("通过局域网显示验证码") { server.beginWiFiPairing() }' in pad_views
-assert 'Button("通过蓝牙与 Mac 配对") { server.beginPairing() }' in pad_views
+assert 'Button(L("Show Code on LAN")) { server.beginWiFiPairing() }' in pad_views
+assert 'Button(L("Pair with a Mac via Bluetooth")) { server.beginPairing() }' in pad_views
 for settings in (views, pad_views):
-    assert 'Text("同一 Wi-Fi").tag(NetworkScope.wifi)' in settings
-    assert 'Text("同一局域网").tag(NetworkScope.lan)' in settings
-    assert 'Text("蓝牙或所选网络").tag(SpaceMode.nearbyOrWiFi)' in settings
-    assert 'Text("蓝牙且所选网络").tag(SpaceMode.nearbyAndWiFi)' in settings
+    assert 'Text(L("Same Wi-Fi")).tag(NetworkScope.wifi)' in settings
+    assert 'Text(L("Same LAN")).tag(NetworkScope.lan)' in settings
+    assert 'Text(L("Bluetooth or selected network")).tag(SpaceMode.nearbyOrWiFi)' in settings
+    assert 'Text(L("Bluetooth and selected network")).tag(SpaceMode.nearbyAndWiFi)' in settings
 
 
 
@@ -120,27 +120,27 @@ final class MicrophoneNameProbe {
 }
 let names = MicrophoneNameProbe()
 let remoteMic = DedicatedMicrophone(remoteSource: RemoteSource(peerID: "remote-1"), sourceUID: nil)
-assert(names.microphoneSourceDescription(remoteMic).contains("暂时无法读取设备名称"))
+assert(names.microphoneSourceDescription(remoteMic).contains("Device name unavailable"))
 names.peerNamesAvailable = true
 names.savedMacPeers = [NamePeer(key: Data([1]), name: "离线电脑")]
 assert(names.microphoneSourceDescription(remoteMic).contains("离线电脑"))
 names.pendingMacIDs.insert("local-1")
-assert(names.microphoneSourceDescription(remoteMic).contains("已解除配对"))
+assert(names.microphoneSourceDescription(remoteMic).contains("Unpaired"))
 names.padSessions = ["local-1": NamePeer(key: Data([1]), name: "已配对 iPad")]
 assert(names.microphoneSourceDescription(remoteMic).contains("已配对 iPad"))
 names.pendingKey = Data([1])
-assert(names.microphoneSourceDescription(remoteMic).contains("已解除配对"))
+assert(names.microphoneSourceDescription(remoteMic).contains("Unpaired"))
 let localMic = DedicatedMicrophone(remoteSource: nil, sourceUID: "input")
 names.physicalInputNames["input"] = "物理麦克风"
 assert(names.microphoneSourceDescription(localMic).contains("物理麦克风"))
 names.physicalInputNames.removeAll()
-assert(names.microphoneSourceDescription(localMic).contains("上游已断开"))
+assert(names.microphoneSourceDescription(localMic).contains("Source disconnected"))
 assert(VolumeRangeProbe(relative: true).range == 0...1)
 assert(VolumeRangeProbe(relative: false).range == 0...0.5)
 let notice = OutputNoticeProbe()
-notice.apply("preservedManual"); assert(notice.outputNotice?.contains("手动音量") == true)
-notice.apply("outputUnsupported"); assert(notice.outputNotice?.contains("无法降低音量") == true)
-notice.apply("unknown"); assert(notice.outputNotice?.contains("状态未知") == true)
+notice.apply("preservedManual"); assert(notice.outputNotice?.contains("volume setting") == true)
+notice.apply("outputUnsupported"); assert(notice.outputNotice?.contains("cannot be turned down") == true)
+notice.apply("unknown"); assert(notice.outputNotice?.contains("status unknown") == true)
 for result in ["selectiveApplied", "alreadyQuiet", "restored", "alreadyRestored"] {
  notice.apply(result); assert(notice.outputNotice == nil)
 }
@@ -149,29 +149,29 @@ func peer(_ id: String, connected: Bool, allowed: Bool, pending: Bool = false) -
 }
 let android = MacPeerDisplay(id: "android", name: "手机", authenticated: true, spaceAllowed: false, pending: false, platform: .android, requiresBLE: true, bleAuthenticated: false)
 assert(android.platform.displayName == "Android")
-assert(android.status.contains("等待蓝牙近距验证"))
+assert(android.status.contains("waiting for Bluetooth proximity verification"))
 let nearbyAndroid = MacPeerDisplay(id: "android", name: "手机", authenticated: true, spaceAllowed: true, pending: false, platform: .android, requiresBLE: false, bleAuthenticated: true)
-assert(nearbyAndroid.connected && nearbyAndroid.link == "蓝牙与局域网已认证")
-assert(nearbyAndroid.status.contains("允许协同"))
+assert(nearbyAndroid.connected && nearbyAndroid.link == "Bluetooth and LAN verified")
+assert(nearbyAndroid.status.contains("Coordination allowed"))
 let state = Presentation()
 state.pendingKey = nil; state.pendingMacIDs = []
-assert(state.coordinationStatus == "本机协同已开启")
+assert(state.coordinationStatus == "Local Coordination is on")
 state.localDuckingEnabled = false
-assert(state.coordinationStatus == "尚未添加设备")
+assert(state.coordinationStatus == "No devices added")
 state.peerDisplays = [peer("1", connected: true, allowed: false)]
-assert(state.coordinationStatus == "等待空间条件")
+assert(state.coordinationStatus == "Waiting for proximity requirements")
 state.peerDisplays = [peer("1", connected: false, allowed: false)]
-assert(state.coordinationStatus == "等待设备连接")
+assert(state.coordinationStatus == "Waiting for devices to connect")
 state.peerDisplays = [peer("1", connected: false, allowed: true)]
-assert(state.coordinationStatus == "设备短断连宽限")
-assert(state.peerDisplays[0].summary == "短断连宽限")
+assert(state.coordinationStatus == "Waiting for devices to reconnect")
+assert(state.peerDisplays[0].summary == "Reconnection grace period")
 state.peerDisplays += [peer("2", connected: true, allowed: true), peer("3", connected: true, allowed: true, pending: true)]
-assert(state.coordinationStatus == "1 台设备可协同")
-assert(state.peerDisplays[2].summary == "正在验证配对")
+assert(state.coordinationStatus == "Devices ready: 1")
+assert(state.peerDisplays[2].summary == "Verifying pairing")
 state.enabled = false
-assert(state.coordinationStatus == "自动协同已暂停")
+assert(state.coordinationStatus == "Auto Coordination paused")
 state.enabled = true; state.peerDisplays = []; state.pendingKey = Data([1])
-assert(state.coordinationStatus == "正在验证新配对")
+assert(state.coordinationStatus == "Verifying new pairing")
 let probe = CodeProbe(model: state)
 for value in ["123456", " 123456\n"] { state.pairingCodeInput = value; assert(probe.acceptsCode) }
 for value in ["", "12345", "1234567", "12345a", "１２３４５６"] {
@@ -194,5 +194,5 @@ print("Mac 展示状态、验证码边界及配对弹窗关闭检查通过。")
 with tempfile.TemporaryDirectory(prefix='shenglin-mac-presentation-') as directory:
     path = Path(directory)
     (path / 'main.swift').write_text('import Foundation\n' + platform + peers + source)
-    subprocess.run(['swiftc', str(path / 'main.swift'), '-o', str(path / 'check')], check=True)
+    subprocess.run(['swiftc', root / 'Shared/Localization.swift', str(path / 'main.swift'), '-o', str(path / 'check')], check=True)
     subprocess.run([str(path / 'check')], check=True)

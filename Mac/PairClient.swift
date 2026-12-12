@@ -49,7 +49,7 @@ final class PairClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
         central = CBCentralManager(delegate: self, queue: .main)
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             guard let self, !self.stopped, Date() >= self.deadline else { return }
-            self.fail("配对已超时，请在两端重新开始")
+            self.fail(L("Pairing timed out. Start again on both devices."))
         }
     }
 
@@ -77,11 +77,11 @@ final class PairClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
         guard !stopped else { return }
         guard manager.state == .poweredOn else {
             if manager.state == .unauthorized || manager.state == .poweredOff || manager.state == .unsupported {
-                fail(manager.state == .unauthorized ? "Mac 蓝牙权限未允许" : "Mac 蓝牙不可用")
+                fail(manager.state == .unauthorized ? L("Bluetooth permission denied on Mac") : L("Bluetooth unavailable on Mac"))
             }
             return
         }
-        onStatus("正在查找附近的 iPad")
+        onStatus(L("Searching for nearby iPads"))
         manager.scanForPeripherals(withServices: [serviceID])
     }
 
@@ -99,29 +99,29 @@ final class PairClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
         guard !stopped, selected == nil, let peripheral = found[id] else { return }
         selected = peripheral
         central.stopScan()
-        onStatus("正在连接 \(names[id] ?? "iPad")")
+        onStatus(L("Connecting to %@", names[id] ?? "iPad"))
         central.connect(peripheral)
     }
 
     func centralManager(_ manager: CBCentralManager, didConnect peripheral: CBPeripheral) {
         guard !stopped else { return }
-        onStatus("已连接，正在检查 iPad 配对模式")
+        onStatus(L("Connected. Checking iPad pairing mode."))
         peripheral.delegate = self
         peripheral.discoverServices([pairServiceID])
     }
 
     func centralManager(_ manager: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
-        fail("无法连接 iPad，请重试")
+        fail(L("Could not connect to iPad. Try again."))
     }
 
     func centralManager(_ manager: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
-        if !stopped { fail("配对连接中断，请重新开始") }
+        if !stopped { fail(L("Pairing connection interrupted. Start again.")) }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
         guard !stopped else { return }
         guard error == nil, let service = peripheral.services?.first(where: { $0.uuid == pairServiceID }) else {
-            fail("iPad 尚未发布新版配对服务")
+            fail(L("iPad has not published the new pairing service"))
             return
         }
         peripheral.discoverCharacteristics(nil, for: service)
@@ -129,13 +129,13 @@ final class PairClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
         guard !stopped else { return }
-        guard error == nil else { fail("无法读取 iPad 配对服务"); return }
+        guard error == nil else { fail(L("Could not read iPad pairing service")); return }
         writeCharacteristic = service.characteristics?.first(where: { $0.uuid == writeID })
         responseCharacteristic = service.characteristics?.first(where: { $0.uuid == responseID })
         infoCharacteristic = service.characteristics?.first(where: { $0.uuid == infoID })
         guard writeCharacteristic != nil, let responseCharacteristic, let infoCharacteristic else {
             let found = (service.characteristics ?? []).map { $0.uuid.uuidString }.joined(separator: ",")
-            fail("iPad 配对服务缺少新特征（已发现：\(found)）")
+            fail(L("Missing iPad pairing characteristics (found: %@)", found))
             return
         }
         peripheral.setNotifyValue(true, for: responseCharacteristic)
@@ -145,7 +145,7 @@ final class PairClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
     func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
         guard !stopped else { return }
         guard characteristic.uuid == responseID else { return }
-        guard error == nil, characteristic.isNotifying else { fail("无法订阅配对确认"); return }
+        guard error == nil, characteristic.isNotifying else { fail(L("Could not subscribe to pairing confirmation")); return }
         responseSubscribed = true
         beginIfReady()
     }
@@ -154,7 +154,7 @@ final class PairClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
         guard !stopped, !cancelAfterWrite, error == nil, let data = characteristic.value,
               data.count <= 512, let frame = try? JSONDecoder().decode(PairingFrame.self, from: data) else { return }
         if characteristic.uuid == infoID {
-            guard frame.version == 3, frame.kind == .info else { fail("iPad 配对信息无效"); return }
+            guard frame.version == 3, frame.kind == .info else { fail(L("Invalid iPad pairing information")); return }
             if let id = selected?.identifier {
                 names[id] = PeerName.display(frame.name, fallback: "iPad")
                 publishDevices()
@@ -162,7 +162,7 @@ final class PairClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
             infoAllowsPairing = frame.pairingMode == true
             if infoAllowsPairing { beginIfReady() }
             else {
-                onStatus("请在 iPad App 点按“开始 2 分钟配对”")
+                onStatus(L("Start Bluetooth pairing in Shenglin on your iPad"))
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
                     guard let self, !self.stopped, self.handshake == nil,
                           let selected = self.selected, let info = self.infoCharacteristic else { return }
@@ -173,7 +173,7 @@ final class PairClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
         }
         guard characteristic.uuid == responseID, let handshake,
               frame.session == handshake.session else { return }
-        if frame.kind == .reject { fail("验证码未通过或 iPad 已取消配对，请重新开始"); return }
+        if frame.kind == .reject { fail(L("Incorrect code or pairing canceled on iPad. Start again.")); return }
         guard !handled.contains(frame.kind) else { return }
         do {
             switch frame.kind {
@@ -181,7 +181,7 @@ final class PairClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
                 let next = try handshake.receiveOffer(frame)
                 handled.insert(.offer)
                 send(next)
-                onStatus("正在核验验证码并等待 iPad 确认")
+                onStatus(L("Checking code and waiting for iPad confirmation"))
             case .finish:
                 let key = try handshake.receiveFinish(frame)
                 guard let name = handshake.peerName, let peripheralID = selected?.identifier else {
@@ -192,14 +192,14 @@ final class PairClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
                 onComplete(key, name, peripheralID)
             default: break
             }
-        } catch { fail("配对校验失败：\(error.localizedDescription)") }
+        } catch { fail(L("Pairing verification failed: %@", error.localizedDescription)) }
     }
 
     private func beginIfReady() {
         guard !stopped, responseSubscribed, infoAllowsPairing, !codeRequested else { return }
         codeRequested = true
         onNeedCode(selected.flatMap { names[$0.identifier] } ?? "iPad")
-        onStatus("请输入 iPad 显示的 6 位验证码")
+        onStatus(L("Enter the 6-digit code on the iPad"))
     }
 
     func enterCode(_ code: String) throws {
@@ -208,7 +208,7 @@ final class PairClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
         let session = try PairingInitiator(code: code, initiatorName: macName)
         handshake = session
         deadline = Date().addingTimeInterval(90)
-        onStatus("正在进行安全配对")
+        onStatus(L("Pairing securely"))
         send(session.startFrame)
     }
 
@@ -223,7 +223,7 @@ final class PairClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
         guard !stopped, let selected, let writeCharacteristic,
               let data = try? JSONEncoder().encode(frame),
               data.count <= selected.maximumWriteValueLength(for: .withResponse) else {
-            fail("配对消息无法发送")
+            fail(L("Could not send pairing message"))
             return
         }
         selected.writeValue(data, for: writeCharacteristic, type: .withResponse)
@@ -233,7 +233,7 @@ final class PairClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
         guard !stopped else { return }
         guard characteristic.uuid == writeID else { return }
         if cancelAfterWrite { stop(); return }
-        guard error == nil else { fail("iPad 拒绝了配对步骤，请重新开始"); return }
+        guard error == nil else { fail(L("iPad rejected the pairing step. Start again.")); return }
         if let responseCharacteristic {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
                 guard let self, !self.stopped else { return }

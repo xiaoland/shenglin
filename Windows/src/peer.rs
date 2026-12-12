@@ -53,7 +53,7 @@ impl Live {
             let limit = self
                 .revision
                 .checked_add(1_000_000)
-                .ok_or_else(|| anyhow::anyhow!("序号耗尽"))?;
+                .ok_or_else(|| anyhow::anyhow!(tr!(sequence_exhausted)))?;
             atomic(&self.sequence_path, &serde_json::to_vec(&limit)?)?;
             self.reserved = limit;
         }
@@ -69,16 +69,16 @@ fn handshake(s: &mut TcpStream, p: &Peer, medium: &str, stop: &AtomicBool) -> Re
     let ours = B64.encode(random_bytes(16)?);
     send(s, &json!({"kind":"challenge","nonce":ours}))?;
     let challenge = receive(s)?;
-    ensure!(challenge["kind"] == "challenge", "认证步骤无效");
-    ensure!(!stop.load(Ordering::Relaxed), "正在停止");
+    ensure!(challenge["kind"] == "challenge", tr!(invalid_step));
+    ensure!(!stop.load(Ordering::Relaxed), tr!(stopping));
     let theirs = challenge["nonce"].as_str().unwrap_or("").to_string();
-    ensure!(B64.decode(&theirs)?.len() == 16, "挑战无效");
+    ensure!(B64.decode(&theirs)?.len() == 16, tr!(invalid_challenge));
     send(
         s,
         &json!({"kind":"proof","nonce":theirs,"signature":wifi_proof_sign(p.role.clone(),theirs.clone(),p.key.clone()),"medium":medium,"mediumSignature":network_medium_proof_sign(p.role.clone(),theirs,medium.into(),p.key.clone())?}),
     )?;
     let proof = receive(s)?;
-    ensure!(!stop.load(Ordering::Relaxed), "正在停止");
+    ensure!(!stop.load(Ordering::Relaxed), tr!(stopping));
     ensure!(
         proof["kind"] == "proof"
             && proof["nonce"] == ours
@@ -88,7 +88,7 @@ fn handshake(s: &mut TcpStream, p: &Peer, medium: &str, stop: &AtomicBool) -> Re
                 ours.clone(),
                 p.key.clone()
             ),
-        "设备认证失败"
+        tr!(authentication_failed)
     );
     let remote_medium = proof["medium"].as_str().unwrap_or("");
     let wifi = medium == "wifi"
@@ -101,7 +101,7 @@ fn handshake(s: &mut TcpStream, p: &Peer, medium: &str, stop: &AtomicBool) -> Re
             p.key.clone(),
         );
     send(s, &json!({"kind":"ready"}))?;
-    ensure!(receive(s)?["kind"] == "ready", "认证未完成");
+    ensure!(receive(s)?["kind"] == "ready", tr!(incomplete_authentication));
     Ok(wifi)
 }
 fn connected(
@@ -119,7 +119,7 @@ fn connected(
             .peers
             .iter_mut()
             .find(|v| v.key == p.key)
-            .ok_or_else(|| anyhow::anyhow!("配对已过期或移除"))?;
+            .ok_or_else(|| anyhow::anyhow!(tr!(expired_pairing)))?;
         saved.pending_until = None;
         Ok(())
     })?;
@@ -175,13 +175,13 @@ fn connected(
                 }
             }
             let elapsed = elapsed_ms();
-            ensure!(elapsed < 20_000 || proof.verified(elapsed), "设备回执超时");
+            ensure!(elapsed < 20_000 || proof.verified(elapsed), tr!(ack_timeout));
             match reader.fill_buf() {
                 Ok([]) => return Ok(()),
                 Ok(bytes) => {
                     let newline = bytes.iter().position(|b| *b == b'\n');
                     let n = newline.unwrap_or(bytes.len());
-                    ensure!(buffer.len() + n <= 1024, "状态帧过长");
+                    ensure!(buffer.len() + n <= 1024, tr!(frame_too_long));
                     buffer.extend_from_slice(&bytes[..n]);
                     reader.consume(n + usize::from(newline.is_some()));
                     if newline.is_none() {
@@ -193,7 +193,7 @@ fn connected(
                         Some("name") => {
                             let claim: RustNameClaim =
                                 serde_json::from_value(frame["name"].clone())?;
-                            ensure!(valid_name(claim.clone(), p.key.clone()), "名称签名错误");
+                            ensure!(valid_name(claim.clone(), p.key.clone()), tr!(name_signature));
                             store.change(|c| {
                                 if let Some(saved) = c.peers.iter_mut().find(|v| v.key == p.key) {
                                     saved.name = claim.name;
@@ -210,7 +210,7 @@ fn connected(
                                     p.remote_role().into(),
                                     now()
                                 ),
-                                "状态签名或租约无效"
+                                tr!(status_signature)
                             );
                             let response = if allowed {
                                 let (tx, rx) = std::sync::mpsc::channel();
@@ -234,10 +234,10 @@ fn connected(
                                     now(),
                                     elapsed_ms()
                                 ),
-                                "回执无效"
+                                tr!(invalid_ack)
                             );
                         }
-                        _ => anyhow::bail!("状态消息类型无效"),
+                        _ => anyhow::bail!(tr!(invalid_type)),
                     }
                 }
                 Err(e)
@@ -297,7 +297,7 @@ pub fn spawn(
                 };
                 if let Some(s) = stream {
                     if let Err(e) = connected(s, &p, &net, &store, &live, &events, &stop) {
-                        eprintln!("设备 {}：{e}", p.name);
+                        eprintln!("{}", tr!(peer_error, p.name, e));
                     }
                 }
                 thread::sleep(Duration::from_millis(500));
@@ -305,7 +305,7 @@ pub fn spawn(
             Ok(())
         });
         if let Err(e) = run {
-            eprintln!("设备连接失败：{e}");
+            eprintln!("{}", tr!(connection_error, e));
         }
     })
 }
@@ -321,7 +321,7 @@ fn microphone_session(
     wasapi::initialize_mta().ok()?;
     let mut wire = AudioWire::accept(s, p, AudioKind::Microphone)?;
     let data = wire.read()?;
-    ensure!(data.first() == Some(&1), "麦克风请求无效");
+    ensure!(data.first() == Some(&1), tr!(invalid_mic_request));
     let request: Value = serde_json::from_slice(&data[1..])?;
     let config = store.load()?;
     let peer = config
@@ -332,7 +332,7 @@ fn microphone_session(
                 && v.pending_until.is_none()
                 && endpoint.allowed(v, AudioKind::Microphone)
         })
-        .ok_or_else(|| anyhow::anyhow!("配对未激活"))?;
+        .ok_or_else(|| anyhow::anyhow!(tr!(inactive_pairing)))?;
     if request["operation"] == "probe" && !peer.sources.is_empty() {
         return wire.json(json!({"available":true}));
     }
@@ -344,11 +344,11 @@ fn microphone_session(
         wire.json(json!({"sources":sources}))?;
         return Ok(());
     }
-    ensure!(request["operation"] == "stream", "不支持的麦克风操作");
+    ensure!(request["operation"] == "stream", tr!(mic_operation));
     let id = request["sourceID"]
         .as_str()
-        .ok_or_else(|| anyhow::anyhow!("缺少输入设备"))?;
-    ensure!(sources.iter().any(|s| s.id == id), "此设备未授权共享");
+        .ok_or_else(|| anyhow::anyhow!(tr!(missing_input)))?;
+    ensure!(sources.iter().any(|s| s.id == id), tr!(not_shared));
     // At 48 kHz Float32, 48 KiB covers about 250 ms of unacknowledged speech.
     let buffer = match endpoint {
         AudioEndpoint::Lan(_) => 8192,
@@ -360,7 +360,7 @@ fn microphone_session(
     let stream_id = format!("{}|{}", p.id(), id);
     ensure!(
         live.lock().unwrap().streams.insert(stream_id.clone()),
-        "此输入已在向该 peer 传输"
+        tr!(streaming)
     );
     let result = (|| {
         wire.json(json!({"sampleRate":48000,"channels":1,"encoding":"f32le","packetFrames":960}))?;
@@ -401,7 +401,7 @@ fn speaker_session(
         .set_write_timeout(Some(Duration::from_millis(300)))?;
     let result = (|| {
         let frame = wire.read()?;
-        ensure!(frame.first() == Some(&1), "扬声器请求无效");
+        ensure!(frame.first() == Some(&1), tr!(invalid_speaker_request));
         let request: Value = serde_json::from_slice(&frame[1..])?;
         let config = store.load()?;
         ensure!(
@@ -410,15 +410,15 @@ fn speaker_session(
                     && saved.speaker_granted()
                     && endpoint.allowed(saved, AudioKind::Speaker))
                 && !stop.load(Ordering::Relaxed),
-            "接收已关闭或 Mac 尚未获得授权"
+            tr!(not_allowed)
         );
         if request["operation"] == "probe" {
             return wire.json(json!({"available":true}));
         }
-        ensure!(request["operation"] == "play", "不支持的扬声器操作");
+        ensure!(request["operation"] == "play", tr!(speaker_operation));
         {
             let mut live = live.lock().unwrap();
-            ensure!(live.speaker.is_none(), "另一台 Mac 正在投放");
+            ensure!(live.speaker.is_none(), tr!(speaker_busy));
             live.speaker = Some(p.id());
         }
         let played = (|| -> Result<()> {
@@ -446,7 +446,7 @@ fn speaker_session(
     if let Err(error) = &result {
         if !stop.load(Ordering::Relaxed) {
             let _ = wire.json(
-                json!({"error":format!("播放失败：{error}").chars().take(120).collect::<String>()}),
+                json!({"error":tr!(playback_error, error).chars().take(120).collect::<String>()}),
             );
         }
     }
@@ -513,7 +513,7 @@ pub fn spawn_audio(
                             let handle = thread::spawn(move || {
                                 if let Err(e) = session(s, &p, endpoint, &store, &live, &stop) {
                                     if !stop.load(Ordering::Relaxed) {
-                                        eprintln!("{} {}：{e}", kind.label(), p.name);
+                                        eprintln!("{} {}: {e}", kind.label(), p.name);
                                     }
                                 }
                             });
@@ -548,7 +548,7 @@ pub fn spawn_audio(
             AudioEndpoint::Direct(port) => direct_listener(port).and_then(serve),
         };
         if let Err(e) = run {
-            eprintln!("{}服务失败：{e}", kind.label());
+            eprintln!("{}", tr!(service_error, kind.label(), e));
         }
     })
 }

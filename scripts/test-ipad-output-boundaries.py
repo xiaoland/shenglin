@@ -172,7 +172,7 @@ with tempfile.TemporaryDirectory(prefix='shenglin-ipad-output-') as directory:
     swift = target / 'Check.swift'
     swift.write_text(source)
     subprocess.run([str(root / 'scripts/build-rust-core.sh'), 'macos'], check=True)
-    subprocess.run(['swiftc', '-I', str(root / 'local/rust-bindings/swift'),
+    subprocess.run(['swiftc', root / 'Shared/Localization.swift', '-I', str(root / 'local/rust-bindings/swift'),
                     str(root / 'local/rust-bindings/swift/ShenglinRust.swift'),
                     str(root / 'local/rust-target/aarch64-apple-darwin/release/libshenglin_core.a'), '-lc++', '-parse-as-library', str(root / 'Shared/Protocol.swift'),
                     str(root / 'Shared/PeerState.swift'), str(root / 'Shared/PairingProtocol.swift'),

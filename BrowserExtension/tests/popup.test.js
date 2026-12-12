@@ -2,18 +2,25 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
 import App from '../entrypoints/popup/App.vue';
+import en from '../public/_locales/en/messages.json';
+import zhCN from '../public/_locales/zh_CN/messages.json';
+import zhTW from '../public/_locales/zh_TW/messages.json';
 
 let wrapper, response, sendMessage;
-async function popup(url, initial) {
+function mockBrowser(query, sendMessage, messages = zhCN) {
+  vi.stubGlobal('chrome', {
+    i18n: { getMessage: key => messages[key].message },
+    tabs: { query: vi.fn(query) },
+    runtime: { sendMessage },
+  });
+}
+async function popup(url, initial, messages = zhCN) {
   response = initial;
   sendMessage = vi.fn(async () => {
     if (response instanceof Error) throw response;
     return response;
   });
-  vi.stubGlobal('chrome', {
-    tabs: { query: vi.fn(async () => [{ id: 7, url }]) },
-    runtime: { sendMessage },
-  });
+  mockBrowser(async () => [{ id: 7, url }], sendMessage, messages);
   wrapper = mount(App);
   await flushPromises();
   return wrapper;
@@ -128,7 +135,7 @@ describe('弹窗参与方式', () => {
   });
 
   it('未读到当前页面时给出错误且不能发送操作', async () => {
-    vi.stubGlobal('chrome', { tabs: { query: vi.fn(async () => []) }, runtime: { sendMessage: vi.fn() } });
+    mockBrowser(async () => [], vi.fn());
     wrapper = mount(App);
     await flushPromises();
     expect(wrapper.get('#notice').text()).toBe('无法读取当前标签页。');
@@ -153,10 +160,7 @@ describe('弹窗参与方式', () => {
   it('初始化期间关闭弹窗也不会留下定时器', async () => {
     let complete;
     sendMessage = vi.fn(() => new Promise(resolve => { complete = resolve; }));
-    vi.stubGlobal('chrome', {
-      tabs: { query: vi.fn(async () => [{ id: 7, url: 'https://example.com/' }]) },
-      runtime: { sendMessage },
-    });
+    mockBrowser(async () => [{ id: 7, url: 'https://example.com/' }], sendMessage);
     wrapper = mount(App);
     await flushPromises();
     expect(sendMessage).toHaveBeenCalledTimes(1);
@@ -168,4 +172,16 @@ describe('弹窗参与方式', () => {
     expect(sendMessage).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
   });
+});
+
+it.each([
+  ['Shenglin', en, 'Call', 'Open Shenglin on your Mac.'],
+  ['声邻', zhCN, '通话', '请打开 Mac 端声邻。'],
+  ['聲鄰', zhTW, '通話', '請在 Mac 上開啟聲鄰。'],
+])('localizes the title, controls and native host error (%s)', async (title, messages, call, error) => {
+  await popup('https://chatgpt.com/', { connection: 'unavailable', nativeError: 'appUnavailable' }, messages);
+  expect(wrapper.get('h1').text()).toBe(title);
+  expect(choice('conversation').text()).toBe(call);
+  expect(wrapper.get('#notice').text()).toBe(error);
+  expect(wrapper.get('[role=group]').attributes('aria-label')).toBe(messages.roleGroup.message);
 });

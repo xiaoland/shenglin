@@ -33,13 +33,13 @@ struct OutputRoute {
 
     static func current() throws -> Self {
         guard let id = audioProperty(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultOutputDevice), id != 0 else {
-            throw outputError("默认输出设备不可用")
+            throw outputError(L("Default output unavailable"))
         }
         var address = outputAddress(kAudioDevicePropertyDeviceUID)
         var uid: Unmanaged<CFString>?
         var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
-        try outputCheck(AudioObjectGetPropertyData(id, &address, 0, nil, &size, &uid), "读取输出设备标识")
-        guard let uid = uid?.takeRetainedValue() as String? else { throw outputError("输出设备标识不可用") }
+        try outputCheck(AudioObjectGetPropertyData(id, &address, 0, nil, &size, &uid), L("Read output device ID"))
+        guard let uid = uid?.takeRetainedValue() as String? else { throw outputError(L("Output device ID unavailable")) }
         address = outputAddress(kAudioDevicePropertyVolumeScalar, scope: kAudioObjectPropertyScopeOutput)
         var volume: Float = -1
         size = UInt32(MemoryLayout<Float>.size)
@@ -52,7 +52,7 @@ private func outputError(_ message: String) -> NSError {
     NSError(domain: "ShenglinOutput", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
 }
 func outputCheck(_ status: OSStatus, _ operation: String) throws {
-    if status != noErr { throw outputError("\(operation)失败（\(status)）") }
+    if status != noErr { throw outputError(L("%@ failed (%@)", operation, status)) }
 }
 
 private struct OutputProcess: Hashable {
@@ -75,11 +75,11 @@ private struct OutputProcess: Hashable {
         var address = outputAddress(kAudioHardwarePropertyProcessObjectList)
         var size: UInt32 = 0
         let system = AudioObjectID(kAudioObjectSystemObject)
-        try outputCheck(AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size), "读取播放进程")
+        try outputCheck(AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size), L("Read playback process"))
         var objects = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
         if objects.isEmpty { return [] }
         try objects.withUnsafeMutableBufferPointer {
-            try outputCheck(AudioObjectGetPropertyData(system, &address, 0, nil, &size, $0.baseAddress!), "读取播放进程")
+            try outputCheck(AudioObjectGetPropertyData(system, &address, 0, nil, &size, $0.baseAddress!), L("Read playback process"))
         }
         return objects.compactMap { object in
             guard audioProperty(object, kAudioProcessPropertyIsRunningOutput) == 1 else { return nil }
@@ -136,40 +136,40 @@ private final class NativeOutputRelay {
         do {
             guard gain.isFinite, (0...1).contains(gain), !processes.isEmpty,
                   processes.allSatisfy({ OutputProcess.read($0.object) == $0 }) else {
-                throw outputError("播放进程已经更换，未接管输出")
+                throw outputError(L("Playback process changed. Output left unchanged."))
             }
             // First release accepts only the measured output-only, single stereo-stream path.
             // ponytail: duplex/multistream routes need an explicitly verified channel map before capture.
             var address = outputAddress(kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeInput)
             var size: UInt32 = 0
-            try outputCheck(AudioObjectGetPropertyDataSize(route.id, &address, 0, nil, &size), "检查输出设备")
-            guard size == 0 else { throw outputError("此输出设备含输入流，暂不支持应用调音") }
+            try outputCheck(AudioObjectGetPropertyDataSize(route.id, &address, 0, nil, &size), L("Check output device"))
+            guard size == 0 else { throw outputError(L("App volume control unavailable for outputs with input streams")) }
             address = outputAddress(kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeOutput)
-            try outputCheck(AudioObjectGetPropertyDataSize(route.id, &address, 0, nil, &size), "检查输出流")
-            guard size == MemoryLayout<AudioObjectID>.size else { throw outputError("暂不支持多输出流设备") }
+            try outputCheck(AudioObjectGetPropertyDataSize(route.id, &address, 0, nil, &size), L("Check output stream"))
+            guard size == MemoryLayout<AudioObjectID>.size else { throw outputError(L("Devices with multiple output streams are unsupported")) }
             let description = CATapDescription(processes: processes.map(\.object), deviceUID: route.uid, stream: 0)
-            description.name = "声邻其他应用输出"
+            description.name = L("Shenglin Other Apps")
             description.isPrivate = true
             description.muteBehavior = .mutedWhenTapped
-            try outputCheck(AudioHardwareCreateProcessTap(description, &tap), "创建应用输出 Tap（请检查系统音频录制授权）")
+            try outputCheck(AudioHardwareCreateProcessTap(description, &tap), L("Create app audio tap (check system audio recording access)"))
             address = outputAddress(kAudioTapPropertyFormat)
             var format = AudioStreamBasicDescription()
             size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
-            try outputCheck(AudioObjectGetPropertyData(tap, &address, 0, nil, &size, &format), "读取输出格式")
+            try outputCheck(AudioObjectGetPropertyData(tap, &address, 0, nil, &size, &format), L("Read output format"))
             guard format.mFormatID == kAudioFormatLinearPCM, format.mFormatFlags & kAudioFormatFlagIsFloat != 0,
                   format.mFormatFlags & kAudioFormatFlagIsNonInterleaved == 0,
                   format.mBitsPerChannel == 32, format.mChannelsPerFrame == 2,
                   format.mBytesPerFrame == 8, format.mSampleRate.isFinite, (8000...192000).contains(format.mSampleRate) else {
-                throw outputError("暂不支持此输出音频格式")
+                throw outputError(L("Unsupported output audio format"))
             }
-            let composition: [String: Any] = [kAudioAggregateDeviceNameKey: "声邻应用调音（临时）",
+            let composition: [String: Any] = [kAudioAggregateDeviceNameKey: L("Shenglin App Volume (temporary)"),
                 kAudioAggregateDeviceUIDKey: UUID().uuidString, kAudioAggregateDeviceIsPrivateKey: true,
                 kAudioAggregateDeviceMainSubDeviceKey: route.uid,
                 kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: route.uid]],
                 kAudioAggregateDeviceTapAutoStartKey: true,
                 kAudioAggregateDeviceTapListKey: [[kAudioSubTapUIDKey: description.uuid.uuidString,
                                                   kAudioSubTapDriftCompensationKey: true]]]
-            try outputCheck(AudioHardwareCreateAggregateDevice(composition as CFDictionary, &aggregate), "创建应用重放设备")
+            try outputCheck(AudioHardwareCreateAggregateDevice(composition as CFDictionary, &aggregate), L("Create app playback device"))
             let faultCount = faults, callbackCount = callbacks
             try outputCheck(AudioDeviceCreateIOProcIDWithBlock(&io, aggregate, nil) { _, input, _, output, _ in
                 guard applyOutputGain(input, output, gain: gain) else {
@@ -177,8 +177,8 @@ private final class NativeOutputRelay {
                     return
                 }
                 OSAtomicAdd64Barrier(1, callbackCount)
-            }, "创建应用重放回调")
-            try outputCheck(AudioDeviceStart(aggregate, io), "启动应用重放")
+            }, L("Create app playback callback"))
+            try outputCheck(AudioDeviceStart(aggregate, io), L("Start app playback"))
             running = true
         } catch {
             stop()
@@ -238,7 +238,7 @@ struct OutputRound {
     private var selected = Set<OutputProcess>()
     private var gain: Float?
     private var failed = false
-    private(set) var status = "应用输出保持原状"
+    private(set) var status = L("App volume unchanged")
 
     func update(_ action: OutputRound.NativeAction, protected: Set<String>, inputKnown: Bool) -> String {
         let route: OutputRoute, requested: Float
@@ -246,14 +246,14 @@ struct OutputRound {
         case .restore:
             let hadRelay = relay != nil
             relay = nil; selected = []; gain = nil; failed = false
-            status = "应用输出保持原状"
+            status = L("App volume unchanged")
             return hadRelay ? "restored" : "alreadyRestored"
         case .routed:
             relay = nil; selected = []; gain = nil
-            status = "远程扬声器接管期间暂停本机应用调音"
+            status = L("App volume adjustments paused while streaming to a remote speaker")
             return "outputRouted"
         case .preserve:
-            relay = nil; status = "已解除本轮衰减，保留手动音量或新输出设备"
+            relay = nil; status = L("Kept your volume or output selection for this session")
             return "preservedManual"
         case .unavailable(let message):
             relay = nil; selected = []; failed = true; status = message
@@ -262,11 +262,11 @@ struct OutputRound {
             route = output; requested = target
         }
         do {
-            guard inputKnown else { relay = nil; selected = []; status = "输入状态未知，应用输出保持原状"; return "unknown" }
-            guard #available(macOS 14.2, *) else { status = "应用调音需要 macOS 14.2 或更新版本"; return "outputUnsupported" }
+            guard inputKnown else { relay = nil; selected = []; status = L("Input state unknown. App volume unchanged."); return "unknown" }
+            guard #available(macOS 14.2, *) else { status = L("App volume control requires macOS 14.2 or later"); return "outputUnsupported" }
             if let relay = relay as? NativeOutputRelay, !relay.healthy {
                 failed = true; self.relay = nil
-                status = "应用重放中断，已解除本轮原生衰减"
+                status = L("App playback interrupted. Native app volume restored for this session.")
             }
             guard !failed else { return "outputUnsupported" }
             // The GUI and the audio agent run the same executable, even before status is written.
@@ -288,7 +288,7 @@ struct OutputRound {
                 }?.localizedName ?? NSRunningApplication(processIdentifier: process.pid)?.localizedName
                     ?? executablePath(pid: process.pid).map { URL(fileURLWithPath: $0).lastPathComponent }
             }).sorted()
-            status = processes.isEmpty ? "输入应用的输出保持原状，暂无可调低的原生应用" : "已调低：\(names.joined(separator: "、"))"
+            status = processes.isEmpty ? L("Input apps unchanged. No other native apps to turn down.") : L("Lowered volume: %@", names.joined(separator: ", "))
             return processes.isEmpty ? "alreadyQuiet" : "selectiveApplied"
         } catch {
             relay = nil; selected = []; failed = true
@@ -317,14 +317,14 @@ enum ApplicationOutputValidation {
                 var object = AudioObjectID(0), size = UInt32(MemoryLayout<AudioObjectID>.size)
                 var address = outputAddress(kAudioHardwarePropertyTranslatePIDToProcessObject)
                 try outputCheck(AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address,
-                    UInt32(MemoryLayout<pid_t>.size), &target, &size, &object), "读取实验音源")
-                guard let process = OutputProcess.read(object), process.pid == pid else { throw outputError("实验音源已经退出") }
+                    UInt32(MemoryLayout<pid_t>.size), &target, &size, &object), L("Read test audio source"))
+                guard let process = OutputProcess.read(object), process.pid == pid else { throw outputError(L("Test audio source exited")) }
                 let route = try OutputRoute.current()
                 relay = try NativeOutputRelay(processes: [process], route: route, gain: gain)
                 print("OUTPUT_VALIDATION_READY target=\(pid) gain=\(gain) device=\(route.uid)"); fflush(stdout)
                 for _ in 0..<(seconds * 20) {
                     guard relay?.healthy == true, try OutputRoute.current().uid == route.uid,
-                          OutputProcess.read(object) == process else { throw outputError("实验音源、路由或重放状态发生变化") }
+                          OutputProcess.read(object) == process else { throw outputError(L("Test audio source, route or playback status changed")) }
                     usleep(50_000)
                 }
                 relay = nil
@@ -332,7 +332,7 @@ enum ApplicationOutputValidation {
                 exit(0)
             } catch {
                 relay = nil
-                fputs("输出验证失败：\(error.localizedDescription)\n", stderr)
+                fputs(L("Output verification failed: %@\n", error.localizedDescription), stderr)
                 exit(1)
             }
         }

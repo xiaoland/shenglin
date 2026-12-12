@@ -27,12 +27,12 @@ private struct MainView: View {
     @State private var confirmPeerRemoval = false
 
     private var coordinationStatus: (title: String, symbol: String) {
-        guard server.enabled else { return ("已暂停", "pause.circle") }
-        guard server.startupIssue == nil else { return ("协同暂不可用", "exclamationmark.circle") }
-        guard server.isPaired else { return ("尚未添加设备", "link") }
+        guard server.enabled else { return (L("Paused"), "pause.circle") }
+        guard server.startupIssue == nil else { return (L("Coordination unavailable"), "exclamationmark.circle") }
+        guard server.isPaired else { return (L("No devices added"), "link") }
         let available = server.pairedPeerDisplays.filter(\.allowsCoordination).count
-        if available > 0 { return ("\(available) 台设备可协同", "checkmark.circle") }
-        let title = server.pairedPeerDisplays.contains(where: \.connected) ? "等待空间条件" : "等待设备连接"
+        if available > 0 { return (L("Devices ready: %@", available), "checkmark.circle") }
+        let title = server.pairedPeerDisplays.contains(where: \.connected) ? L("Waiting for proximity requirements") : L("Waiting for devices to connect")
         return (title, "clock")
     }
 
@@ -41,7 +41,7 @@ private struct MainView: View {
         NavigationStack {
             Form {
                 Section {
-                    Toggle("自动协同", isOn: Binding(get: { server.enabled }, set: server.setEnabled))
+                    Toggle(L("Auto Coordination"), isOn: Binding(get: { server.enabled }, set: server.setEnabled))
                     Label(status.title, systemImage: status.symbol)
                         .foregroundStyle(.secondary)
                     Label(server.recordingStatus, systemImage: "mic")
@@ -53,87 +53,87 @@ private struct MainView: View {
                 }
 
                 Section {
-                    Toggle("共享内置麦克风", isOn: Binding(get: { server.microphoneEnabled }, set: server.setMicrophoneEnabled))
+                    Toggle(L("Share Built-in Microphone"), isOn: Binding(get: { server.microphoneEnabled }, set: server.setMicrophoneEnabled))
                     Text(server.microphoneStatus).foregroundStyle(.secondary)
                 }
 
                 Section {
-                    Toggle("用作远程扬声器", isOn: Binding(get: { server.speakerEnabled }, set: server.setSpeakerEnabled))
+                    Toggle(L("Use as Remote Speaker"), isOn: Binding(get: { server.speakerEnabled }, set: server.setSpeakerEnabled))
                     Text(server.speakerStatus).foregroundStyle(.secondary)
                 }
 
                 Section {
                     HStack {
-                        Text("媒体音量降至")
+                        Text(L("Lower media volume to"))
                         Spacer()
                         Text(targetVolume, format: .percent.precision(.fractionLength(0)))
                             .monospacedDigit().foregroundStyle(.secondary)
                     }
                     Slider(value: $targetVolume, in: 0...0.5, step: 0.05)
-                        .accessibilityLabel("其他设备录音时的媒体音量")
+                        .accessibilityLabel(L("Media volume when another device records"))
                         .accessibilityValue(Text(targetVolume, format: .percent.precision(.fractionLength(0))))
-                    Button("立即恢复音量", systemImage: "speaker.wave.2") { server.restoreNow() }
+                    Button(L("Restore Volume Now"), systemImage: "speaker.wave.2") { server.restoreNow() }
                         .disabled(server.startupIssue != nil)
                 } header: {
-                    Text("其他设备录音时")
+                    Text(L("When another device records"))
                 } footer: {
-                    Text("仅降低音量；更改目标从下一次协同生效。")
+                    Text(L("Volume can only decrease. Changes apply next time."))
                 }
 
-                Section("设备") {
+                Section(L("Devices")) {
                     if server.pairingPendingActivation {
                         Button { presentedSheet = .pairing } label: {
-                            Label("新设备等待连接", systemImage: "hourglass")
+                            Label(L("New device waiting to connect"), systemImage: "hourglass")
                         }
                     }
                     ForEach(server.pairedPeerDisplays) { peer in
                         DisclosureGroup {
-                            LabeledContent("协同连接", value: peer.link)
-                            LabeledContent("空间条件", value: server.enabled ? peer.space : "已暂停")
-                            Toggle("允许使用内置麦克风", isOn: Binding(
+                            LabeledContent(L("Connection"), value: peer.link)
+                            LabeledContent(L("Proximity requirements"), value: server.enabled ? peer.space : L("Paused"))
+                            Toggle(L("Allow microphone access"), isOn: Binding(
                                 get: { peer.microphoneShared }, set: { server.setMicrophoneShared(peer.id, shared: $0) }))
                             if peer.canSendToSpeaker {
-                                Toggle("允许投放音频", isOn: Binding(
+                                Toggle(L("Allow audio playback"), isOn: Binding(
                                     get: { peer.speakerShared }, set: { server.setSpeakerShared(peer.id, shared: $0) }))
-                                Toggle("允许跨网音频", isOn: Binding(
+                                Toggle(L("Allow cross-network audio"), isOn: Binding(
                                     get: { peer.directAudioPort != nil }, set: { server.setDirectAudio(peer.id, enabled: $0) }))
                                 if let port = peer.directAudioPort {
-                                    Text("麦克风 TCP \(String(port)) · 扬声器 TCP \(String(Int(port) + 1))。仅开放已授权且已开启的功能。")
+                                    Text(L("Microphone TCP %@ · Speaker TCP %@. Only enabled features with permission are available.", String(port), String(Int(port) + 1)))
                                         .foregroundStyle(.secondary)
                                 } else {
-                                    Text("允许此 Mac 通过 IP 或域名直连，包括 VPN 和移动网络。").foregroundStyle(.secondary)
+                                    Text(L("Allow this Mac to connect by IP address or hostname, including over VPN or mobile networks.")).foregroundStyle(.secondary)
                                 }
                             }
-                            Button("取消配对", role: .destructive) {
+                            Button(L("Unpair"), role: .destructive) {
                                 removingPeer = peer
                                 confirmPeerRemoval = true
                             }
                         } label: {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(peer.name).foregroundStyle(.primary)
-                                Text(server.enabled ? peer.summary : "已暂停")
+                                Text(server.enabled ? peer.summary : L("Paused"))
                                     .font(.subheadline).foregroundStyle(.secondary)
                             }
                             .padding(.vertical, 4)
                         }
                     }
                     if let error = server.peerRemovalError { Text(error).foregroundStyle(.red) }
-                    Button("添加设备", systemImage: "plus") { presentedSheet = .pairing }
+                    Button(L("Add Device"), systemImage: "plus") { presentedSheet = .pairing }
                 }
             }
-            .confirmationDialog("取消与\(removingPeer?.name ?? "设备")的配对？", isPresented: $confirmPeerRemoval, titleVisibility: .visible) {
-                Button("取消配对", role: .destructive) {
+            .confirmationDialog(L("Unpair %@?", removingPeer?.name ?? L("Device")), isPresented: $confirmPeerRemoval, titleVisibility: .visible) {
+                Button(L("Unpair"), role: .destructive) {
                     if let peer = removingPeer { server.removePeer(peer.id) }
                     removingPeer = nil
                 }
-                Button("保留配对", role: .cancel) { removingPeer = nil }
+                Button(L("Keep Paired"), role: .cancel) { removingPeer = nil }
             } message: {
-                Text("移除此设备在本机的配对，并撤销其麦克风和扬声器授权。")
+                Text(L("Remove the pairing on this device and revoke access to its microphone and speaker."))
             }
-            .navigationTitle("声邻")
+            .navigationTitle(L("Shenglin"))
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("设置", systemImage: "gearshape") { presentedSheet = .settings }
+                    Button(L("Settings"), systemImage: "gearshape") { presentedSheet = .settings }
                 }
             }
             .sheet(item: $presentedSheet) { sheet in
@@ -160,41 +160,41 @@ private struct SettingsView: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("设备名称", text: $deviceNameInput)
+                    TextField(L("Device name"), text: $deviceNameInput)
                         .textInputAutocapitalization(.never)
                         .submitLabel(.done)
                         .onSubmit(saveName)
                         .disabled(server.pairingMode)
-                    Button("保存名称", action: saveName).disabled(!canSave)
+                    Button(L("Save Name"), action: saveName).disabled(!canSave)
                 } header: {
-                    Text("设备名称")
+                    Text(L("Device name"))
                 } footer: {
                     if server.pairingMode {
-                        Text("配对期间不能修改名称。")
+                        Text(L("You cannot rename this device while pairing."))
                     } else if trimmedName.isEmpty || trimmedName.count > 32 {
-                        Text("请输入 1～32 个字符。").foregroundStyle(.red)
+                        Text(L("Enter 1–32 characters.")).foregroundStyle(.red)
                     }
                 }
                 Section {
-                    Picker("网络范围", selection: Binding(get: { server.networkScope }, set: server.setNetworkScope)) {
-                    Text("同一 Wi-Fi").tag(NetworkScope.wifi)
-                    Text("同一局域网").tag(NetworkScope.lan)
+                    Picker(L("Network"), selection: Binding(get: { server.networkScope }, set: server.setNetworkScope)) {
+                    Text(L("Same Wi-Fi")).tag(NetworkScope.wifi)
+                    Text(L("Same LAN")).tag(NetworkScope.lan)
                 }
-                Picker("蓝牙组合", selection: Binding(get: { server.spaceMode }, set: server.setSpaceMode)) {
-                        Text("蓝牙或所选网络").tag(SpaceMode.nearbyOrWiFi)
-                        Text("蓝牙且所选网络").tag(SpaceMode.nearbyAndWiFi)
+                Picker(L("Bluetooth requirement"), selection: Binding(get: { server.spaceMode }, set: server.setSpaceMode)) {
+                        Text(L("Bluetooth or selected network")).tag(SpaceMode.nearbyOrWiFi)
+                        Text(L("Bluetooth and selected network")).tag(SpaceMode.nearbyAndWiFi)
                     }
                 } footer: {
-                    Text("同一 Wi-Fi 要求双方通过 Wi-Fi 认证互通；局域网也支持网线。网络互通不代表在同一房间。")
+                    Text(L("Same Wi-Fi requires both devices to authenticate over Wi-Fi. LAN also allows Ethernet. Devices on the same network may be in different rooms."))
                 }
                 Section {
-                    NavigationLink("运行详情") { DiagnosticsView(server: server) }
+                    NavigationLink(L("Activity Details")) { DiagnosticsView(server: server) }
                 }
             }
-            .navigationTitle("设置")
+            .navigationTitle(L("Settings"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button(L("Done")) { dismiss() } }
             }
             .onAppear { deviceNameInput = server.deviceName }
         }
@@ -217,7 +217,7 @@ private struct PairingView: View {
         NavigationStack {
             Form {
                 Section {
-                    LabeledContent("本机", value: server.deviceName)
+                    LabeledContent(L("This device"), value: server.deviceName)
                     if let code = server.shortCode {
                         Text(code)
                             .font(.system(.largeTitle, design: .monospaced).weight(.semibold))
@@ -226,25 +226,25 @@ private struct PairingView: View {
                             .minimumScaleFactor(0.5)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 24)
-                            .accessibilityLabel("配对验证码 \(code)")
+                            .accessibilityLabel(L("Pairing code %@", code))
                             .textSelection(.enabled)
                     }
                 } footer: {
                     if server.shortCode != nil {
-                        Text("在另一台设备的声邻中添加「\(server.deviceName)」，输入此验证码。2 分钟内有效。")
+                        Text(L("Add “%@” in Shenglin on the other device and enter this code within two minutes.", server.deviceName))
                     }
                 }
-                Section("连接方式") {
-                    Button("通过局域网显示验证码") { server.beginWiFiPairing() }
-                    Button("通过蓝牙与 Mac 配对") { server.beginPairing() }
-                    Button("查找设备并输入验证码") { server.browseWiFiPairing() }
+                Section(L("Connection method")) {
+                    Button(L("Show Code on LAN")) { server.beginWiFiPairing() }
+                    Button(L("Pair with a Mac via Bluetooth")) { server.beginPairing() }
+                    Button(L("Find Devices and Enter Code")) { server.browseWiFiPairing() }
                     ForEach(server.nearbyPairingPeers) { peer in
                         Button(peer.name) { server.chooseWiFiPeer(peer.id) }
                     }
                     if server.awaitingWiFiCode {
-                        TextField("对方的六位验证码", text: $codeInput)
+                        TextField(L("6-digit code from the other device"), text: $codeInput)
                             .keyboardType(.numberPad)
-                        Button("验证并添加") { server.submitWiFiCode(codeInput); codeInput = "" }
+                        Button(L("Verify and Add")) { server.submitWiFiCode(codeInput); codeInput = "" }
                             .disabled(codeInput.count != 6)
                     }
                 }.disabled(!server.enabled || server.pairingPendingActivation)
@@ -255,14 +255,14 @@ private struct PairingView: View {
                         Text(server.pairingStatus).foregroundStyle(.secondary)
                     }
                 } footer: {
-                    if !server.enabled { Text("请先在主界面开启自动协同。") }
+                    if !server.enabled { Text(L("Turn on Auto Coordination on the main screen first.")) }
                 }
             }
-            .navigationTitle("添加设备")
+            .navigationTitle(L("Add Device"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(server.pairingMode ? "取消" : "完成") { dismiss() }
+                    Button(server.pairingMode ? L("Cancel") : L("Done")) { dismiss() }
                 }
             }
             .onAppear {
@@ -284,18 +284,18 @@ private struct DiagnosticsView: View {
 
     var body: some View {
         Form {
-            Section("运行状态") {
+            Section(L("Activity")) {
                 Text(server.status)
                 Text(server.recordingStatus)
                 Text(server.spaceStatus)
             }
-            Section("最近一次音量操作") { Text(server.lastAction) }
-            Section("当前媒体音量") { SystemVolumeView().frame(height: 44) }
+            Section(L("Last volume adjustment")) { Text(server.lastAction) }
+            Section(L("Current media volume")) { SystemVolumeView().frame(height: 44) }
             Section {
-                Text("麦克风仅在开启共享、授权接收设备并被实际使用时采集。")
+                Text(L("Audio is captured only when sharing is on and an authorized device uses the microphone."))
             }
         }
-        .navigationTitle("运行详情")
+        .navigationTitle(L("Activity Details"))
         .navigationBarTitleDisplayMode(.inline)
     }
 }

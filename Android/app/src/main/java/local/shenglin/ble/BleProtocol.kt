@@ -12,7 +12,7 @@ object BleProtocol {
 
     @JvmStatic fun slice(value: ByteArray?, offset: Int, mtu: Int): ByteArray {
         require(value != null && value.size <= MAX_VALUE && offset >= 0 && offset <= value.size && mtu >= 23) {
-            "无效读取偏移"
+            "Invalid read offset"
         }
         return value.copyOfRange(offset, minOf(value.size, offset + mtu - 1))
     }
@@ -26,7 +26,7 @@ object BleProtocol {
                 (characteristic != null && characteristic != id)
             ) {
                 clear()
-                throw IllegalArgumentException("无效长写入")
+                throw IllegalArgumentException("Invalid long write")
             }
             characteristic = id
             bytes.write(value)

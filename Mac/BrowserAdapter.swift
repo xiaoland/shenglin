@@ -29,7 +29,7 @@ struct BrowserReply: Codable {
     var summary: String {
         let calls = pages.filter { $0.role == "conversation" }.count
         let background = pages.filter { $0.role == "background" && $0.controllable }.count
-        return "\(calls) 个网页保留输出，\(background) 个背景网页可调音" + (known ? "" : "；请在开启 Voice 前调用扩展")
+        return L("Tabs with protected audio: %@. Adjustable background tabs: %@", calls, background) + (known ? "" : L(". Open the extension before starting Voice"))
     }
     func expire(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         clients = clients.filter { $0.value.expires > now }
@@ -41,11 +41,11 @@ struct BrowserReply: Codable {
                   ["conversation", "background"].contains($0.role) &&
                   ["active", "idle", "unknown"].contains($0.input) &&
                   ($0.role != "background" || $0.input == "idle") }) else {
-            throw NSError(domain: "ShenglinBrowser", code: 1, userInfo: [NSLocalizedDescriptionKey: "网页状态无效或超过 64 页上限"])
+            throw NSError(domain: "ShenglinBrowser", code: 1, userInfo: [NSLocalizedDescriptionKey: L("Invalid tab status or more than 64 tabs")])
         }
         expire()
         guard clients[snapshot.connection] != nil || clients.count < 16 else {
-            throw NSError(domain: "ShenglinBrowser", code: 1, userInfo: [NSLocalizedDescriptionKey: "浏览器连接数量超过上限"])
+            throw NSError(domain: "ShenglinBrowser", code: 1, userInfo: [NSLocalizedDescriptionKey: L("Too many browser connections")])
         }
         clients[snapshot.connection] = Client(pages: snapshot.pages, expires: ProcessInfo.processInfo.systemUptime + 5)
     }
@@ -71,12 +71,12 @@ enum BrowserNativeHost {
                 do {
                     let response = try ControlIPC.exchange(ControlRequest(command: "browser.state", browser: snapshot))
                     browserResponse = ControlResponse(ok: response.ok && response.browser != nil,
-                        message: response.browser == nil ? response.message ?? "请启动支持网页协同的声邻版本" : response.message,
+                        message: response.browser == nil ? response.message ?? L("Start a version of Shenglin that supports browser coordination") : response.message,
                         status: nil, browser: response.browser)
                 } catch {
                     // Keep the browser connection alive so the next snapshot can recover after the App starts.
                     browserResponse = ControlResponse(ok: false,
-                        message: "无法连接声邻 App，请从应用程序打开声邻；连接恢复后会自动重试。\(error.localizedDescription)",
+                        message: "appUnavailable",
                         status: nil, browser: nil)
                 }
                 let payload = try JSONEncoder().encode(browserResponse)
@@ -88,7 +88,7 @@ enum BrowserNativeHost {
             exit(0)
         } catch {
             // stdout is exclusively the Native Messaging frame stream.
-            fputs("声邻浏览器桥接失败：\(error.localizedDescription)\n", stderr)
+            fputs(L("Shenglin browser bridge failed: %@\n", error.localizedDescription), stderr)
             exit(1)
         }
     }
@@ -97,7 +97,7 @@ enum BrowserNativeHost {
         while data.count < count {
             guard let next = try handle.read(upToCount: count - data.count), !next.isEmpty else {
                 if allowEOF && data.isEmpty { return nil }
-                throw NSError(domain: "ShenglinBrowser", code: 1, userInfo: [NSLocalizedDescriptionKey: "浏览器消息不完整"])
+                throw NSError(domain: "ShenglinBrowser", code: 1, userInfo: [NSLocalizedDescriptionKey: L("Incomplete browser message")])
             }
             data.append(next)
         }
@@ -108,7 +108,7 @@ enum BrowserNativeHost {
         guard Bundle.main.bundleIdentifier == "local.shenglin.mac", let executable = Bundle.main.executableURL,
               let resource = Bundle.main.resourceURL?.appendingPathComponent("BrowserExtension"),
               FileManager.default.fileExists(atPath: resource.appendingPathComponent("manifest.json").path) else {
-            throw NSError(domain: "ShenglinBrowser", code: 1, userInfo: [NSLocalizedDescriptionKey: "请使用已打包的声邻 App 安装浏览器连接"])
+            throw NSError(domain: "ShenglinBrowser", code: 1, userInfo: [NSLocalizedDescriptionKey: L("Install the browser connection from the packaged Shenglin app")])
         }
         let support = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
         // Chrome launches a native host without custom arguments; a tiny launcher selects this App's host mode.
@@ -118,7 +118,7 @@ enum BrowserNativeHost {
         let quoted = "'" + executable.path.replacingOccurrences(of: "'", with: "'\\''") + "'"
         try Data("#!/bin/sh\nexec \(quoted) --browser-native-host \"$@\"\n".utf8).write(to: launcher, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: launcher.path)
-        let manifest: [String: Any] = ["name": name, "description": "声邻本机网页音频协调", "path": launcher.path,
+        let manifest: [String: Any] = ["name": name, "description": L("Shenglin local browser audio coordination"), "path": launcher.path,
                                      "type": "stdio", "allowed_origins": ["chrome-extension://\(extensionID)/"]]
         let data = try JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .sortedKeys])
         for browser in ["Google/Chrome", "Chromium", "net.imput.helium", "Helium"] {

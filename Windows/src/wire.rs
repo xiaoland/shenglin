@@ -27,8 +27,8 @@ impl AudioKind {
     }
     pub fn label(self) -> &'static str {
         match self {
-            Self::Microphone => "麦克风",
-            Self::Speaker => "扬声器",
+            Self::Microphone => tr!(microphone),
+            Self::Speaker => tr!(speaker),
         }
     }
     fn proof(self, stage: &str) -> String {
@@ -63,23 +63,23 @@ pub fn line(s: &mut TcpStream, max: usize) -> Result<String> {
         }
         data.push(b[0]);
     }
-    bail!("网络消息过长")
+    bail!(tr!(message_too_long))
 }
 fn read_before(s: &mut TcpStream, mut bytes: &mut [u8], deadline: Instant) -> Result<()> {
     while !bytes.is_empty() {
         let remaining = deadline
             .checked_duration_since(Instant::now())
-            .ok_or_else(|| anyhow::anyhow!("网络操作超时"))?;
+            .ok_or_else(|| anyhow::anyhow!(tr!(timeout)))?;
         s.set_read_timeout(Some(remaining))?;
         let n = s.read(bytes)?;
-        ensure!(n > 0, "连接已关闭");
+        ensure!(n > 0, tr!(closed));
         bytes = &mut bytes[n..];
     }
     Ok(())
 }
 pub fn send(s: &mut TcpStream, v: &Value) -> Result<()> {
     let mut b = serde_json::to_vec(v)?;
-    ensure!(b.len() <= 1024, "控制消息过长");
+    ensure!(b.len() <= 1024, tr!(control_too_long));
     b.push(10);
     s.write_all(&b)?;
     Ok(())
@@ -171,7 +171,7 @@ pub fn pair_server(d: &ServiceDaemon, ip: Ipv4Addr, name: &str) -> Result<Peer> 
                     setup(&s)?;
                     let attempt: Result<Peer> = (|| {
                         let start = decode_pairing(line(&mut s, 1024)?)?;
-                        let peer_name = start.name.clone().unwrap_or("设备".into());
+                        let peer_name = start.name.clone().unwrap_or(tr!(device).into());
                         let responder = RustPairingResponder::new(
                             start,
                             code.clone(),
@@ -186,7 +186,7 @@ pub fn pair_server(d: &ServiceDaemon, ip: Ipv4Addr, name: &str) -> Result<Peer> 
                         let peer = Peer {
                             key: responder
                                 .confirmed_key()
-                                .ok_or_else(|| anyhow::anyhow!("配对未确认"))?,
+                                .ok_or_else(|| anyhow::anyhow!(tr!(unconfirmed)))?,
                             name: peer_name,
                             platform: responder.peer_platform().unwrap(),
                             role: "responder".into(),
@@ -200,7 +200,7 @@ pub fn pair_server(d: &ServiceDaemon, ip: Ipv4Addr, name: &str) -> Result<Peer> 
                     })();
                     match attempt {
                         Ok(p) => return Ok(p),
-                        Err(e) => eprintln!("配对失败：{e}"),
+                        Err(e) => eprintln!("{}", tr!(pairing_failure, e)),
                     }
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -209,7 +209,7 @@ pub fn pair_server(d: &ServiceDaemon, ip: Ipv4Addr, name: &str) -> Result<Peer> 
                 Err(e) => return Err(e.into()),
             }
         }
-        bail!("配对超时或尝试次数用尽")
+        bail!(tr!(pairing_timeout))
     })();
     d.unregister(&full)?;
     result
@@ -239,7 +239,7 @@ pub fn pair_client(ip: Ipv4Addr, addr: SocketAddr, name: &str, code: &str) -> Re
     let key = p.receive_finish(decode_pairing(line(&mut s, 1024)?)?, now() as f64)?;
     Ok(Peer {
         key,
-        name: p.peer_name().unwrap_or("设备".into()),
+        name: p.peer_name().unwrap_or(tr!(device).into()),
         platform: p.peer_platform().unwrap(),
         role: "initiator".into(),
         pending_until: Some(now() + 300),
@@ -278,8 +278,7 @@ impl AudioWire {
                 open["proof"].as_str().unwrap_or("").into(),
                 authentication_sign(kind.proof("open"), rx.clone())
             ),
-            "{}认证失败",
-            kind.label()
+            tr!(audio_authentication, kind.label())
         );
         send(
             &mut stream,
@@ -300,7 +299,7 @@ impl AudioWire {
         let n = u32::from_be_bytes(header) as usize;
         ensure!(
             (17..=AUDIO_MAX_PLAINTEXT + 16).contains(&n),
-            "音频帧长度无效"
+            tr!(invalid_length)
         );
         let mut data = vec![0; n];
         read_before(&mut self.stream, &mut data, deadline)?;

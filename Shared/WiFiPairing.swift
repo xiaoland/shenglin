@@ -25,8 +25,8 @@ public enum WiFiPairStatus: Equatable {
     public var text: String {
         switch self {
         case .message(let message): return message
-        case .expired: return "设备配对已超时"
-        case .disconnected: return "设备配对连接中断，可重新选择"
+        case .expired: return L("Pairing timed out")
+        case .disconnected: return L("Pairing connection lost. Select a device again.")
         }
     }
 }
@@ -104,7 +104,7 @@ public enum WiFiPairStatus: Equatable {
     private var listener: NWListener?
     private var socket: PairSocket?
     private var responder: PairingResponder?
-    private var peerName = "设备"
+    private var peerName = L("Device")
     private var attempts = 0
     private var timer: Timer?
     private var stopped = false
@@ -144,8 +144,8 @@ public enum WiFiPairStatus: Equatable {
             Task { @MainActor [weak self] in
                 guard let self, !self.stopped else { return }
                 switch state {
-                case .ready: self.onStatus(.message("正在等待另一台设备输入验证码"))
-                case .waiting(let error), .failed(let error): self.onStatus(.message("设备配对网络不可用：\(error.localizedDescription)"))
+                case .ready: self.onStatus(.message(L("Waiting for the code on the other device")))
+                case .waiting(let error), .failed(let error): self.onStatus(.message(L("Pairing network unavailable: %@", error.localizedDescription)))
                 default: break
                 }
             }
@@ -169,7 +169,7 @@ public enum WiFiPairStatus: Equatable {
                 attempts += 1
                 let responder = try PairingResponder(start: frame, code: code,
                     responderName: localName, fallbackName: platform.displayName, platform: platform)
-                peerName = PeerName.display(frame.name, fallback: responder.peerPlatform?.displayName ?? "设备")
+                peerName = PeerName.display(frame.name, fallback: responder.peerPlatform?.displayName ?? L("Device"))
                 self.responder = responder
                 socket.send(responder.offerFrame)
             } else if frame.kind == .confirm, let responder {
@@ -178,10 +178,10 @@ public enum WiFiPairStatus: Equatable {
                 guard let peerPlatform = responder.peerPlatform else { throw PairingError.invalidMessage }
                 try onComplete(PairedPeer(key: key, name: peerName, platform: peerPlatform, localRole: .responder, transport: .wifiDirect))
                 socket.send(finish) { [weak self] in self?.stop() }
-                onStatus(.message("验证码已通过，等待设备连接"))
+                onStatus(.message(L("Code verified. Waiting for connection.")))
             } else { throw PairingError.wrongStep }
         } catch {
-            onStatus(.message("设备配对失败：\(error.localizedDescription)"))
+            onStatus(.message(L("Device pairing failed: %@", error.localizedDescription)))
             socket.send(PairingFrame(kind: .reject, session: frame.session, version: 4))
             socket.close()
         }
@@ -251,8 +251,8 @@ public struct NearbyPairingPeer: Identifiable {
             Task { @MainActor [weak self] in
                 guard let self, !self.stopped else { return }
                 switch state {
-                case .ready: self.onStatus(.message("正在查找附近可配对的设备"))
-                case .waiting(let error), .failed(let error): self.onStatus(.message("设备发现失败：\(error.localizedDescription)"))
+                case .ready: self.onStatus(.message(L("Looking for nearby devices to pair")))
+                case .waiting(let error), .failed(let error): self.onStatus(.message(L("Device discovery failed: %@", error.localizedDescription)))
                 default: break
                 }
             }
@@ -285,7 +285,7 @@ public struct NearbyPairingPeer: Identifiable {
             self.onStatus(.disconnected)
         }
         socket.start()
-        onStatus(.message("已选择 \(id)，正在连接"))
+        onStatus(.message(L("Connecting to selected device %@", id)))
     }
 
     public func enterCode(_ code: String) throws {
@@ -293,7 +293,7 @@ public struct NearbyPairingPeer: Identifiable {
         let handshake = try PairingInitiator(code: code, initiatorName: localName, platform: platform)
         self.handshake = handshake
         socket?.send(handshake.startFrame)
-        onStatus(.message("正在验证 设备配对码"))
+        onStatus(.message(L("Verifying device pairing code")))
     }
 
     private func receive(_ frame: PairingFrame) {
@@ -305,12 +305,12 @@ public struct NearbyPairingPeer: Identifiable {
                 let key = try handshake.receiveFinish(frame)
                 guard let peerPlatform = handshake.peerPlatform else { throw PairingError.invalidMessage }
                 try onComplete(PairedPeer(key: key, name: handshake.peerName ?? peerPlatform.displayName, platform: peerPlatform, localRole: .initiator, transport: .wifiDirect))
-                onStatus(.message("验证码已通过，等待设备连接"))
+                onStatus(.message(L("Code verified. Waiting for connection.")))
                 stop()
             } else if frame.kind == .reject { throw PairingError.wrongCode }
             else { throw PairingError.wrongStep }
         } catch {
-            onStatus(.message("设备配对失败：\(error.localizedDescription)"))
+            onStatus(.message(L("Device pairing failed: %@", error.localizedDescription)))
             stop()
         }
     }

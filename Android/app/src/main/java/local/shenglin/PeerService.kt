@@ -3,6 +3,7 @@ package local.shenglin
 import android.app.*
 import android.content.*
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import local.shenglin.microphone.MicrophoneSharing
 import android.media.AudioManager
 import android.os.*
@@ -18,17 +19,18 @@ data class PeerUiState(val id: String, val name: String, val platform: String, v
 data class ServiceUiState(
     val enabled: Boolean = false,
     val recording: Boolean? = null,
-    val status: String = "开启后自动连接已配对设备",
-    val volumeStatus: String = "媒体音量保持原状",
+    val status: String = "",
+    val volumeStatus: String = "",
     val peers: List<PeerUiState> = emptyList(),
     val discovered: List<PeerUiState> = emptyList(),
     val pairingStatus: String = "idle",
     val pairingCode: String? = null,
     val microphoneEnabled: Boolean = false,
-    val microphoneStatus: String = "共享已关闭",
+    val microphoneStatus: String = "",
     val microphoneCapturing: Boolean = false,
     val speakerEnabled: Boolean = false,
-    val speakerStatus: String = "接收已关闭",
+    val speakerStatus: String = "",
+    val statusIsError: Boolean = false,
 )
 
 class PeerService : Service() {
@@ -41,8 +43,10 @@ class PeerService : Service() {
     var transport: PeerTransport? = null
         private set
     private var recording: Boolean? = null
-    private var status = "开启后自动连接已配对设备"
-    private var volumeStatus = "媒体音量保持原状"
+    private var statusIsError = false
+    private var status = ""
+        set(value) { field = value; statusIsError = false }
+    private var volumeStatus = UiMessage(R.string.volume_unchanged)
     private var demand = false
     private var inheritedManual = false
     private var enabled = false
@@ -85,6 +89,7 @@ class PeerService : Service() {
     }
     override fun onCreate() {
         super.onCreate()
+        status = getString(R.string.connect_when_enabled)
         preferences = getSharedPreferences("preferences", MODE_PRIVATE)
         val audio = getSystemService(AudioManager::class.java)
         volume = VolumeController(this, audio)
@@ -102,7 +107,11 @@ class PeerService : Service() {
                     demand = quiet; inheritedManual = manualTakeover; reconcile()
                     return if (enabled) volume.result() else "paused"
                 }
-                override fun onStatus(message: String) { status = message; publish() }
+                override fun onStatus(message: String, isError: Boolean) {
+                    status = message
+                    statusIsError = isError
+                    publish()
+                }
                 override fun onPeersChanged() { refreshAudio(); publish() }
             }, SecureStore(this))
             transport?.apply {
@@ -111,7 +120,7 @@ class PeerService : Service() {
                 setSpaceMode(preferences.getString("space", "nearbyOrWiFi")!!)
                 setNetworkScope(preferences.getString("networkScope", "wifi")!!)
             }
-        } catch (error: Exception) { startupFailed = true; status = "启动失败：${error.message}" }
+        } catch (error: Exception) { startupFailed = true; status = getString(R.string.startup_failed, errorText(error)); statusIsError = true }
         publish()
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -128,14 +137,15 @@ class PeerService : Service() {
                     if (startMicrophone) microphoneEnabled = true
                     else if (startSpeaker) speakerEnabled = true
                     else {
-                        enabled = true; status = "正在连接已配对设备"
+                        enabled = true; status = getString(R.string.connecting_peers)
                         preferences.edit().putBoolean("enabled", true).apply()
                         transport?.setEnabled(true)
                     }
                     updateLifetime()
                     refreshAudio()
                 } catch (error: RuntimeException) {
-                    status = "无法开启服务：${error.message}"
+                    status = getString(R.string.service_failed, errorText(error))
+                    statusIsError = true
                     if (!running) { stopForeground(STOP_FOREGROUND_REMOVE); foreground = false; stopSelf() }
                 }
             }
@@ -147,30 +157,30 @@ class PeerService : Service() {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val builder = Notification.Builder(this, "peers").setSmallIcon(android.R.drawable.ic_lock_silent_mode_off)
             .setContentTitle(when {
-                sharing && receiving -> "声邻 · 麦克风与扬声器"
-                sharing -> "声邻 · 麦克风共享"
-                receiving -> "声邻 · 远程扬声器"
-                else -> "声邻 · 自动协同中"
+                sharing && receiving -> getString(R.string.notification_both)
+                sharing -> getString(R.string.notification_mic)
+                receiving -> getString(R.string.notification_speaker)
+                else -> getString(R.string.notification_auto)
             })
-            .setContentText(if (receiving) speaker.status else if (sharing) microphone.status else "与已配对设备协同音量")
+            .setContentText(if (receiving) speaker.status else if (sharing) microphone.status else getString(R.string.notification_summary))
             .setContentIntent(open).setOngoing(true)
         if (enabled || (!sharing && !receiving)) {
             val stop = PendingIntent.getService(this, 1, Intent(this, PeerService::class.java).setAction("STOP"), PendingIntent.FLAG_IMMUTABLE)
-            builder.addAction(Notification.Action.Builder(null, "暂停协同", stop).build())
+            builder.addAction(Notification.Action.Builder(null, getString(R.string.pause_coordination), stop).build())
         }
         if (sharing) {
             val stop = PendingIntent.getService(this, 2, Intent(this, PeerService::class.java).setAction("STOP_MICROPHONE"), PendingIntent.FLAG_IMMUTABLE)
-            builder.addAction(Notification.Action.Builder(null, "停止共享", stop).build())
+            builder.addAction(Notification.Action.Builder(null, getString(R.string.stop_sharing), stop).build())
         }
         if (receiving) {
             val stop = PendingIntent.getService(this, 3, Intent(this, PeerService::class.java).setAction("STOP_SPEAKER"), PendingIntent.FLAG_IMMUTABLE)
-            builder.addAction(Notification.Action.Builder(null, "停止接收", stop).build())
+            builder.addAction(Notification.Action.Builder(null, getString(R.string.stop_receiving), stop).build())
         }
         return builder.build()
     }
     private fun promote(sharing: Boolean, receiving: Boolean) {
         getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel("peers", "设备协同与远程音频", NotificationManager.IMPORTANCE_LOW))
+            NotificationChannel("peers", getString(R.string.channel_name), NotificationManager.IMPORTANCE_LOW))
         if (Build.VERSION.SDK_INT >= 29) {
             val types = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
                 (if (sharing && Build.VERSION.SDK_INT >= 30) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0) or
@@ -181,7 +191,7 @@ class PeerService : Service() {
     }
     fun pause() {
         enabled = false
-        if (!startupFailed) status = "自动协同已暂停"
+        if (!startupFailed) status = getString(R.string.auto_paused)
         preferences.edit().putBoolean("enabled", false).apply()
         transport?.setEnabled(false)
         demand = false; updateLifetime(); reconcile()
@@ -218,11 +228,16 @@ class PeerService : Service() {
         if (microphoneEnabled) microphone.update(true, peers.audioAddress(), peers.microphonePeers())
         if (speakerEnabled) speaker.update(true, peers.audioAddress(), peers.speakerPeers())
     }
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // The foreground service can outlive the activity when the app language changes.
+        publish()
+    }
     private fun publish() {
         val pairing = transport?.pairingSnapshot()
-        mutableState.value = ServiceUiState(enabled, recording, status, volumeStatus,
+        mutableState.value = ServiceUiState(enabled, recording, status, volumeStatus.resolve(this),
             transport?.peers()?.map { it.uiState() } ?: emptyList(), transport?.discovered()?.map { it.uiState() } ?: emptyList(),
-            pairing?.status ?: "idle", pairing?.code, microphoneEnabled, microphone.status, microphone.capturing, speakerEnabled, speaker.status)
+            pairing?.status ?: "idle", pairing?.code, microphoneEnabled, microphone.status, microphone.capturing, speakerEnabled, speaker.status, statusIsError)
         val text = "$enabled|$microphoneEnabled|${microphone.status}|$speakerEnabled|${speaker.status}"
         if (foreground && text != notificationText) { notificationText = text; getSystemService(NotificationManager::class.java).notify(1, notification(microphoneEnabled, speakerEnabled)) }
     }
@@ -237,20 +252,20 @@ class PeerService : Service() {
     }
     fun setSpace(mode: String) { preferences.edit().putString("space", mode).apply(); transport?.setSpaceMode(mode); publish() }
     fun setNetworkScope(scope: String) {
-        require(scope == "wifi" || scope == "lan") { "未知网络条件" }
+        require(scope == "wifi" || scope == "lan") { getString(R.string.unknown_network) }
         preferences.edit().putString("networkScope", scope).apply(); transport?.setNetworkScope(scope); publish()
     }
     fun beginPairing() { requireTransport().beginPairing(); publish() }
     fun cancelPairing() { transport?.cancelPairing(); publish() }
     fun pair(id: String, code: String) { requireTransport().pair(id, code); publish() }
     fun setMicrophoneShared(id: String, shared: Boolean) { transport?.setMicrophoneShared(id, shared); publish() }
-    fun forget(id: String) { checkNotNull(transport) { "设备连接服务尚未就绪" }.forget(id); publish() }
+    fun forget(id: String) { checkNotNull(transport) { getString(R.string.connection_not_ready) }.forget(id); publish() }
     fun setDirectAudio(id: String, enabled: Boolean) { checkNotNull(transport).setDirectAudio(id, enabled); publish() }
     fun setSpeakerShared(id: String, shared: Boolean) { transport?.setSpeakerShared(id, shared); publish() }
     fun refreshBluetooth() { transport?.refreshBluetooth(); publish() }
     private fun requireTransport(): PeerTransport {
-        check(enabled || microphoneEnabled || speakerEnabled) { "请先开启自动协同或远程音频" }
-        return checkNotNull(transport) { "设备连接服务尚未就绪" }
+        check(enabled || microphoneEnabled || speakerEnabled) { getString(R.string.enable_features) }
+        return checkNotNull(transport) { getString(R.string.connection_not_ready) }
     }
     override fun onBind(intent: Intent): IBinder = binder
     override fun onDestroy() { microphoneEnabled = false; speakerEnabled = false; pause(); microphone.close(); speaker.close(); super.onDestroy() }

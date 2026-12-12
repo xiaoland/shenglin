@@ -13,23 +13,23 @@ struct AudioAddressSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("音频直连 · \(peer.name)").font(.title2)
-            Text("在对方设备允许这台 Mac 跨网使用音频后，填写可达的地址和端口。测试只验证身份和授权，不录音或播放。")
+            Text(L("Direct Audio · %@", peer.name)).font(.title2)
+            Text(L("Allow cross-network audio for this Mac on the other device, then enter its address and ports. Testing verifies identity and access without recording or playing audio."))
                 .foregroundStyle(.secondary)
             Form {
-                TextField("IP 或域名", text: $host, prompt: Text("例如 audio.example.com"))
-                TextField("麦克风端口", text: $microphone)
-                TextField("扬声器端口", text: $speaker)
+                TextField(L("IP address or hostname"), text: $host, prompt: Text(L("e.g. audio.example.com")))
+                TextField(L("Microphone port"), text: $microphone)
+                TextField(L("Speaker port"), text: $speaker)
             }
             .disabled(checking)
             .onChange(of: [host, microphone, speaker]) { _, _ in message = "" }
             if !message.isEmpty { Text(message).font(.callout).textSelection(.enabled) }
             HStack {
-                Button(checking ? "正在测试…" : "测试连接", action: test).disabled(host.isEmpty || checking)
-                if saved { Button("移除地址") { save(remove: true) }.disabled(checking) }
+                Button(checking ? L("Testing…") : L("Test Connection"), action: test).disabled(host.isEmpty || checking)
+                if saved { Button(L("Remove Address")) { save(remove: true) }.disabled(checking) }
                 Spacer()
-                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("保存") { save(remove: false) }.keyboardShortcut(.defaultAction).disabled(host.isEmpty || checking)
+                Button(L("Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(L("Save")) { save(remove: false) }.keyboardShortcut(.defaultAction).disabled(host.isEmpty || checking)
             }
         }
         .padding(24).frame(width: 480)
@@ -74,7 +74,7 @@ struct AudioAddressSheet: View {
     nonisolated private static func check(_ peer: PairedPeer, kind: PeerAudioKind) async -> String {
         do {
             try PeerAudioConnection(kind: kind).probe(peer: peer)
-            return "\(kind.label)已认证"
-        } catch { return "\(kind.label)未连接 · \(error.localizedDescription)" }
+            return L("%@ verified", kind.label)
+        } catch { return L("%@ disconnected · %@", kind.label, error.localizedDescription) }
     }
 }

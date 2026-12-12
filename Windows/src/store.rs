@@ -57,7 +57,7 @@ impl Config {
             .peers
             .iter()
             .position(|p| p.pending_until.is_none() && p.platform == "mac" && p.id() == id)
-            .ok_or_else(|| anyhow::anyhow!("找不到已激活的 Mac 配对"))?;
+            .ok_or_else(|| anyhow::anyhow!(tr!(no_active_mac)))?;
         let port = if !enabled {
             None
         } else if let Some(port) = self.peers[index].direct_audio_port {
@@ -68,7 +68,7 @@ impl Config {
                     .iter()
                     .all(|p| p.direct_audio_port != Some(*port))
             });
-            Some(free.ok_or_else(|| anyhow::anyhow!("没有可分配的音频端口"))?)
+            Some(free.ok_or_else(|| anyhow::anyhow!(tr!(no_port)))?)
         };
         self.peers[index].direct_audio_port = port;
         Ok(port)
@@ -116,7 +116,7 @@ impl Store {
             .write(true)
             .open(self.0.join("run.lock"))?;
         f.try_lock_exclusive()
-            .map_err(|_| anyhow::anyhow!("声邻服务已在运行"))?;
+            .map_err(|_| anyhow::anyhow!(tr!(already_running)))?;
         Ok(f)
     }
     pub fn is_running(&self) -> Result<bool> {
@@ -150,7 +150,7 @@ impl Store {
                 .iter()
                 .any(|p| p.key.len() != 32 || !matches!(p.role.as_str(), "initiator" | "responder"))
         {
-            bail!("配置无效");
+            bail!(tr!(invalid_config));
         }
         let now = crate::wire::now();
         c.peers
@@ -170,7 +170,7 @@ impl Store {
         self.change(|c| {
             c.peers.retain(|p| p.key != peer.key);
             if c.peers.len() >= 32 {
-                bail!("最多配对32台设备");
+                bail!(tr!(pairing_limit));
             }
             c.peers.push(peer);
             Ok(())
@@ -245,7 +245,7 @@ fn private_acl(path: &Path) -> Result<()> {
         )
         .ok();
         LocalFree(Some(HLOCAL(descriptor.0)));
-        result.map_err(|e| anyhow::anyhow!("无法保护数据目录；请使用管理员终端：{e}"))?;
+        result.map_err(|e| anyhow::anyhow!(tr!(secure_directory, e)))?;
     }
     Ok(())
 }

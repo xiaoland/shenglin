@@ -30,7 +30,7 @@ pub fn networks() -> Result<Vec<Network>> {
             Some(first),
             &mut size,
         );
-        ensure!(result == 0, "无法读取网络接口：{result}");
+        ensure!(result == 0, tr!(read_network, result));
         let mut result = vec![];
         let mut adapter = first;
         while !adapter.is_null() {

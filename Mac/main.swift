@@ -5,7 +5,7 @@ let arguments = Array(CommandLine.arguments.dropFirst())
 if arguments.contains("--browser-native-host") { BrowserNativeHost.run() }
 if arguments.contains("--output-validation") { ApplicationOutputValidation.run() }
 guard let action = arguments.first else {
-    print("用法：shenglin control status|pair|enabled|exclude|mute|target ... | sources | exclude|mute ...")
+    print(L("Usage: shenglin control status|pair|enabled|exclude|mute|target ... | sources | exclude|mute ..."))
     exit(2)
 }
 
@@ -21,12 +21,12 @@ if action == "microphone" {
             request = ControlRequest(command: "microphone.remote.mount", value: parts[1], sourceID: parts[2])
         } else if parts.count == 3, parts[0] == "gain", let gain = Float(parts[2]), MicrophoneGain.values.contains(gain) {
             request = ControlRequest(command: "microphone.remote.gain", value: parts[1], gain: gain)
-        } else { throw MicrophoneProtocol.failure("用法：microphone peers|mounts|sources <peer ID>|mount <peer ID> <输入 ID>|unmount <selector>|gain <selector> <1|2|4|8>") }
+        } else { throw MicrophoneProtocol.failure(L("Usage: microphone peers|mounts|sources <peer ID>|mount <peer ID> <input ID>|unmount <selector>|gain <selector> <1|2|4|8>")) }
         let response = try ControlIPC.exchange(request)
         let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         print(String(decoding: try encoder.encode(response), as: UTF8.self))
         exit(response.ok ? 0 : 1)
-    } catch { print("麦克风操作失败：\(error.localizedDescription)"); exit(1) }
+    } catch { print(L("Microphone operation failed: %@", error.localizedDescription)); exit(1) }
 }
 
 if action == "control" {
@@ -38,7 +38,7 @@ if action == "control" {
     else if parts == ["pair", "start"] { request = ControlRequest(command: "pair.start") }
     else if parts == ["pair", "cancel"] { request = ControlRequest(command: "pair.cancel") }
     else if parts == ["pair", "code"] {
-        print("请输入 iPad 显示的 6 位验证码：", terminator: "")
+        print(L("Enter the 6-digit code shown on iPad: "), terminator: "")
         fflush(stdout)
         request = ControlRequest(command: "pair.code", value: readLine())
     }
@@ -59,7 +59,7 @@ if action == "control" {
     } else if parts.count == 3, parts[0] == "target" {
         request = ControlRequest(command: "target.set", value: "\(parts[1]):\(parts[2])")
     } else {
-        print("用法：shenglin control status | driver install | pair start|choose <UUID>|code|cancel | enabled on|off | exclude|mute|microphone add|remove <标识> | target <设备 ID> <0...0.5>")
+        print(L("Usage: shenglin control status | driver install | pair start|choose <UUID>|code|cancel | enabled on|off | exclude|mute|microphone add|remove <ID> | target <device ID> <0...0.5>"))
         exit(2)
     }
     do {
@@ -69,13 +69,13 @@ if action == "control" {
         print(String(decoding: try encoder.encode(response), as: UTF8.self))
         exit(response.ok ? 0 : 1)
     } catch {
-        print("本机控制失败：\(error.localizedDescription)")
+        print(L("Local control failed: %@", error.localizedDescription))
         exit(1)
     }
 }
 
 if action == "sources" {
-    do { try printSources() } catch { print("无法列出输入源：\(error)"); exit(1) }
+    do { try printSources() } catch { print(L("Could not list inputs: %@", error)); exit(1) }
     exit(0)
 }
 
@@ -84,19 +84,19 @@ if action == "exclude" {
         switch arguments.dropFirst().first {
         case "list":
             let excluded = try ExclusionStore.load()
-            print(excluded.isEmpty ? "无排除应用；所有活动录音进程默认参与。" : excluded.sorted().joined(separator: "\n"))
+            print(excluded.isEmpty ? L("No exclusions. All active recording processes participate by default.") : excluded.sorted().joined(separator: "\n"))
         case "add", "remove":
             guard arguments.count == 3, let selector = ExclusionStore.normalized(arguments[2]) else {
-                print("请输入 bundle ID（如 nz.owo.koe）或 path:/可执行文件/绝对路径")
+                print(L("Enter a bundle ID (e.g. nz.owo.koe) or path:/absolute/path/to/executable"))
                 exit(2)
             }
             try ExclusionStore.change(selector, add: arguments[1] == "add")
-            print("已更新排除应用；运行中的程序将在 250 毫秒内重新检查。")
+            print(L("Exclusions updated. Running apps will be checked again within 250 ms."))
         default:
-            print("用法：shenglin exclude list|add|remove [标识]")
+            print(L("Usage: shenglin exclude list|add|remove [ID]"))
             exit(2)
         }
-    } catch { print("无法更新排除应用：\(error)"); exit(1) }
+    } catch { print(L("Could not update exclusions: %@", error)); exit(1) }
     exit(0)
 }
 
@@ -105,21 +105,21 @@ if action == "mute" {
         switch arguments.dropFirst().first {
         case "list":
             let muted = try MuteStore.load()
-            print(muted.isEmpty ? "无静音应用" : muted.sorted().joined(separator: "\n"))
+            print(muted.isEmpty ? L("No muted apps") : muted.sorted().joined(separator: "\n"))
         case "add", "remove":
             guard arguments.count == 3, let selector = ExclusionStore.normalized(arguments[2]) else {
-                print("请输入 bundle ID 或 path:/可执行文件/绝对路径")
+                print(L("Enter a bundle ID or path:/absolute/path/to/executable"))
                 exit(2)
             }
             try MuteStore.change(selector, add: arguments[1] == "add")
-            print("已更新静音设置；运行中的程序将在 250 毫秒内重新检查。")
+            print(L("Mute settings updated. Running apps will be checked again within 250 ms."))
         default:
-            print("用法：shenglin mute list|add|remove [标识]")
+            print(L("Usage: shenglin mute list|add|remove [ID]"))
             exit(2)
         }
-    } catch { print("无法更新静音应用：\(error)"); exit(1) }
+    } catch { print(L("Could not update muted apps: %@", error)); exit(1) }
     exit(0)
 }
 
-print("未知命令：\(action)")
+print(L("Unknown command: %@", action))
 exit(2)

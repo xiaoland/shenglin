@@ -26,3 +26,45 @@ fn informational_commands_do_not_touch_configuration() {
         );
     }
 }
+
+#[test]
+fn language_changes_messages_but_preserves_commands_and_json() {
+    for (tag, title, error) in [
+        (
+            "en-US",
+            "Shenglin for Windows",
+            "takes no additional arguments",
+        ),
+        ("zh-CN", "声邻 Windows", "不接受额外参数"),
+        ("zh-HK", "聲鄰 Windows", "不接受額外參數"),
+        ("zh-Hant-CN", "聲鄰 Windows", "不接受額外參數"),
+        ("zh-Hans-TW", "声邻 Windows", "不接受额外参数"),
+        (
+            "de",
+            "Shenglin for Windows",
+            "takes no additional arguments",
+        ),
+    ] {
+        let run = |args: &[&str]| {
+            Command::new(env!("CARGO_BIN_EXE_shenglin"))
+                .env("SHENGLIN_LANG", tag)
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        let help = String::from_utf8(run(&["help"]).stdout).unwrap();
+        assert!(
+            help.starts_with(title) && help.contains("--bind"),
+            "{tag}: {help}"
+        );
+        let invalid = run(&["networks", "extra"]);
+        assert!(!invalid.status.success());
+        let stderr = String::from_utf8(invalid.stderr).unwrap();
+        assert!(
+            stderr.contains("networks") && stderr.contains(error),
+            "{tag}: {stderr}"
+        );
+        let json: serde_json::Value = serde_json::from_slice(&run(&["networks"]).stdout).unwrap();
+        assert!(json.is_array());
+    }
+}

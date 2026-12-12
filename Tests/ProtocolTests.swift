@@ -6,7 +6,7 @@ final class ProtocolTests: XCTestCase {
     func testRemoteAudioReportsOnlyBoundedControlErrors() throws {
         let message = Data(#"{"error":"麦克风已被占用"}"#.utf8)
         XCTAssertThrowsError(try PeerAudioConnection.checkRemoteError(Data([1]) + message)) {
-            XCTAssertEqual($0.localizedDescription, "远端：麦克风已被占用")
+            XCTAssertEqual($0.localizedDescription, L("Remote device: %@", "麦克风已被占用"))
         }
         XCTAssertNoThrow(try PeerAudioConnection.checkRemoteError(Data([2]) + message))
         XCTAssertNoThrow(try PeerAudioConnection.checkRemoteError(Data([1]) + Data(#"{"sampleRate":48000}"#.utf8)))
@@ -85,11 +85,11 @@ final class ProtocolTests: XCTestCase {
 
     func testPeerResultsNeverExposeWireCodes() {
         XCTAssertEqual(PeerResult.message("restoring", device: "测试 iPad"),
-                       "测试 iPad 音量正在恢复")
+                       L("Restoring %@ volume", "测试 iPad"))
         XCTAssertEqual(PeerResult.message("outsideSpace", device: "测试 iPad"),
-                       "测试 iPad 未满足空间条件")
+                       L("%@ does not meet proximity requirements", "测试 iPad"))
         XCTAssertEqual(PeerResult.message("unexpectedCode", device: "测试 iPad"),
-                       "测试 iPad 响应异常")
+                       L("Unexpected response from %@", "测试 iPad"))
     }
 
     func testSpaceModesRequireVerifiedTransportEvidence() {

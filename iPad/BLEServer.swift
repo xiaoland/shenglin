@@ -15,8 +15,8 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     let directAudioPort: UInt16?
 
     var summary: String {
-        if allowsCoordination { return connected ? "可协同" : "短暂断连，仍可协同" }
-        return connected ? "等待空间条件" : "未连接"
+        if allowsCoordination { return connected ? L("Ready") : L("Temporarily disconnected. Coordination still available.") }
+        return connected ? L("Waiting for proximity requirements") : L("Disconnected")
     }
 }
 
@@ -32,9 +32,9 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     static let pairInfoID = CBUUID(string: BLEIdentifiers.pairingInfo)
 
     @Published private(set) var microphoneEnabled = false
-    @Published private(set) var microphoneStatus = "共享已关闭"
+    @Published private(set) var microphoneStatus = L("Sharing off")
     private lazy var remoteAudio = RemoteAudioSession(prepareCapture: { [weak self] in
-        guard let self else { throw audioFailure("共享已停止") }
+        guard let self else { throw audioFailure(L("Sharing stopped")) }
         try self.prepareForSharedInput(at: Int64(Date().timeIntervalSince1970))
     }, changed: { [weak self] kind in
         self?.volume?.inputSessionRouteChanged()
@@ -43,9 +43,9 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     private lazy var microphone = MicrophoneSharing(session: remoteAudio)
     private lazy var speaker = SpeakerSharing(session: remoteAudio)
     @Published private(set) var speakerEnabled = false
-    @Published private(set) var speakerStatus = "接收已关闭"
+    @Published private(set) var speakerStatus = L("Reception off")
 
-    @Published private(set) var status = "正在启动"
+    @Published private(set) var status = L("Starting")
     @Published private(set) var startupIssue: String?
     @Published private(set) var bluetoothIssue: String?
     @Published private(set) var isPaired = false
@@ -53,14 +53,14 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     @Published private(set) var peerRemovalError: String?
     @Published private(set) var pairedPeerDisplays = [PairedPeerDisplay]()
     @Published private(set) var pairingMode = false
-    @Published private(set) var pairingStatus = "配对模式未开启"
+    @Published private(set) var pairingStatus = L("Pairing mode off")
     @Published private(set) var deviceName = String(PeerName.display(
         UserDefaults.standard.string(forKey: "deviceName"),
         fallback: PeerName.display(UIDevice.current.name, fallback: "iPad")).prefix(32))
     @Published private(set) var shortCode: String?
     @Published private(set) var peerName = ""
-    @Published private(set) var lastAction = "尚无命令"
-    @Published private(set) var recordingStatus = "录音状态待检测"
+    @Published private(set) var lastAction = L("No commands yet")
+    @Published private(set) var recordingStatus = L("Waiting for recording status")
     @Published private(set) var enabled = UserDefaults.standard.object(forKey: "listeningEnabled") as? Bool ?? true
     @Published private(set) var networkScope = NetworkScope(rawValue: UserDefaults.standard.string(forKey: "networkScope") ?? "") ?? .wifi
     @Published private(set) var spaceMode = SpaceMode(rawValue: UserDefaults.standard.string(forKey: "spaceMode") ?? "") ?? .nearbyOrWiFi
@@ -70,8 +70,8 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     @Published private(set) var wifiIssue: String?
     @Published private(set) var spaceAllowed = false
     var spaceStatus: String {
-        let summary = "蓝牙已验证 \(bleProofs.count) 台 · 局域网\(wifiVerified ? "已认证互通" : "未验证") · \(!enabled ? "已暂停" : "符合空间条件 \(allowedSources.count) 台")"
-        return wifiIssue.map { "\(summary) · 局域网错误：\($0)" } ?? summary
+        let summary = L("Verified via Bluetooth: %@ · LAN: %@ · %@", bleProofs.count, wifiVerified ? L("Authenticated") : L("Unverified"), !enabled ? L("Paused") : L("Devices in range: %@", allowedSources.count))
+        return wifiIssue.map { L("%@ · LAN error: %@", summary, $0) } ?? summary
     }
     private var manager: CBPeripheralManager?
     private var wifiPeers = [String: WiFiPeer]()
@@ -122,7 +122,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
               controlRegistration == .ready, pairRegistration == .ready, !advertisingPending else { return }
         advertisingPending = true
         manager.startAdvertising([CBAdvertisementDataServiceUUIDsKey: [Self.serviceID],
-                                  CBAdvertisementDataLocalNameKey: "声邻 · \(deviceName)"])
+                                  CBAdvertisementDataLocalNameKey: L("Shenglin · %@", deviceName)])
     }
 
     override init() {
@@ -147,11 +147,11 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             pairedKeys = peers.map(\.key)
             pairedCount = pairedKeys.count
             do { pendingBLE = try PairingStore.pending() }
-            catch { pairingStatus = "待激活配对不可用：\(error.localizedDescription)" }
+            catch { pairingStatus = L("Pending pairing unavailable: %@", error.localizedDescription) }
             isPaired = !pairedKeys.isEmpty
             volume = VolumeCoordinator()
             outputDemandActive = volume?.hasSnapshot == true
-            status = volume == nil ? "当前系统的媒体音量接口不兼容" : "等待蓝牙"
+            status = volume == nil ? L("Media volume control is incompatible with this system") : L("Waiting for Bluetooth")
             if volume == nil { startupIssue = status }
             note("BLUETOOTH_AUTHORIZATION \(CBPeripheralManager.authorization.rawValue)")
             manager = CBPeripheralManager(delegate: self, queue: .main,
@@ -167,7 +167,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
                 }
             }
         } catch {
-            status = "无法读取配对密钥：\(error.localizedDescription)"
+            status = L("Could not read pairing key: %@", error.localizedDescription)
             startupIssue = status
         }
     }
@@ -182,7 +182,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             speaker.update(peers: pairedPeers)
             refreshPeerDisplays()
             peerRemovalError = nil
-        } catch { peerRemovalError = "跨网音频授权保存失败。\(error.localizedDescription)" }
+        } catch { peerRemovalError = L("Could not save cross-network audio access. %@", error.localizedDescription) }
     }
 
     func setSpeakerShared(_ id: String, shared: Bool) {
@@ -192,7 +192,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             speaker.update(peers: pairedPeers)
             refreshPeerDisplays()
             peerRemovalError = nil
-        } catch { peerRemovalError = "扬声器授权保存失败。\(error.localizedDescription)" }
+        } catch { peerRemovalError = L("Could not save speaker access. %@", error.localizedDescription) }
     }
 
     func setMicrophoneEnabled(_ value: Bool) { microphone.setEnabled(value) }
@@ -204,7 +204,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             microphone.update(peers: pairedPeers)
             refreshPeerDisplays()
             peerRemovalError = nil
-        } catch { peerRemovalError = "麦克风授权保存失败：\(error.localizedDescription)" }
+        } catch { peerRemovalError = L("Could not save microphone access: %@", error.localizedDescription) }
     }
 
     func setDeviceName(_ raw: String) {
@@ -230,7 +230,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         } else {
             publishLocalState()
             rejectPairing()
-            pairingStatus = "已停止配对"
+            pairingStatus = L("Pairing stopped")
             manager?.stopAdvertising()
             manager?.removeAllServices()
             stateAckCharacteristic = nil
@@ -247,7 +247,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             let change = peerLedger.stopResponding(at: Int64(Date().timeIntervalSince1970))
             persistPeerLedger()
             _ = volume?.release(manual: change.manualAtEnd)
-            status = "已停止监听"
+            status = L("Listening stopped")
         }
     }
 
@@ -309,9 +309,9 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             let wifi = wifiVerifiedSources.contains(source)
             let allowed = allowedSources.contains(source)
             return PairedPeerDisplay(id: source, name: peer.name,
-                link: "\(peer.platform.displayName) · \(ble ? "蓝牙已认证" : wifi ? "局域网已认证" : "未连接")",
-                space: spaceMode == .nearbyAndWiFi && !ble && !allowed ? "等待蓝牙近距验证" :
-                    allowed ? (ble || wifi ? "允许协同" : "短断连宽限") : "等待空间条件",
+                link: "\(peer.platform.displayName) · \(ble ? L("Bluetooth verified") : wifi ? L("LAN verified") : L("Disconnected"))",
+                space: spaceMode == .nearbyAndWiFi && !ble && !allowed ? L("Waiting for Bluetooth proximity verification") :
+                    allowed ? (ble || wifi ? L("Coordination allowed") : L("Reconnection grace period")) : L("Waiting for proximity requirements"),
                 connected: ble || wifi, allowsCoordination: allowed, microphoneShared: peer.microphoneShared == true,
                 speakerShared: peer.speakerShared == true, canSendToSpeaker: peer.platform == .mac, directAudioPort: peer.directAudioPort)
         }
@@ -352,7 +352,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             refreshSpace()
             persistPeerLedger()
             peerRemovalError = nil
-        } catch { peerRemovalError = "取消配对失败：\(error.localizedDescription)" }
+        } catch { peerRemovalError = L("Unpairing failed: %@", error.localizedDescription) }
     }
 
     func restoreNow() {
@@ -364,7 +364,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     }
 
     func beginWiFiPairing() {
-        guard enabled else { pairingStatus = "请先开启自动协同"; return }
+        guard enabled else { pairingStatus = L("Turn on Auto Coordination first"); return }
         rejectPairing()
         do {
             let server = try WiFiPairServer(localName: deviceName, platform: .ipad,
@@ -376,11 +376,11 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             shortCode = server.code
             pairingMode = true
             try server.start()
-        } catch { pairingStatus = "无法开始配对：\(error.localizedDescription)"; pairingMode = false; shortCode = nil }
+        } catch { pairingStatus = L("Could not start pairing: %@", error.localizedDescription); pairingMode = false; shortCode = nil }
     }
 
     func browseWiFiPairing() {
-        guard enabled else { pairingStatus = "请先开启自动协同"; return }
+        guard enabled else { pairingStatus = L("Turn on Auto Coordination first"); return }
         rejectPairing()
         pairingMode = true
         let client = WiFiPairClient(localName: deviceName, platform: .ipad,
@@ -399,7 +399,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
 
     func submitWiFiCode(_ code: String) {
         do { try wifiPairClient?.enterCode(code.trimmingCharacters(in: .whitespacesAndNewlines)) }
-        catch { pairingStatus = "无法验证配对：\(error.localizedDescription)" }
+        catch { pairingStatus = L("Could not verify pairing: %@", error.localizedDescription) }
     }
 
     private func stageWiFi(_ peer: PairedPeer) throws {
@@ -409,14 +409,14 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         pairingMode = false
         awaitingWiFiCode = false
         nearbyPairingPeers = []
-        pairingStatus = "验证码已通过，等待新设备连接"
+        pairingStatus = L("Code verified. Waiting for the new device to connect.")
         startWiFi()
     }
 
     private func expirePendingPairs() {
         if let pendingBLE, pendingBLE.expiresAt <= Date() {
             self.pendingBLE = nil
-            pairingStatus = "待验证配对已超时，请重新添加设备"
+            pairingStatus = L("Pairing verification timed out. Add the device again.")
         }
         guard !pendingWiFiPeers.isEmpty else { return }
         do {
@@ -431,9 +431,9 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             }
             if active.count != pendingWiFiPeers.count {
                 pendingWiFiPeers = active
-                pairingStatus = "待验证配对已超时，请重新添加设备"
+                pairingStatus = L("Pairing verification timed out. Add the device again.")
             }
-        } catch { pairingStatus = "无法检查待验证配对：\(error.localizedDescription)" }
+        } catch { pairingStatus = L("Could not check pending pairing: %@", error.localizedDescription) }
     }
 
     private func localRole(for key: Data) -> PeerRole {
@@ -443,7 +443,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     func beginPairing() {
         rejectPairing()
         guard enabled, manager?.state == .poweredOn else {
-            pairingStatus = "请先开启自动协同，并确认蓝牙可用"
+            pairingStatus = L("Turn on Auto Coordination and check Bluetooth first")
             return
         }
         do {
@@ -457,15 +457,15 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             peerName = ""
             pairingMode = true
             pairingDeadline = Date().addingTimeInterval(120)
-            pairingStatus = "验证码最多可尝试 3 次"
+            pairingStatus = L("You can try the code up to three times")
             pairingTimer?.invalidate()
             pairingTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     guard let self, let deadline = self.pairingDeadline, Date() >= deadline else { return }
-                    self.cancelPairing(reason: "配对已超时，请重新开启")
+                    self.cancelPairing(reason: L("Pairing timed out. Start again."))
                 }
             }
-        } catch { pairingStatus = "无法准备配对：\(error.localizedDescription)" }
+        } catch { pairingStatus = L("Could not prepare pairing: %@", error.localizedDescription) }
     }
 
     func rejectPairing() {
@@ -473,7 +473,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         wifiPairClient?.stop(); wifiPairClient = nil
         nearbyPairingPeers = []
         awaitingWiFiCode = false
-        cancelPairing(reason: "已取消配对")
+        cancelPairing(reason: L("Unpaired"))
     }
 
     private func cancelPairing(reason: String) {
@@ -495,7 +495,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         guard let key = pairing?.confirmedKey, let central = pairingCentral else { return }
         do {
             pendingBLE = try PairingStore.stage(key, name: peerName)
-            pairingStatus = "验证码已通过，等待新设备连接"
+            pairingStatus = L("Code verified. Waiting for the new device to connect.")
             pairingMode = false
             pairingDeadline = nil
             pairingTimer?.invalidate()
@@ -505,7 +505,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             pairingCentral = nil
             shortCode = nil
             peerName = ""
-        } catch { cancelPairing(reason: "无法保存新配对：\(error.localizedDescription)") }
+        } catch { cancelPairing(reason: L("Could not save new pairing: %@", error.localizedDescription)) }
     }
 
     private func publishPair(_ frame: PairingFrame, to central: UUID) {
@@ -550,12 +550,12 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     func peripheralManagerDidUpdateState(_ peripheral: CBPeripheralManager) {
         switch peripheral.state {
         case .poweredOn, .unknown, .resetting: bluetoothIssue = nil
-        case .poweredOff: bluetoothIssue = "蓝牙已关闭"
-        case .unauthorized: bluetoothIssue = "请在系统设置中允许声邻使用蓝牙"
-        case .unsupported: bluetoothIssue = "此设备不支持蓝牙"
-        @unknown default: bluetoothIssue = "蓝牙暂不可用"
+        case .poweredOff: bluetoothIssue = L("Bluetooth is off")
+        case .unauthorized: bluetoothIssue = L("Allow Shenglin to use Bluetooth in Settings")
+        case .unsupported: bluetoothIssue = L("This device does not support Bluetooth")
+        @unknown default: bluetoothIssue = L("Bluetooth temporarily unavailable")
         }
-        status = peripheral.state == .poweredOn ? "蓝牙已开启" : "蓝牙不可用（\(peripheral.state.rawValue)）"
+        status = peripheral.state == .poweredOn ? L("Bluetooth is on") : L("Bluetooth unavailable (%@)", peripheral.state.rawValue)
         note("BLUETOOTH_STATE \(peripheral.state.rawValue)")
         if peripheral.state == .poweredOn { publishService() }
         else {
@@ -568,7 +568,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             bleProofs.removeAll()
             readSnapshots.removeAll()
             refreshSpace()
-            if pairingDeadline != nil { cancelPairing(reason: "蓝牙已关闭，配对中止") }
+            if pairingDeadline != nil { cancelPairing(reason: L("Bluetooth off. Pairing stopped.")) }
         }
     }
 
@@ -605,7 +605,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         } else { return }
         note("SERVICE \(error.map(String.init(describing:)) ?? "ready")")
         if let error {
-            status = "发布服务失败：\(error.localizedDescription)"
+            status = L("Could not publish service: %@", error.localizedDescription)
             bluetoothIssue = status
             return
         }
@@ -616,8 +616,8 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         guard enabled, advertisingPending else { return }
         advertisingPending = false
         note("ADVERTISING \(error.map(String.init(describing:)) ?? "ready")")
-        status = error.map { "蓝牙广播失败：\($0.localizedDescription)" } ?? "蓝牙已就绪"
-        bluetoothIssue = error.map { "蓝牙广播失败：\($0.localizedDescription)" }
+        status = error.map { L("Bluetooth advertising failed: %@", $0.localizedDescription) } ?? L("Bluetooth ready")
+        bluetoothIssue = error.map { L("Bluetooth advertising failed: %@", $0.localizedDescription) }
     }
 
     func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveRead request: CBATTRequest) {
@@ -698,14 +698,14 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     }
 
     private func prepareForSharedInput(at now: Int64) throws {
-        guard let volume else { throw audioFailure("音量状态不可用，无法安全开始共享") }
+        guard let volume else { throw audioFailure(L("Volume status unavailable. Cannot start sharing safely.")) }
         let demand = enabled && peerLedger.activeCount(at: now) > 0
         // An idle capture must not create a volume baseline for a future, unrelated round.
         guard demand || volume.hasSnapshot else { return }
         observeManualTakeover(at: now)
         let result = demand ? volume.pauseForLocalInput() : volume.apply(quiet: false, target: 0)
         guard !["restoreFailed", "readFailed", "readFailedAfterSet"].contains(result.0) else {
-            throw audioFailure("无法恢复本机媒体音量，请稍后重试")
+            throw audioFailure(L("Could not restore local media volume. Try again later."))
         }
         if demand && result.0 == "preservedManualOrRoute" {
             peerLedger.takeOver(at: now)
@@ -763,7 +763,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         peerLedger.takeOver(at: now)
         persistPeerLedger()
         _ = volume?.release(manual: true)
-        lastAction = "保留了你手动调整的音量或新输出设备"
+        lastAction = L("Kept your volume or output selection")
     }
 
     private func receivePeerUpdate(_ update: PeerQuietUpdate, request: CBATTRequest,
@@ -779,11 +779,11 @@ struct PairedPeerDisplay: Identifiable, Equatable {
                 pairedCount = pairedKeys.count
                 startWiFi()
                 isPaired = true
-                pairingStatus = "配对完成，已添加一台设备"
+                pairingStatus = L("Paired. Device added.")
                 authenticatedKey = pendingKey
             } catch {
                 peripheral.respond(to: request, withResult: .unlikelyError)
-                pairingStatus = "无法激活新配对：\(error.localizedDescription)"
+                pairingStatus = L("Could not activate new pairing: %@", error.localizedDescription)
                 return
             }
         } else if let matched = pairedPeers.first(where: { update.valid(key: $0.key, expectedOrigin: $0.localRole.remote.rawValue, now: now) })?.key {
@@ -846,7 +846,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
 
     private func sampleRecording() -> Bool? {
         let recording = RecordingActivity.current?.sample()
-        let next = recording.map { $0 ? "本机正在录音" : "本机未录音" } ?? "录音状态不可用"
+        let next = recording.map { $0 ? L("Recording on this device") : L("Not recording on this device") } ?? L("Recording status unavailable")
         if next != recordingStatus {
             recordingStatus = next
             note("RECORDING_STATUS \(next) appState=\(UIApplication.shared.applicationState.rawValue)")
@@ -871,7 +871,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
                     try PairingStore.updateName(peerKey, name: name)
                     self.pairedPeers[index].name = name
                     self.refreshPeerDisplays()
-                } catch { self.pairingStatus = "无法保存设备名称：\(error.localizedDescription)" }
+                } catch { self.pairingStatus = L("Could not save device name: %@", error.localizedDescription) }
             }, receiveUpdate: { [unowned self] update in
                 guard self.pairedKeys.contains(peerKey) else { return ("stalePairing", nil) }
                 let ack = self.processPeerUpdate(update, key: peerKey,
@@ -887,8 +887,8 @@ struct PairedPeerDisplay: Identifiable, Equatable {
                             self.pairedKeys = self.pairedPeers.map(\.key)
                             self.pairedCount = self.pairedKeys.count
                             self.isPaired = !self.pairedKeys.isEmpty
-                            self.pairingStatus = "配对完成，已添加一台设备"
-                        } catch { self.pairingStatus = "无法激活新配对：\(error.localizedDescription)"; return }
+                            self.pairingStatus = L("Paired. Device added.")
+                        } catch { self.pairingStatus = L("Could not activate new pairing: %@", error.localizedDescription); return }
                     }
                     self.wifiVerifiedSources.insert(source)
                 }
@@ -952,7 +952,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
                 pairing = session
                 pairingCentral = request.central.identifier
                 peerName = PeerName.display(frame.name, fallback: "Mac")
-                pairingStatus = "正在核验 \(peerName) 输入的验证码"
+                pairingStatus = L("Checking the code entered on %@", peerName)
                 peripheral.respond(to: request, withResult: .success)
                 publishPair(session.offerFrame, to: request.central.identifier)
             } catch { peripheral.respond(to: request, withResult: .unlikelyError) }
@@ -971,7 +971,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
                 finishPairing(finish)
             case .reject:
                 peripheral.respond(to: request, withResult: .success)
-                cancelPairing(reason: "对方已取消配对")
+                cancelPairing(reason: L("The other device canceled pairing"))
             default:
                 peripheral.respond(to: request, withResult: .unlikelyError)
             }
@@ -988,8 +988,8 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         pairing = nil
         pairingCentral = nil
         peerName = ""
-        if pairAttempts >= 3 { cancelPairing(reason: "验证码尝试次数已用完，请重新开启配对") }
-        else { pairingStatus = "\(reason)；还可尝试 \(3 - pairAttempts) 次" }
+        if pairAttempts >= 3 { cancelPairing(reason: L("No attempts left. Start pairing again.")) }
+        else { pairingStatus = L("%@. Attempts left: %@", reason, 3 - pairAttempts) }
     }
 
     private func publishAck(to id: UUID) {
@@ -1001,7 +1001,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral, didSubscribeTo characteristic: CBCharacteristic) {
         if characteristic.uuid == Self.stateAckID { subscribed.insert(central.identifier) }
         if characteristic.uuid == Self.peerStateID { publishLocalState() }
-        status = "蓝牙设备已连接"
+        status = L("Bluetooth device connected")
     }
 
     func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral, didUnsubscribeFrom characteristic: CBCharacteristic) {
@@ -1011,7 +1011,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             pairingCentral = nil
             pairResponseData = nil
             peerName = ""
-            pairingStatus = "连接中断；配对时间内可用同一验证码重试"
+            pairingStatus = L("Connection lost. Retry with the same code before it expires.")
         }
         readSnapshots[central.identifier]?.removeValue(forKey: characteristic.uuid)
         guard characteristic.uuid == Self.stateAckID else { return }
@@ -1025,7 +1025,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             publishLocalState()
             publishWiFiState()
             expirePeerRequests()
-            status = "等待蓝牙设备重连"
+            status = L("Waiting for Bluetooth device to reconnect")
         }
     }
 }
