@@ -17,6 +17,20 @@ func isLocalPairAdvertisement(_ metadata: NWBrowser.Result.Metadata, localID: St
     return record.getEntry(for: "instance") == .string(localID)
 }
 
+public enum WiFiPairStatus: Equatable {
+    case message(String)
+    case expired
+    case disconnected
+
+    public var text: String {
+        switch self {
+        case .message(let message): return message
+        case .expired: return "设备配对已超时"
+        case .disconnected: return "设备配对连接中断，可重新选择"
+        }
+    }
+}
+
 @MainActor private final class PairSocket {
     let connection: NWConnection
     var onReady: () -> Void = {}
@@ -83,7 +97,7 @@ func isLocalPairAdvertisement(_ metadata: NWBrowser.Result.Metadata, localID: St
 
 @MainActor public final class WiFiPairServer {
     public let code: String
-    private let onStatus: (String) -> Void
+    private let onStatus: (WiFiPairStatus) -> Void
     private let onComplete: (PairedPeer) throws -> Void
     private let localName: String
     private let platform: PeerPlatform
@@ -95,7 +109,7 @@ func isLocalPairAdvertisement(_ metadata: NWBrowser.Result.Metadata, localID: St
     private var timer: Timer?
     private var stopped = false
 
-    public init(localName: String, platform: PeerPlatform, onStatus: @escaping (String) -> Void,
+    public init(localName: String, platform: PeerPlatform, onStatus: @escaping (WiFiPairStatus) -> Void,
          onComplete: @escaping (PairedPeer) throws -> Void) throws {
         code = try PairingCode.generate()
         self.onStatus = onStatus
@@ -130,8 +144,8 @@ func isLocalPairAdvertisement(_ metadata: NWBrowser.Result.Metadata, localID: St
             Task { @MainActor [weak self] in
                 guard let self, !self.stopped else { return }
                 switch state {
-                case .ready: self.onStatus("正在等待另一台设备输入验证码")
-                case .waiting(let error), .failed(let error): self.onStatus("设备配对网络不可用：\(error.localizedDescription)")
+                case .ready: self.onStatus(.message("正在等待另一台设备输入验证码"))
+                case .waiting(let error), .failed(let error): self.onStatus(.message("设备配对网络不可用：\(error.localizedDescription)"))
                 default: break
                 }
             }
@@ -142,7 +156,7 @@ func isLocalPairAdvertisement(_ metadata: NWBrowser.Result.Metadata, localID: St
             Task { @MainActor [weak self] in
                 guard let self, !self.stopped else { return }
                 self.stop()
-                self.onStatus("设备配对已超时")
+                self.onStatus(.expired)
             }
         }
     }
@@ -164,10 +178,10 @@ func isLocalPairAdvertisement(_ metadata: NWBrowser.Result.Metadata, localID: St
                 guard let peerPlatform = responder.peerPlatform else { throw PairingError.invalidMessage }
                 try onComplete(PairedPeer(key: key, name: peerName, platform: peerPlatform, localRole: .responder, transport: .wifiDirect))
                 socket.send(finish) { [weak self] in self?.stop() }
-                onStatus("验证码已通过，等待设备连接")
+                onStatus(.message("验证码已通过，等待设备连接"))
             } else { throw PairingError.wrongStep }
         } catch {
-            onStatus("设备配对失败：\(error.localizedDescription)")
+            onStatus(.message("设备配对失败：\(error.localizedDescription)"))
             socket.send(PairingFrame(kind: .reject, session: frame.session, version: 4))
             socket.close()
         }
@@ -191,7 +205,7 @@ public struct NearbyPairingPeer: Identifiable {
 
 @MainActor public final class WiFiPairClient {
     private let onDevices: ([NearbyPairingPeer]) -> Void
-    private let onStatus: (String) -> Void
+    private let onStatus: (WiFiPairStatus) -> Void
     private let onReadyForCode: () -> Void
     private let onComplete: (PairedPeer) throws -> Void
     private let localName: String
@@ -203,7 +217,7 @@ public struct NearbyPairingPeer: Identifiable {
     private var timer: Timer?
     private var stopped = false
 
-    public init(localName: String, platform: PeerPlatform, onDevices: @escaping ([NearbyPairingPeer]) -> Void, onStatus: @escaping (String) -> Void,
+    public init(localName: String, platform: PeerPlatform, onDevices: @escaping ([NearbyPairingPeer]) -> Void, onStatus: @escaping (WiFiPairStatus) -> Void,
          onReadyForCode: @escaping () -> Void,
          onComplete: @escaping (PairedPeer) throws -> Void) {
         self.onDevices = onDevices
@@ -237,8 +251,8 @@ public struct NearbyPairingPeer: Identifiable {
             Task { @MainActor [weak self] in
                 guard let self, !self.stopped else { return }
                 switch state {
-                case .ready: self.onStatus("正在查找附近可配对的设备")
-                case .waiting(let error), .failed(let error): self.onStatus("设备发现失败：\(error.localizedDescription)")
+                case .ready: self.onStatus(.message("正在查找附近可配对的设备"))
+                case .waiting(let error), .failed(let error): self.onStatus(.message("设备发现失败：\(error.localizedDescription)"))
                 default: break
                 }
             }
@@ -249,7 +263,7 @@ public struct NearbyPairingPeer: Identifiable {
             Task { @MainActor [weak self] in
                 guard let self, !self.stopped else { return }
                 self.stop()
-                self.onStatus("设备配对已超时")
+                self.onStatus(.expired)
             }
         }
     }
@@ -268,10 +282,10 @@ public struct NearbyPairingPeer: Identifiable {
             guard let self, !self.stopped else { return }
             self.socket = nil
             self.handshake = nil
-            self.onStatus("设备配对连接中断，可重新选择")
+            self.onStatus(.disconnected)
         }
         socket.start()
-        onStatus("已选择 \(id)，正在连接")
+        onStatus(.message("已选择 \(id)，正在连接"))
     }
 
     public func enterCode(_ code: String) throws {
@@ -279,7 +293,7 @@ public struct NearbyPairingPeer: Identifiable {
         let handshake = try PairingInitiator(code: code, initiatorName: localName, platform: platform)
         self.handshake = handshake
         socket?.send(handshake.startFrame)
-        onStatus("正在验证 设备配对码")
+        onStatus(.message("正在验证 设备配对码"))
     }
 
     private func receive(_ frame: PairingFrame) {
@@ -291,12 +305,12 @@ public struct NearbyPairingPeer: Identifiable {
                 let key = try handshake.receiveFinish(frame)
                 guard let peerPlatform = handshake.peerPlatform else { throw PairingError.invalidMessage }
                 try onComplete(PairedPeer(key: key, name: handshake.peerName ?? peerPlatform.displayName, platform: peerPlatform, localRole: .initiator, transport: .wifiDirect))
-                onStatus("验证码已通过，等待设备连接")
+                onStatus(.message("验证码已通过，等待设备连接"))
                 stop()
             } else if frame.kind == .reject { throw PairingError.wrongCode }
             else { throw PairingError.wrongStep }
         } catch {
-            onStatus("设备配对失败：\(error.localizedDescription)")
+            onStatus(.message("设备配对失败：\(error.localizedDescription)"))
             stop()
         }
     }

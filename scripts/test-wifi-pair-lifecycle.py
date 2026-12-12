@@ -11,9 +11,9 @@ assert(!isLocalPairAdvertisement(.bonjour(NWTXTRecord(["instance":"same-name-oth
 assert(!isLocalPairAdvertisement(.bonjour(NWTXTRecord()), localID:"this-device"))
 assert(!isLocalPairAdvertisement(.none, localID:"this-device"))
 final class Session {
- var stopped=false; var statuses=[String]()
+ var stopped=false; var statuses=[WiFiPairStatus]()
  func stop(){stopped=true}
- func onStatus(_ s:String){statuses.append(s)}
+ func onStatus(_ s:WiFiPairStatus){statuses.append(s)}
  func expired(){
 '''
 start=s.index('guard let self, !self.stopped else { return }',s.index('timer = Timer.scheduledTimer'))
@@ -23,7 +23,9 @@ source+=body+'''
  }
 }
 let cancelled=Session();cancelled.stop();cancelled.expired();assert(cancelled.statuses.isEmpty)
-let active=Session();active.expired();assert(active.stopped && active.statuses == ["设备配对已超时"])
+let active=Session();active.expired();assert(active.stopped && active.statuses == [.expired])
+assert(WiFiPairStatus.message(WiFiPairStatus.expired.text) != .expired)
+assert(WiFiPairStatus.message(WiFiPairStatus.disconnected.text) != .disconnected)
 print("Pairing self-discovery and stale timeout boundaries passed")
 '''
 with tempfile.TemporaryDirectory() as td:

@@ -33,7 +33,7 @@ import Network
 
     func start() throws {
         pairing = try WiFiPairServer(localName: "声邻蓝牙外设探针", platform: .ipad,
-            onStatus: { [weak self] in self?.event(["status": $0]) },
+            onStatus: { [weak self] in self?.event(["status": $0.text]) },
             onComplete: { [weak self] in self?.paired($0) })
         try pairing!.start()
         event(["code": pairing!.code, "name": "声邻蓝牙外设探针", "platform": "ipad"])

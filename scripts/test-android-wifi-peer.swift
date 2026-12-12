@@ -26,14 +26,14 @@ enum MacCredentials {
         if browse {
             client = WiFiPairClient(localName: "声邻互操作探针", platform: platform,
                 onDevices: { [weak self] peers in self?.event(["devices": peers.map(\.id)]) },
-                onStatus: { [weak self] text in self?.event(["status": text]) },
+                onStatus: { [weak self] status in self?.event(["status": status.text]) },
                 onReadyForCode: { [weak self] in self?.event(["readyForCode": true]) },
                 onComplete: { [weak self] peer in self?.paired(peer) })
             client?.start()
             return
         }
         server = try WiFiPairServer(localName: "声邻互操作探针", platform: platform,
-            onStatus: { [weak self] text in self?.event(["status": text]) },
+            onStatus: { [weak self] status in self?.event(["status": status.text]) },
             onComplete: { [weak self] peer in self?.paired(peer) })
         try server!.start()
         event(["code": server!.code, "name": "声邻互操作探针", "platform": platform.rawValue])

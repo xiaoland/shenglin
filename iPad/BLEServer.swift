@@ -368,9 +368,9 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         rejectPairing()
         do {
             let server = try WiFiPairServer(localName: deviceName, platform: .ipad,
-                onStatus: { [weak self] text in
-                    self?.pairingStatus = text
-                    if text == "设备配对已超时" { self?.shortCode = nil; self?.pairingMode = false }
+                onStatus: { [weak self] status in
+                    self?.pairingStatus = status.text
+                    if status == .expired { self?.shortCode = nil; self?.pairingMode = false }
                 }, onComplete: { [weak self] peer in try self?.stageWiFi(peer) })
             wifiPairServer = server
             shortCode = server.code
@@ -385,10 +385,10 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         pairingMode = true
         let client = WiFiPairClient(localName: deviceName, platform: .ipad,
             onDevices: { [weak self] in self?.nearbyPairingPeers = $0 },
-            onStatus: { [weak self] text in
-                self?.pairingStatus = text
-                if text.hasPrefix("设备配对连接中断") { self?.awaitingWiFiCode = false }
-                if text == "设备配对已超时" { self?.pairingMode = false; self?.awaitingWiFiCode = false }
+            onStatus: { [weak self] status in
+                self?.pairingStatus = status.text
+                if status == .disconnected { self?.awaitingWiFiCode = false }
+                if status == .expired { self?.pairingMode = false; self?.awaitingWiFiCode = false }
             }, onReadyForCode: { [weak self] in self?.awaitingWiFiCode = true },
             onComplete: { [weak self] peer in try self?.stageWiFi(peer) })
         wifiPairClient = client

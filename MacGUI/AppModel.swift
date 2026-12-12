@@ -1472,8 +1472,8 @@ struct PeerDisplay: Identifiable, Equatable {
         errorMessage = ""
         do {
             let server = try MacPairServer(localName: localMacName, platform: .mac, onStatus: { [weak self] status in
-                self?.macPairStatus = status
-                if status == "设备配对已超时" { self?.macPairCode = nil; self?.macPairServer = nil }
+                self?.macPairStatus = status.text
+                if status == .expired { self?.macPairCode = nil; self?.macPairServer = nil }
             }, onComplete: { [weak self] peer in
                 try MacCredentials.stageMacPeer(peer)
                 self?.startMacPeers()
@@ -1495,9 +1495,9 @@ struct PeerDisplay: Identifiable, Equatable {
         let browser = MacPairClient(localName: localMacName, platform: .mac, onDevices: { [weak self] devices in
             self?.nearbyMacs = devices
         }, onStatus: { [weak self] status in
-            self?.macPairStatus = status
-            if status.hasPrefix("设备配对连接中断") { self?.macPairAwaitingCode = false }
-            if status == "设备配对已超时" { self?.cancelMacPairing() }
+            self?.macPairStatus = status.text
+            if status == .disconnected { self?.macPairAwaitingCode = false }
+            if status == .expired { self?.cancelMacPairing() }
         }, onReadyForCode: { [weak self] in
             self?.macPairAwaitingCode = true
             self?.macPairStatus = "请输入另一台设备显示的验证码"
