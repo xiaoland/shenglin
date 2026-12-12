@@ -870,7 +870,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
                 do {
                     try PairingStore.updateName(peerKey, name: name)
                     self.pairedPeers[index].name = name
-                    self.refreshSpace()
+                    self.refreshPeerDisplays()
                 } catch { self.pairingStatus = "无法保存设备名称：\(error.localizedDescription)" }
             }, receiveUpdate: { [unowned self] update in
                 guard self.pairedKeys.contains(peerKey) else { return ("stalePairing", nil) }

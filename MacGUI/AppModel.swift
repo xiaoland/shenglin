@@ -681,7 +681,7 @@ struct PeerDisplay: Identifiable, Equatable {
         var next = Set<String>()
         for source in macWifiPeers.keys {
             var gate = macPeerGates[source] ?? SpaceGate()
-            if !pendingMacIDs.contains(source),
+            if enabled, !pendingMacIDs.contains(source),
                gate.allows(spaceMode, ble: directBLEVerified.contains(source), wifi: networkScope.allows(lanVerified: macPeerVerified.contains(source), wifiVerified: macPeerWiFiEvidence.contains(source)), at: now) {
                 next.insert(source)
             }
@@ -731,7 +731,7 @@ struct PeerDisplay: Identifiable, Equatable {
     }
 
     private func refreshPadSpace(_ session: PadPeerSession) {
-        let allowed = session.spaceGate.allows(spaceMode, ble: session.bleReachable,
+        let allowed = enabled && session.spaceGate.allows(spaceMode, ble: session.bleReachable,
                                                wifi: networkScope.allows(lanVerified: session.wifiVerified, wifiVerified: session.wifiEvidence),
                                                at: Int64(Date().timeIntervalSince1970))
         guard allowed != session.spaceAllowed else { refreshPadDisplays(); return }
@@ -777,36 +777,35 @@ struct PeerDisplay: Identifiable, Equatable {
     }
 
     func setEnabled(_ value: Bool) {
+        guard enabled != value else { return }
         enabled = value
         preferences.set(value, forKey: "coordinationEnabled")
         for device in (try? MicrophoneStore.load()) ?? [] {
             AudioForensics.shared.event(device.selector, "coordination-changed", ["enabled": value])
         }
-        publishLocalDemand()
         if !value {
             _ = peerLedger.stopResponding(at: Int64(Date().timeIntervalSince1970))
             persistPeerLedger()
             updateOutputQuiet()
         }
+        resetSpaceEligibility()
     }
 
     func setNetworkScope(_ scope: NetworkScope) {
         networkScope = scope
         preferences.set(scope.rawValue, forKey: "networkScope")
-        for session in padSessions.values {
-            session.spaceGate.reset()
-            session.wifiPeer?.setNetworkScope(scope)
-        }
-        macPeerGates.removeAll()
+        for session in padSessions.values { session.wifiPeer?.setNetworkScope(scope) }
         for peer in macWifiPeers.values { peer.setNetworkScope(scope) }
-        refreshSpace()
-        refreshMacPeerSpaces()
-        publishLocalDemand()
+        resetSpaceEligibility()
     }
 
     func setSpaceMode(_ mode: SpaceMode) {
         spaceMode = mode
         preferences.set(mode.rawValue, forKey: "spaceMode")
+        resetSpaceEligibility()
+    }
+
+    private func resetSpaceEligibility() {
         for session in padSessions.values { session.spaceGate.reset() }
         macPeerGates.removeAll()
         refreshSpace()
