@@ -199,39 +199,69 @@ private final class NativeOutputRelay {
     }
 }
 
+/// Resolve the round once, before the native relay and browser apply their own output rules.
+struct OutputRound {
+    enum NativeAction {
+        case restore, routed, preserve, unavailable(String)
+        case adjust(OutputRoute, Float)
+    }
+
+    private var baseline: OutputRoute?
+    private(set) var manual = false
+    private(set) var target: Float?
+    var browserGain: Float { manual ? 1 : target ?? 1 }
+
+    mutating func decide(local: Float?, remote: Float?, manualOverride: Bool,
+                         readRoute: () throws -> OutputRoute = OutputRoute.current) -> NativeAction {
+        guard let gain = VolumePolicy.quietTarget(local: local, remote: remote) else {
+            self = OutputRound()
+            return .restore
+        }
+        target = gain
+        if remote != nil && manualOverride { manual = true }
+        let route: OutputRoute
+        do { route = try readRoute() }
+        catch { return .unavailable(error.localizedDescription) }
+        if route.isRemoteSpeaker { return .routed }
+        if let baseline {
+            if route.uid != baseline.uid { manual = true }
+            if let volume = route.volume, let initial = baseline.volume, abs(volume - initial) > 0.005 {
+                manual = true
+            }
+        } else { baseline = route }
+        return manual ? .preserve : .adjust(route, gain)
+    }
+}
+
 @MainActor final class ApplicationOutput {
     private var relay: AnyObject?
     private var selected = Set<OutputProcess>()
     private var gain: Float?
-    private var baseline: OutputRoute?
-    private var manual = false
     private var failed = false
-    private let onManual: () -> Void
     private(set) var status = "应用输出保持原状"
-    init(onManual: @escaping () -> Void) { self.onManual = onManual }
 
-    var yielded: Bool { manual }
-    func update(requested: Float?, protected: Set<String>, inputKnown: Bool, manualOverride: Bool = false) -> String {
-        guard let requested else {
+    func update(_ action: OutputRound.NativeAction, protected: Set<String>, inputKnown: Bool) -> String {
+        let route: OutputRoute, requested: Float
+        switch action {
+        case .restore:
             let hadRelay = relay != nil
-            relay = nil; selected = []; gain = nil; baseline = nil; manual = false; failed = false
+            relay = nil; selected = []; gain = nil; failed = false
             status = "应用输出保持原状"
             return hadRelay ? "restored" : "alreadyRestored"
+        case .routed:
+            relay = nil; selected = []; gain = nil
+            status = "远程扬声器接管期间暂停本机应用调音"
+            return "outputRouted"
+        case .preserve:
+            relay = nil; status = "已解除本轮衰减，保留手动音量或新输出设备"
+            return "preservedManual"
+        case .unavailable(let message):
+            relay = nil; selected = []; failed = true; status = message
+            return "outputUnsupported"
+        case .adjust(let output, let target):
+            route = output; requested = target
         }
-        if manualOverride { manual = true }
         do {
-            let route = try OutputRoute.current()
-            if route.isRemoteSpeaker {
-                relay = nil; selected = []; gain = nil
-                status = "远程扬声器接管期间暂停本机应用调音"
-                return "outputRouted"
-            }
-            if let baseline, route.uid != baseline.uid ||
-                (route.volume != nil && baseline.volume != nil && abs(route.volume! - baseline.volume!) > 0.005) {
-                if !manual { manual = true; onManual() }
-            }
-            if baseline == nil { baseline = route }
-            if manual { relay = nil; status = "已解除本轮衰减，保留手动音量或新输出设备"; return "preservedManual" }
             guard inputKnown else { relay = nil; selected = []; status = "输入状态未知，应用输出保持原状"; return "unknown" }
             guard #available(macOS 14.2, *) else { status = "应用调音需要 macOS 14.2 或更新版本"; return "outputUnsupported" }
             if let relay = relay as? NativeOutputRelay, !relay.healthy {
@@ -239,8 +269,10 @@ private final class NativeOutputRelay {
                 status = "应用重放中断，已解除本轮原生衰减"
             }
             guard !failed else { return "outputUnsupported" }
+            // The GUI and the audio agent run the same executable, even before status is written.
+            let ownIdentities = sourceIdentities(pid: getpid())
             let processes = try OutputProcess.active(on: route.id).filter {
-                $0.pid != getpid() && $0.pid != MicrophoneAgentStatus.current()?.pid &&
+                $0.pid != getpid() && $0.identities.isDisjoint(with: ownIdentities) &&
                 VolumePolicy.outputGain(identities: $0.identities, protected: protected,
                                         browser: isBrowser($0.identities), requested: requested) < 1
             }

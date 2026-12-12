@@ -174,9 +174,9 @@ struct PeerDisplay: Identifiable, Equatable {
     private var hotKeys: MicrophoneHotKeys?
     private let muteFeedback = NSSound(named: NSSound.Name("Ping"))
     private var shortcutMonitor: Any?
-    private var localOutput: ApplicationOutput?
+    private let localOutput = ApplicationOutput()
     private let browser = BrowserAdapter()
-    private var outputQuiet = false
+    private var outputRound = OutputRound()
     private var observedInputDemand: [Bool]?
     private var peerLedger = (MacPreferences.defaults.data(forKey: "peerDemandLedgerV3")
         .flatMap { try? JSONDecoder().decode(PeerDemandLedger.self, from: $0) }) ?? PeerDemandLedger()
@@ -282,12 +282,6 @@ struct PeerDisplay: Identifiable, Equatable {
         if let issue = LegacyOutputRecovery.recover() { errorMessage = issue }
         _ = peerLedger.expire(at: Int64(Date().timeIntervalSince1970))
         persistPeerLedger()
-        localOutput = ApplicationOutput { [weak self] in
-            guard let self else { return }
-            self.peerLedger.takeOver(at: Int64(Date().timeIntervalSince1970))
-            self.persistPeerLedger()
-            self.lastAction = "已解除本轮应用衰减，保留手动音量"
-        }
         input = InputActivity { [weak self] observation in
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -484,7 +478,7 @@ struct PeerDisplay: Identifiable, Equatable {
         macPeerAllowed.remove(id)
         let change = peerLedger.stopResponding(to: id, at: Int64(Date().timeIntervalSince1970))
         persistPeerLedger()
-        if change.ended { updateOutputQuiet(manualAtEnd: change.manualAtEnd) }
+        if change.ended { updateOutputQuiet() }
         macPeerCount = savedMacPeers.count - pendingMacIDs.count
         directMacCount = macPeerVerified.count
         refreshMacPeerSpaces()
@@ -497,7 +491,7 @@ struct PeerDisplay: Identifiable, Equatable {
         session.stop()
         let change = peerLedger.stopResponding(to: id, at: Int64(Date().timeIntervalSince1970))
         persistPeerLedger()
-        if change.ended { updateOutputQuiet(manualAtEnd: change.manualAtEnd) }
+        if change.ended { updateOutputQuiet() }
         refreshPadDisplays()
     }
 
@@ -707,7 +701,7 @@ struct PeerDisplay: Identifiable, Equatable {
         guard changed else { return }
         for source in removed {
             let change = peerLedger.stopResponding(to: source, at: now)
-            if change.ended { updateOutputQuiet(manualAtEnd: change.manualAtEnd) }
+            if change.ended { updateOutputQuiet() }
         }
         if !removed.isEmpty { persistPeerLedger() }
         publishLocalDemand()
@@ -747,7 +741,7 @@ struct PeerDisplay: Identifiable, Equatable {
             let change = peerLedger.stopResponding(to: session.id,
                                                   at: Int64(Date().timeIntervalSince1970))
             persistPeerLedger()
-            if change.ended { updateOutputQuiet(manualAtEnd: change.manualAtEnd) }
+            if change.ended { updateOutputQuiet() }
         }
         publishLocalDemand()
     }
@@ -761,7 +755,7 @@ struct PeerDisplay: Identifiable, Equatable {
         let change = peerLedger.accept(update, from: source, expectedOrigin: expectedOrigin, key: key, at: now)
         persistPeerLedger()
         if change.ended {
-            let result = updateOutputQuiet(manualAtEnd: change.manualAtEnd)
+            let result = updateOutputQuiet()
             lastAction = PeerResult.message(result, device: localMacName)
             return result
         }
@@ -778,7 +772,7 @@ struct PeerDisplay: Identifiable, Equatable {
         let change = peerLedger.expire(at: Int64(Date().timeIntervalSince1970))
         guard change.ended else { return }
         persistPeerLedger()
-        updateOutputQuiet(manualAtEnd: change.manualAtEnd)
+        updateOutputQuiet()
         lastAction = change.manualAtEnd ? "保留了你手动调整的 Mac 音量" : "远端请求超时，Mac 音量正在恢复"
     }
 
@@ -790,10 +784,9 @@ struct PeerDisplay: Identifiable, Equatable {
         }
         publishLocalDemand()
         if !value {
-            let change = peerLedger.stopResponding(at: Int64(Date().timeIntervalSince1970))
+            _ = peerLedger.stopResponding(at: Int64(Date().timeIntervalSince1970))
             persistPeerLedger()
-            if change.ended { updateOutputQuiet(manualAtEnd: change.manualAtEnd) }
-            else { updateOutputQuiet() }
+            updateOutputQuiet()
         }
     }
 
@@ -841,19 +834,28 @@ struct PeerDisplay: Identifiable, Equatable {
         }
     }
 
-    @discardableResult private func updateOutputQuiet(manualAtEnd: Bool = false) -> String {
+    private var outputInputKnown: Bool {
+        input?.lastObservation.error == nil && (input?.protectedPIDs.allSatisfy { !sourceIdentities(pid: $0).isEmpty } ?? true)
+    }
+
+    @discardableResult private func updateOutputQuiet() -> String {
         let now = Int64(Date().timeIntervalSince1970)
         let local: Float? = enabled && !quitting && localDuckingEnabled && localInputActive
             ? Float(localDuckingTarget) : nil
         let remote: Float? = enabled && !quitting && peerLedger.activeCount(at: now) > 0
             ? Float(macTarget) : nil
-        let target = VolumePolicy.quietTarget(local: local, remote: remote)
-        let starting = !outputQuiet && target != nil
-        outputQuiet = target != nil
-        let result = localOutput?.update(requested: target, protected: input?.protectedIdentities ?? [],
-                                         inputKnown: input?.lastObservation.error == nil && (input?.protectedPIDs.allSatisfy { !sourceIdentities(pid: $0).isEmpty } ?? true),
-                                         manualOverride: remote != nil && peerLedger.manualTakeover) ?? "outputUnsupported"
-        let nextStatus = localOutput?.status ?? "应用输出暂不可用"
+        let wasIdle = outputRound.target == nil
+        let wasManual = outputRound.manual
+        let action = outputRound.decide(local: local, remote: remote, manualOverride: peerLedger.manualTakeover)
+        if outputRound.manual {
+            if remote != nil && !peerLedger.manualTakeover {
+                peerLedger.takeOver(at: now)
+                persistPeerLedger()
+            }
+            if !wasManual { lastAction = "已解除本轮应用衰减，保留手动音量" }
+        }
+        let result = localOutput.update(action, protected: input?.protectedIdentities ?? [], inputKnown: outputInputKnown)
+        let nextStatus = localOutput.status
         if outputStatus != nextStatus { outputStatus = nextStatus }
         let nextNotice: String?
         switch result {
@@ -871,7 +873,7 @@ struct PeerDisplay: Identifiable, Equatable {
         if protectedOutputStatus != nextProtected { protectedOutputStatus = nextProtected }
         let nextBrowser = browser.summary
         if browserStatus != nextBrowser { browserStatus = nextBrowser }
-        if starting { lastAction = PeerResult.message(result, device: localMacName) }
+        if wasIdle && outputRound.target != nil { lastAction = PeerResult.message(result, device: localMacName) }
         return result
     }
 
@@ -1630,12 +1632,8 @@ struct PeerDisplay: Identifiable, Equatable {
                 try browser.accept(snapshot)
                 publishInputDemandIfChanged()
                 updateOutputQuiet()
-                let now = Int64(Date().timeIntervalSince1970)
-                let local: Float? = enabled && !quitting && localDuckingEnabled && localInputActive ? Float(localDuckingTarget) : nil
-                let remote: Float? = enabled && !quitting && peerLedger.activeCount(at: now) > 0 ? Float(macTarget) : nil
-                let gain = localOutput?.yielded == true || (remote != nil && peerLedger.manualTakeover) ? 1 : VolumePolicy.quietTarget(local: local, remote: remote) ?? 1
                 return ControlResponse(ok: true, message: nil, status: nil,
-                    browser: BrowserReply(gain: gain, leaseSeconds: 5, message: browserStatus))
+                    browser: BrowserReply(gain: outputRound.browserGain, leaseSeconds: 5, message: browserStatus))
             } catch { return ControlResponse(ok: false, message: error.localizedDescription, status: nil) }
         }
         var problem: String?
@@ -1732,9 +1730,9 @@ struct PeerDisplay: Identifiable, Equatable {
         }
         for peer in macWifiPeers.values { peer.sendCurrentState() }
         for peer in directBLEPeers.values { peer.setDesired(false) }
-        let change = peerLedger.stopResponding(at: Int64(Date().timeIntervalSince1970))
+        _ = peerLedger.stopResponding(at: Int64(Date().timeIntervalSince1970))
         persistPeerLedger()
-        updateOutputQuiet(manualAtEnd: change.manualAtEnd)
+        updateOutputQuiet()
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
             self?.padSessions.values.forEach { $0.stop() }
             self?.macWifiPeers.values.forEach { $0.stop() }

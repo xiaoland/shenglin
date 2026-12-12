@@ -7,7 +7,6 @@ import Foundation
 func audioProperty(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector) -> UInt32? { nil }
 func sourceIdentities(pid: pid_t) -> Set<String> { [] }
 func executablePath(pid: pid_t) -> String? { nil }
-struct MicrophoneAgentStatus { let pid: pid_t; static func current() -> Self? { nil } }
 struct CaptureDiagnostics: Codable {}
 enum PeerPlatform: String, Codable { case mac, ipad }
 enum ExclusionStore {
@@ -36,6 +35,34 @@ enum ExclusionStore {
         assert(isBrowser(["bundle:net.imput.helium", "path:/helper"]))
         assert(isBrowser(["bundle:com.google.Chrome.beta"]))
         assert(!isBrowser(["bundle:com.openai.chat"]))
+        var round = OutputRound()
+        let route = OutputRoute(id: 1, uid: "local", volume: 0.7)
+        let speaker = OutputRoute(id: 2, uid: OutputRoute.remoteSpeakerPrefix + "peer", volume: nil)
+        let changed = OutputRoute(id: 1, uid: "local", volume: 0.6)
+        let relay = ApplicationOutput()
+        let action = round.decide(local: 0.25, remote: 0.2, manualOverride: false) { route }
+        guard case .adjust(_, let gain) = action else { fatalError("未生成本机增益") }
+        assert(gain == 0.2 && round.browserGain == gain)
+        assert(relay.update(action, protected: [], inputKnown: false) == "unknown")
+        assert(round.browserGain == gain)
+        let routed = round.decide(local: 0.25, remote: nil, manualOverride: false) { speaker }
+        assert(relay.update(routed, protected: [], inputKnown: true) == "outputRouted")
+        assert(round.browserGain == 0.25)
+        let manual = round.decide(local: 0.25, remote: nil, manualOverride: false) { changed }
+        assert(relay.update(manual, protected: [], inputKnown: true) == "preservedManual")
+        _ = round.decide(local: nil, remote: 0.1, manualOverride: false) { route }
+        assert(round.manual && round.browserGain == 1)
+        _ = round.decide(local: nil, remote: nil, manualOverride: false) { fatalError("空闲时读取了输出") }
+        assert(!round.manual && round.browserGain == 1)
+        _ = round.decide(local: nil, remote: 0.1, manualOverride: true) { route }
+        assert(round.manual && round.browserGain == 1)
+        _ = round.decide(local: nil, remote: nil, manualOverride: false)
+        _ = round.decide(local: 0.4, remote: nil, manualOverride: false) { route }
+        assert(round.browserGain == 0.4 && !round.manual)
+        _ = round.decide(local: 0.4, remote: nil, manualOverride: false) {
+            OutputRoute(id: 3, uid: "headphones", volume: nil)
+        }
+        assert(round.manual && round.browserGain == 1)
         let adapter = BrowserAdapter(), id = UUID().uuidString
         try adapter.accept(BrowserSnapshot(connection: id, pages: [BrowserPage(id: "doc-a", role: "conversation", input: "active", controllable: false)]))
         assert(adapter.needsQuiet && adapter.known)

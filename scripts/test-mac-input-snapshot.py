@@ -12,8 +12,8 @@ props = props.replace('private var needsQuiet', 'var needsQuiet').replace('priva
 observation = activity[activity.index('enum InputObservation'):activity.index('final class InputActivity')]
 unavailable = activity[activity.index('    private func unavailable'):activity.index('    func poll()')]
 unavailable = unavailable.replace('private func unavailable', 'func unavailable')
-output = model[model.index('inputKnown: ', model.index('localOutput?.update')):model.index('manualOverride:', model.index('localOutput?.update'))]
-output = output.removeprefix('inputKnown: ').rstrip().removesuffix(',')
+output = model[model.index('    private var outputInputKnown:'):model.index('    @discardableResult private func updateOutputQuiet(')]
+output = output.replace('private var outputInputKnown', 'var outputInputKnown')
 source = '''import Foundation
 '''+observation+r'''
 final class InputActivity {
@@ -36,7 +36,7 @@ func sourceIdentities(pid: Int32) -> Set<String> { ["reader"] }
  var inputState = InputObservation.active(1,true)
  let browser = Browser()
  func nativePIDs(_ pids: Set<Int32>) -> Set<Int32> { pids }
-'''+props+'\n var outputInputKnown: Bool { '+output+r''' }
+'''+props+output+r'''
  init() {
   input?.changed = { [weak self] observation in
    Task { @MainActor [weak self] in self?.inputState = observation }

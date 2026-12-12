@@ -20,7 +20,7 @@ final class Probe {
  func sourceID(for key:Data)->String{key.base64EncodedString()}
  func removePadSession(for key:Data){padSessions.removeValue(forKey:sourceID(for:key))}
  func persistPeerLedger(){}
- func updateOutputQuiet(manualAtEnd:Bool){}
+ func updateOutputQuiet(){}
  func refreshMacPeerSpaces(){}
 '''+handler+'''}
 let p=Probe(), android=Peer(key:Data([1])), pad=Peer(key:Data([2]))
