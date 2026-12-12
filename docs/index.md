@@ -7,6 +7,7 @@
 | 当前可用功能、使用方式、实现入口与限制 | [README](../README.md) |
 | 已确认的多设备目标、用户可见规则与范围 | [产品要求](prd/index.md) |
 | 多端必须共同遵守的职责与状态边界 | [跨端技术契约](product-tdd/index.md) |
+| 功能需求、设计参数、耦合反例与调节顺序 | [公理设计矩阵](product-tdd/axiomatic-design.md) |
 | 已完成的产品及离线验证、尚未验证的边界 | [验证记录](validation.md) |
 | 建立产品前的真机可行性实验 | [可行性记录](feasibility.md) |
 | 当前多设备工作、建议与待定问题 | [多设备任务包](../tasks/multi-device-volume/packet.md) |
