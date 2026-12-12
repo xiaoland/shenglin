@@ -1,7 +1,6 @@
 package local.shenglin.transport
 
 import local.shenglin.core.Crypto
-import local.shenglin.core.PeerState
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -36,15 +35,17 @@ class TransportLifecycleTest {
         assertTrue(update.valid(key, "initiator", 100))
     }
 
-    @Test fun transportSpaceGateKeepsEvidenceForOneLeaseAndCanReset() {
-        val gates = HashMap<String, PeerState.SpaceGate>()
-        assertTrue(TransportLifecycle.spaceAllowed(gates, "peer", true, true, true, 100))
-        assertTrue(TransportLifecycle.spaceAllowed(gates, "peer", true, true, false, 119))
-        assertFalse(TransportLifecycle.spaceAllowed(gates, "peer", true, true, false, 120))
-        assertFalse(TransportLifecycle.spaceAllowed(gates, "peer", true, true, false, 115))
-        assertTrue(TransportLifecycle.spaceAllowed(gates, "peer", true, true, true, 200))
-        TransportLifecycle.resetSpaceGates(gates)
-        assertFalse(TransportLifecycle.spaceAllowed(gates, "peer", true, true, false, 201))
+    @Test fun readingEligibilityCannotRenewTheTransportGracePeriod() {
+        val space = TransportLifecycle.SpaceEvidence()
+        assertTrue(space.observe(true, true, true, 100_000))
+        repeat(100) { assertTrue(space.allowed && space.predicate && space.wallMillis == 100_000L) }
+        assertTrue(space.observe(true, true, false, 119_000))
+        repeat(100) { assertTrue(space.allowed && !space.predicate) }
+        assertFalse(space.observe(true, true, false, 120_000))
+        assertFalse(space.observe(true, true, false, 115_000))
+        assertTrue(space.observe(true, true, true, 200_000))
+        val newPolicy = TransportLifecycle.SpaceEvidence()
+        assertFalse(newPolicy.observe(true, true, false, 201_000))
     }
 
     @Test fun unknownRecordingInsideSpaceDoesNotExtendQuietLease() {

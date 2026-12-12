@@ -54,7 +54,6 @@ class PeerService : Service() {
     private lateinit var microphone: MicrophoneSharing
     private lateinit var speaker: SpeakerSharing
     private var startupFailed = false
-    private var reportedManual = false
     private val mutableState = MutableStateFlow(ServiceUiState())
     val state = mutableState.asStateFlow()
     @Volatile private var lastTickElapsed = 0L
@@ -65,6 +64,7 @@ class PeerService : Service() {
             val now = SystemClock.elapsedRealtime()
             if (lastTickElapsed != 0L) maxTickGapMs = maxOf(maxTickGapMs, now - lastTickElapsed)
             lastTickElapsed = now; tickCount++
+            refreshAudio()
             observer.sample(); handler.postDelayed(this, 1000)
         }
     }
@@ -89,7 +89,7 @@ class PeerService : Service() {
         val audio = getSystemService(AudioManager::class.java)
         volume = VolumeController(this, audio)
         volumeStatus = volume.recover()
-        microphone = MicrophoneSharing(this) { observer.sample() }
+        microphone = MicrophoneSharing(this, ::publish) { observer.sample() }
         speaker = SpeakerSharing(this, ::publish)
         observer = RecordingObserver(audio, handler, { microphone.ownSession }) { value ->
             recording = value
@@ -103,10 +103,10 @@ class PeerService : Service() {
                     return if (enabled) volume.result() else "paused"
                 }
                 override fun onStatus(message: String) { status = message; publish() }
-                override fun onPeersChanged() = publish()
+                override fun onPeersChanged() { refreshAudio(); publish() }
             }, SecureStore(this))
             transport?.apply {
-                if (volume.isManual()) takeOver()
+                if (volume.isManual()) inheritedManual = takeOver()
                 setDeviceName(preferences.getString("name", Build.MODEL)!!)
                 setSpaceMode(preferences.getString("space", "nearbyOrWiFi")!!)
                 setNetworkScope(preferences.getString("networkScope", "wifi")!!)
@@ -133,6 +133,7 @@ class PeerService : Service() {
                         transport?.setEnabled(true)
                     }
                     updateLifetime()
+                    refreshAudio()
                 } catch (error: RuntimeException) {
                     status = "无法开启服务：${error.message}"
                     if (!running) { stopForeground(STOP_FOREGROUND_REMOVE); foreground = false; stopSelf() }
@@ -209,13 +210,15 @@ class PeerService : Service() {
     private fun reconcile() {
         if (!::volume.isInitialized) return
         volumeStatus = volume.update(enabled && demand, if (microphone.capturing) true else recording, preferences.getInt("target", 20), inheritedManual)
-        if (!volume.isManual()) reportedManual = false
-        else if (!reportedManual && transport != null) { reportedManual = true; transport?.takeOver() }
+        if (volume.isManual() && !inheritedManual) inheritedManual = transport?.takeOver() == true
         publish()
     }
+    private fun refreshAudio() {
+        val peers = transport ?: return
+        if (microphoneEnabled) microphone.update(true, peers.audioAddress(), peers.microphonePeers())
+        if (speakerEnabled) speaker.update(true, peers.audioAddress(), peers.speakerPeers())
+    }
     private fun publish() {
-        if (::microphone.isInitialized) microphone.update(microphoneEnabled, transport?.audioAddress(), transport?.microphonePeers() ?: emptyList())
-        if (::speaker.isInitialized) speaker.update(speakerEnabled, transport?.audioAddress(), transport?.speakerPeers() ?: emptyList())
         val pairing = transport?.pairingSnapshot()
         mutableState.value = ServiceUiState(enabled, recording, status, volumeStatus,
             transport?.peers()?.map { it.uiState() } ?: emptyList(), transport?.discovered()?.map { it.uiState() } ?: emptyList(),
@@ -223,7 +226,11 @@ class PeerService : Service() {
         val text = "$enabled|$microphoneEnabled|${microphone.status}|$speakerEnabled|${speaker.status}"
         if (foreground && text != notificationText) { notificationText = text; getSystemService(NotificationManager::class.java).notify(1, notification(microphoneEnabled, speakerEnabled)) }
     }
-    fun restoreNow() { volumeStatus = volume.restoreNow(); transport?.takeOver(); publish() }
+    fun restoreNow() {
+        volumeStatus = volume.restoreNow()
+        inheritedManual = transport?.takeOver() == true
+        publish()
+    }
     fun setTarget(percent: Int) { preferences.edit().putInt("target", percent.coerceIn(0, 50)).apply(); reconcile() }
     fun setName(name: String) {
         preferences.edit().putString("name", name).apply(); transport?.setDeviceName(name); publish()

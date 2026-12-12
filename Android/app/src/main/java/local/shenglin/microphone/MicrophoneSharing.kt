@@ -27,7 +27,11 @@ import local.shenglin.transport.PeerAudioServer
 import local.shenglin.transport.PeerAudioWire
 
 /** 配对与网络由 PeerTransport 持有；这里仅提供已授权内置输入的按需音频。 */
-internal class MicrophoneSharing(private val context: Context, private val changed: () -> Unit) : Closeable {
+internal class MicrophoneSharing(
+    private val context: Context,
+    private val changed: () -> Unit,
+    private val sessionChanged: () -> Unit,
+) : Closeable {
     private val main = Handler(Looper.getMainLooper())
     private val audio = context.getSystemService(AudioManager::class.java)
     private val power = context.getSystemService(PowerManager::class.java)
@@ -96,6 +100,7 @@ internal class MicrophoneSharing(private val context: Context, private val chang
             check(recorder.state == AudioRecord.STATE_INITIALIZED && recorder.setPreferredDevice(input)) { "无法选择内置麦克风" }
             ownSession = recorder.audioSessionId
             recorder.startRecording()
+            main.post(sessionChanged)
             check(recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "系统未允许录音，麦克风可能被其他应用占用" }
             wake.acquire(); wireless.acquire()
             report("正在共享内置麦克风")
@@ -124,7 +129,7 @@ internal class MicrophoneSharing(private val context: Context, private val chang
                 { ownSession = null },
                 { if (wireless.isHeld) wireless.release() },
                 { if (wake.isHeld) wake.release() },
-                { if (status == "正在共享内置麦克风") report("等待接收设备使用"); main.post(changed) },
+                { if (status == "正在共享内置麦克风") report("等待接收设备使用"); main.post(sessionChanged) },
             )
         }
     }

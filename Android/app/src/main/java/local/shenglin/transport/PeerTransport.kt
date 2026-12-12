@@ -105,8 +105,7 @@ class PeerTransport(context: Context, private val listener: Listener, private va
     private val verifiedLan = HashSet<String>()
     private val verifiedWifi = HashSet<String>()
     private val verifiedBle = HashSet<String>()
-    private val spaceGates = HashMap<String, PeerState.SpaceGate>()
-    private val lastSpaceEvaluation = HashMap<String, SpaceEvaluation>()
+    private val space = HashMap<String, TransportLifecycle.SpaceEvidence>()
     private val lastInboundUpdate = HashMap<String, InboundUpdate>()
     private val blePeers: BlePeers
 
@@ -143,7 +142,6 @@ class PeerTransport(context: Context, private val listener: Listener, private va
     private var stopGeneration = 0L
     private var stopDrainTimeout: Runnable? = null
 
-    private data class SpaceEvaluation(val allowed: Boolean, val predicate: Boolean, val wallMillis: Long)
     private data class InboundUpdate(
         val path: String, val revision: Long, val known: Boolean, val quiet: Boolean,
         val accepted: Boolean, val spaceAllowed: Boolean, val reason: String,
@@ -229,7 +227,7 @@ class PeerTransport(context: Context, private val listener: Listener, private va
         if (enabled == value) return@runMain
         enabled = value
         if (!value) {
-            TransportLifecycle.resetSpaceGates(spaceGates)
+            space.clear()
             links.values.filter { it.verified }.forEach { it.sendCurrentState(true) }
             val change = ledger.stopResponding(nowSeconds())
             if (change.ended || change.activeCount == 0) persist()
@@ -270,7 +268,13 @@ class PeerTransport(context: Context, private val listener: Listener, private va
         blePeers.publish()
     }
 
-    fun takeOver() = runMain { ledger.takeOver(nowSeconds()); persist(); dispatchDemand(true) }
+    // The volume owner already applied the takeover. Do not call onDemand again inside that write.
+    fun takeOver(): Boolean {
+        check(Looper.myLooper() == Looper.getMainLooper())
+        ledger.takeOver(nowSeconds())
+        persist()
+        return ledger.manualTakeover()
+    }
     fun refreshBluetooth() = runMain { syncBlePeers(); if (started) blePeers.start() }
 
     @Throws(Exception::class)
@@ -389,8 +393,8 @@ class PeerTransport(context: Context, private val listener: Listener, private va
         }
         val link = links.remove(id)
         link?.stop()
-        verifiedLan.remove(id); verifiedWifi.remove(id); verifiedBle.remove(id); spaceGates.remove(id)
-        lastSpaceEvaluation.remove(id); lastInboundUpdate.remove(id)
+        verifiedLan.remove(id); verifiedWifi.remove(id); verifiedBle.remove(id)
+        space.remove(id); lastInboundUpdate.remove(id)
         val activePairing = pairServer != null || pairSocket != null || pairInitiator != null
         if (TransportLifecycle.clearPairingSnapshotOnForget(pairingStatus, pairingPeerId, id, activePairing)) {
             pairingStatus = "idle"; pairingPeerId = null
@@ -404,7 +408,9 @@ class PeerTransport(context: Context, private val listener: Listener, private va
         return peers.values.map { record ->
             val lan = record.id in verifiedLan
             val ble = record.id in verifiedBle
-            Peer(record.id, record.name, record.platform, lan || ble, lan, ble, spaceEvidence(record.id), record.microphoneShared, record.pending, record.speakerShared, record.directAudioPort)
+            Peer(record.id, record.name, record.platform, lan || ble, lan, ble,
+                space[record.id]?.allowed == true, record.microphoneShared, record.pending,
+                record.speakerShared, record.directAudioPort)
         }.sortedBy { it.name.lowercase(Locale.ROOT) }
     }
 
@@ -454,7 +460,7 @@ class PeerTransport(context: Context, private val listener: Listener, private va
         val rows = JSONArray()
         peers.values.sortedBy { it.name.lowercase(Locale.ROOT) }.forEachIndexed { index, peer ->
             val record = records[peer.id]
-            val evaluation = lastSpaceEvaluation[peer.id]
+            val evaluation = space[peer.id]
             val inbound = lastInboundUpdate[peer.id]
             rows.put(JSONObject()
                 .put("peerIndex", index)
@@ -509,6 +515,7 @@ class PeerTransport(context: Context, private val listener: Listener, private va
         override fun run() {
             if (!started) return
             val now = nowSeconds()
+            if (enabled) peers.values.filterNot(PeerRecord::pending).forEach { spaceEvidence(it.id) }
             val expired = ledger.expire(now)
             if (expired.ended) { persist(); recomputeDemand() }
             if (enabled) links.values.toList().filter { it.verified }.forEach { link ->
@@ -602,7 +609,7 @@ class PeerTransport(context: Context, private val listener: Listener, private va
     }
 
     private fun refreshSpaceAfterProofChange() {
-        TransportLifecycle.resetSpaceGates(spaceGates)
+        space.clear()
         var shouldPersist = false
         peers.values.forEach { peer ->
             if (spacePredicate(peer.id)) spaceEvidence(peer.id)
@@ -955,12 +962,10 @@ class PeerTransport(context: Context, private val listener: Listener, private va
     }
 
     private fun spaceEvidence(peerId: String): Boolean {
-        val predicate = spacePredicate(peerId)
-        val allowed = TransportLifecycle.spaceAllowed(
-            spaceGates, peerId, requireBoth, peerId in verifiedBle, selectedNetworkProof(peerId), nowSeconds(),
+        if (!enabled) return false
+        return space.getOrPut(peerId) { TransportLifecycle.SpaceEvidence() }.observe(
+            requireBoth, peerId in verifiedBle, selectedNetworkProof(peerId), System.currentTimeMillis(),
         )
-        lastSpaceEvaluation[peerId] = SpaceEvaluation(allowed, predicate, System.currentTimeMillis())
-        return allowed
     }
 
     private fun spacePredicate(peerId: String): Boolean = TransportLifecycle.spacePredicate(
@@ -987,6 +992,7 @@ class PeerTransport(context: Context, private val listener: Listener, private va
         if (!peers.containsKey(peerId)) return
         val changed = if (verified) verifiedBle.add(peerId) else verifiedBle.remove(peerId)
         if (!changed) return
+        spaceEvidence(peerId)
         links.values.filter { it.peer.id == peerId && it.verified }.forEach(StateLink::sendCurrentState)
         blePeers.publish(); publishPeers(); recomputeDemand()
     }

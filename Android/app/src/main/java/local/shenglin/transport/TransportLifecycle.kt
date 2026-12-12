@@ -67,11 +67,21 @@ object TransportLifecycle {
         ),
     )
 
-    @JvmStatic fun spaceAllowed(
-        gates: MutableMap<String, PeerState.SpaceGate>, peerId: String,
-        requireBoth: Boolean, ble: Boolean, network: Boolean, nowSeconds: Long,
-    ): Boolean = gates.getOrPut(peerId) { PeerState.SpaceGate() }
-        .allows(requireBoth, ble, network, nowSeconds)
+    /** Only transport evidence and its timer advance the Rust gate. Readers see the last decision. */
+    internal class SpaceEvidence {
+        private val gate = PeerState.SpaceGate()
+        var allowed = false
+            private set
+        var predicate = false
+            private set
+        var wallMillis = 0L
+            private set
 
-    @JvmStatic fun resetSpaceGates(gates: Map<String, PeerState.SpaceGate>) = gates.values.forEach(PeerState.SpaceGate::reset)
+        fun observe(requireBoth: Boolean, ble: Boolean, network: Boolean, nowMillis: Long): Boolean {
+            predicate = spacePredicate(requireBoth, ble, network)
+            wallMillis = nowMillis
+            allowed = gate.allows(requireBoth, ble, network, nowMillis / 1000)
+            return allowed
+        }
+    }
 }

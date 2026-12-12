@@ -66,7 +66,7 @@ class VolumeController(private val port: Port) {
             if (manual) return preserveAfterRestore()
             if (recording != false) {
                 val message = restore(); baseline()
-                return if (message.startsWith("错误")) message else outcome(
+                return if (result == "restoreFailed" || result == "outputUnsupported") message else outcome(
                     if (recording == null) "unknown" else "protectedLocal",
                     if (recording == null) "录音状态未知，保护本机输出" else "本机正在录音，保护本机输出")
             }
@@ -83,7 +83,7 @@ class VolumeController(private val port: Port) {
     }
     private fun preserveAfterRestore(): String {
         val message = restore()
-        return if (message.startsWith("错误") || result == "outputUnsupported") message
+        return if (result == "restoreFailed" || result == "outputUnsupported") message
         else outcome("preservedManualOrRoute", "保留你手动调整的音量或输出设备")
     }
     fun restoreNow(): String {
