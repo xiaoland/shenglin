@@ -769,7 +769,7 @@ dependencies = [
 
 [[package]]
 name = "shenglin-windows"
-version = "0.2.1-beta.3"
+version = "0.2.1-beta.4"
 dependencies = [
  "anyhow",
  "base64",

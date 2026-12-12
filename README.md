@@ -12,7 +12,7 @@ Windows 版提供无 GUI 的命令行程序，可由 NSSM 作为服务管理。�
 
 安装声邻驱动后，Mac 可在系统声音输出列表选择已授权的 Android、iPad 或 Windows 设备，经局域网播放音频。操作步骤见[使用指南](manuals/使用指南.md#远程扬声器)。
 
-0.2.1 beta.3 更新四个平台。Mac 调整设置顺序、限定诊断导出范围，并保留 beta.2 的空闲性能修复。Android、iPad 和 Windows 更新配对和连接处理，随 Mac 分发的浏览器扩展改进网页音轨回收。
+[0.2.1 beta.4](https://github.com/xiaoland/shenglin/releases/tag/v0.2.1-beta.4) 新增远程扬声器，并修复了 Mac 在系统登录项服务无响应时无法正常退出的问题。使用远程扬声器前，请更新 Mac 上的声邻驱动，并在接收设备上授权这台 Mac。
 
 ## 下载与安装
 
