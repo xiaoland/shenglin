@@ -10,11 +10,15 @@ import android.os.Bundle
 import android.os.IBinder
 import android.os.SystemClock
 import local.shenglin.core.Crypto
+import local.shenglin.transport.AudioKind
+import local.shenglin.transport.AudioPeer
+import local.shenglin.transport.PeerAudioServer
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.net.InetSocketAddress
+import java.net.ServerSocket
 import java.net.Socket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -60,6 +64,7 @@ object AudioRuntimeChecks {
             fun state() = service!!.state.value
             test.runOnMainSync { context.startForegroundService(Intent(context, PeerService::class.java).setAction("START_MICROPHONE")) }
             await { state().microphoneEnabled }
+            checkListenerIsolation(test)
             val direct = enableDirect(test, service!!, id, false)
             Client(direct, key).use { mic ->
                 mic.probe()
@@ -169,6 +174,24 @@ object AudioRuntimeChecks {
             await { mediaPlayers() == baseline && !service.state.value.speakerEnabled }
         }
         result.putString("stream", "远程扬声器通过真实 NSD、加密立体声包、播放回执、系统媒体播放状态、并发拒绝、撤销和停止验证。\n")
+    }
+
+    private fun checkListenerIsolation(test: Instrumentation) {
+        var failures = 0
+        ServerSocket(0).use { occupied ->
+            val blocked = AudioPeer("busy", "Mac", Crypto.random(32), "responder", occupied.localPort)
+            val port = ServerSocket(0).use { it.localPort }
+            val other = blocked.copy(id = "other", key = Crypto.random(32), directAudioPort = port)
+            val server = PeerAudioServer(test.targetContext, AudioKind.MICROPHONE, { failures++ }) { _, _ -> }
+            try {
+                test.runOnMainSync {
+                    server.update(null, listOf(blocked))
+                    server.update(null, listOf(blocked, other))
+                }
+                check(failures == 1) { "一个监听失败后应只延迟重试该监听" }
+                Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 500) }
+            } finally { test.runOnMainSync { server.close() } }
+        }
     }
 
     private fun enableDirect(test: Instrumentation, service: PeerService, id: String, speaker: Boolean): InetSocketAddress {

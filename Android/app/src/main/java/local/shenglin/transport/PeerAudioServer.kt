@@ -47,7 +47,7 @@ internal class PeerAudioServer(
     private val nsd = context.getSystemService(NsdManager::class.java)
     private val workers = ThreadPoolExecutor(0, 8, 30, TimeUnit.SECONDS, SynchronousQueue<Runnable>())
     private val endpoints = mutableMapOf<AudioBinding, Endpoint>()
-    private var retryAfter = 0L
+    private val retryAfter = mutableMapOf<AudioBinding, Long>()
     private var portAddress: InetAddress? = null
     private val ports = mutableMapOf<String, Int>()
 
@@ -56,12 +56,13 @@ internal class PeerAudioServer(
         if (address != null && portAddress != address) { ports.clear(); portAddress = address }
         val desired = kind.bindings(address, peers)
         endpoints.keys.filter { it !in desired }.forEach { endpoints.remove(it)?.close() }
-        if (SystemClock.elapsedRealtime() < retryAfter) return
+        val now = SystemClock.elapsedRealtime()
+        retryAfter.entries.removeAll { it.key !in desired || it.value <= now }
         for ((binding, peer) in desired) {
-            if (binding in endpoints) continue
+            if (binding in endpoints || binding in retryAfter) continue
             try { endpoints[binding] = Endpoint(binding, peer).also { it.start() } }
             catch (error: Exception) {
-                retryAfter = SystemClock.elapsedRealtime() + 5000
+                retryAfter[binding] = SystemClock.elapsedRealtime() + 5000
                 reportFailure("${kind.label}服务启动失败：${error.message}")
             }
         }
@@ -103,7 +104,7 @@ internal class PeerAudioServer(
         }
         private fun fail(message: String) {
             close(); if (endpoints[binding] === this) endpoints.remove(binding)
-            retryAfter = SystemClock.elapsedRealtime() + 5000; reportFailure(message)
+            retryAfter[binding] = SystemClock.elapsedRealtime() + 5000; reportFailure(message)
         }
         private fun accept() {
             try {
