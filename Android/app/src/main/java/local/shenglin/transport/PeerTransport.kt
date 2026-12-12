@@ -451,9 +451,8 @@ class PeerTransport(private val context: Context, private val listener: Listener
             val expired = ledger.expire(now)
             if (expired.ended) { persist(); recomputeDemand() }
             if (enabled) {
-                val elapsed = SystemClock.elapsedRealtime()
+                links.forEach(StateLink::tick)
                 peers.values.forEach { it.observeSpace() }
-                links.forEach { it.tick(elapsed) }
             }
             var removedPending = false
             peers.values.toList().filter { it.pending && TransportLifecycle.pendingExpired(it.pendingExpiresAtMillis, System.currentTimeMillis()) }.forEach { peer ->
@@ -1164,11 +1163,11 @@ class PeerTransport(private val context: Context, private val listener: Listener
             }
         }
 
-        fun tick(elapsed: Long) {
+        fun tick() {
             val current = online ?: return
-            when (current.session.nextAction(elapsed)) {
+            when (current.session.nextAction(SystemClock.elapsedRealtime())) {
                 StateAction.Disconnect -> disconnect(current.socket)
-                StateAction.Renew -> sendCurrentState()
+                is StateAction.Renew -> sendCurrentState()
                 is StateAction.Wait -> Unit
             }
         }

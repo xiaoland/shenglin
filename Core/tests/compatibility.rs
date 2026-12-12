@@ -431,12 +431,18 @@ fn state_session_accepts_legacy_frames_only_after_mutual_proof() {
     assert!(read(json!({"kind":"name","name":sign_name("Mac".into(), vec![0;32])})).is_err());
     assert!(session.name("Mac".into()).is_some());
     assert!(session.name("Mac".into()).is_none());
-    assert_eq!(session.next_action(19_999), StateAction::Renew);
+    assert_eq!(
+        session.next_action(19_999),
+        StateAction::Renew { millis: 1 }
+    );
     assert_eq!(session.next_action(20_000), StateAction::Disconnect);
     let update = sign_update("responder".into(), u64::MAX, true, true, 120, None, key());
     let frame = session.update(update.clone(), 0).unwrap();
     assert_eq!(session.next_action(4_999), StateAction::Wait { millis: 1 });
-    assert_eq!(session.next_action(5_000), StateAction::Renew);
+    assert_eq!(
+        session.next_action(5_000),
+        StateAction::Renew { millis: 5_000 }
+    );
     assert_eq!(
         serde_json::from_str::<Value>(&frame).unwrap(),
         json!({"kind":"update","update": update})
@@ -464,7 +470,13 @@ fn state_session_accepts_legacy_frames_only_after_mutual_proof() {
         matches!(reply("responder", 100), Ok(StateEvent::Ack { ack }) if ack.target_milli == Some(100))
     );
     assert!(reply("responder", 100).is_err());
-    assert_eq!(session.next_action(20_000), StateAction::Renew);
+    assert_eq!(
+        session.next_action(20_000),
+        StateAction::Renew { millis: 1_000 }
+    );
+    // Renewal is due at 25s, but the last receipt at 1s only proves the peer until 21s.
+    session.update(update, 20_000).unwrap();
+    assert_eq!(session.next_action(20_999), StateAction::Wait { millis: 1 });
     assert_eq!(session.next_action(21_000), StateAction::Disconnect);
     assert!(read(json!({"kind":"unknown"})).is_err());
 }

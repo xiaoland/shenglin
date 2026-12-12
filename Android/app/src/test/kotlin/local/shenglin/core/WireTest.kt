@@ -31,7 +31,7 @@ class WireTest {
                 assertEquals(StateEvent.Connected(true), b.receive(readyA.line, 100, 0))
                 assertEquals(StateEvent.Update(update), b.receive(a.update(update, 0), 100, 0))
                 assertEquals(StateAction.Wait(1), a.nextAction(4999))
-                assertEquals(StateAction.Renew, a.nextAction(5000))
+                assertEquals(StateAction.Renew(5000), a.nextAction(5000))
                 assertEquals(StateAction.Disconnect, a.nextAction(20000))
                 assertThrows(CoreException.InvalidMessage::class.java) { b.receive(line, 120, 0) }
             }

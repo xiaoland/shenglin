@@ -61,7 +61,7 @@ impl Frame {
 #[derive(Debug, PartialEq, uniffi::Enum)]
 pub enum StateAction {
     Wait { millis: i64 },
-    Renew,
+    Renew { millis: i64 },
     Disconnect,
 }
 
@@ -119,12 +119,17 @@ impl StateSession {
         let Phase::Connected { last_sent, .. } = &*phase else {
             return StateAction::Disconnect;
         };
-        if !self.proof.verified(elapsed_millis) {
+        let Some(remaining) = self.proof.remaining_ms(elapsed_millis) else {
             return StateAction::Disconnect;
-        }
-        match last_sent.map(|at| at.saturating_add(5_000).saturating_sub(elapsed_millis)) {
-            Some(millis) if millis > 0 => StateAction::Wait { millis },
-            _ => StateAction::Renew,
+        };
+        const PERIOD: i64 = 5_000;
+        match last_sent.map(|at| at.saturating_add(PERIOD).saturating_sub(elapsed_millis)) {
+            Some(due) if due > 0 => StateAction::Wait {
+                millis: due.min(remaining),
+            },
+            _ => StateAction::Renew {
+                millis: PERIOD.min(remaining),
+            },
         }
     }
 

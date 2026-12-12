@@ -471,6 +471,12 @@ pub struct LinkProof {
     state: Mutex<ProofState>,
 }
 impl LinkProof {
+    fn remaining_ms(&self, now: i64) -> Option<i64> {
+        let at = self.state.lock().unwrap().authenticated_at?;
+        let age = now.checked_sub(at)?;
+        (0..20_000).contains(&age).then(|| 20_000 - age)
+    }
+
     fn confirm(&self, elapsed_millis: i64) {
         self.state.lock().unwrap().authenticated_at = Some(elapsed_millis);
     }
@@ -530,11 +536,7 @@ impl LinkProof {
         true
     }
     pub fn verified(&self, elapsed_millis: i64) -> bool {
-        self.state
-            .lock()
-            .unwrap()
-            .authenticated_at
-            .is_some_and(|at| elapsed_millis >= at && elapsed_millis.saturating_sub(at) < 20_000)
+        self.remaining_ms(elapsed_millis).is_some()
     }
     pub fn clear(&self) {
         *self.state.lock().unwrap() = ProofState::default()

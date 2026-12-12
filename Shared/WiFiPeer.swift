@@ -210,13 +210,13 @@ private enum NetworkMedium: String {
 
     private func maintain(_ socket: LineSocket) {
         guard self.socket === socket, let online else { return }
-        let delay: TimeInterval
+        let delay: Int64
         switch online.session.nextAction(elapsedMillis: elapsed) {
         case .disconnect: socket.close(); return
-        case .renew: sendCurrentState(); delay = PeerTiming.renewalSeconds
-        case .wait(let millis): delay = Double(millis) / 1000
+        case .renew(let millis): sendCurrentState(); delay = millis
+        case .wait(let millis): delay = millis
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak socket] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(Int(delay))) { [weak self, weak socket] in
             if let socket { self?.maintain(socket) }
         }
     }
