@@ -36,43 +36,34 @@ case "language":
     }
     print(settings.selection.rawValue)
 
-case "microphone":
-    let request: ControlRequest
-    if parts == ["peers"] || parts == ["mounts"] {
-        request = ControlRequest(command: "microphone.remote." + parts[0])
-    } else if parts.count == 2, ["sources", "unmount"].contains(parts[0]) {
-        request = ControlRequest(command: "microphone.remote." + parts[0], value: parts[1])
-    } else if parts.count == 3, parts[0] == "mount" {
-        request = ControlRequest(command: "microphone.remote.mount", value: parts[1], sourceID: parts[2])
-    } else if parts.count == 3, parts[0] == "gain", let gain = Float(parts[2]), MicrophoneGain.values.contains(gain) {
-        request = ControlRequest(command: "microphone.remote.gain", value: parts[1], gain: gain)
-    } else {
+case "microphone", "control":
+    let remote = action == "microphone"
+    typealias Command = ControlRequest.Command
+    let plain: [Command] = remote ? [.peers, .mounts] : [.status, .driver, .stopAgent, .start, .cancel, .enable, .disable]
+    let valued: [Command] = remote ? [.sources, .unmount] : [.choose, .exclude, .include, .mute, .unmute, .add, .remove]
+    func words(_ command: Command) -> ArraySlice<String> {
+        command.rawValue.components(separatedBy: ".").dropFirst(remote ? 2 : 0)
+    }
+    if let command = plain.first(where: { words($0).elementsEqual(parts) }) { send(.init(command: command)) }
+    if let command = valued.first(where: { words($0).elementsEqual(parts.dropLast()) }) {
+        send(.init(command: command, value: parts.last))
+    }
+    if remote {
+        if parts.count == 3, parts[0] == "mount" { send(.init(command: .mount, value: parts[1], sourceID: parts[2])) }
+        if parts.count == 3, parts[0] == "gain", let gain = Float(parts[2]), MicrophoneGain.values.contains(gain) {
+            send(.init(command: .gain, value: parts[1], gain: gain))
+        }
         print(L("Microphone operation failed: %@", L("Usage: microphone peers|mounts|sources <peer ID>|mount <peer ID> <input ID>|unmount <selector>|gain <selector> <1|2|4|8>")))
         exit(1)
     }
-    send(request)
-
-case "control":
-    let commands = [["status"], ["driver", "install"], ["microphone", "agent", "stop"],
-                    ["pair", "start"], ["pair", "cancel"], ["enabled", "on"], ["enabled", "off"]]
-    let withValue = [["pair", "choose"], ["exclude", "add"], ["exclude", "remove"],
-                     ["mute", "add"], ["mute", "remove"], ["microphone", "add"], ["microphone", "remove"]]
-    let request: ControlRequest
-    if commands.contains(parts) {
-        request = ControlRequest(command: parts.joined(separator: "."))
-    } else if parts == ["pair", "code"] {
+    if parts == ["pair", "code"] {
         print(L("Enter the 6-digit code shown on iPad: "), terminator: "")
         fflush(stdout)
-        request = ControlRequest(command: "pair.code", value: readLine())
-    } else if parts.count == 3, withValue.contains(Array(parts.prefix(2))) {
-        request = ControlRequest(command: parts.prefix(2).joined(separator: "."), value: parts[2])
-    } else if parts.count == 3, parts[0] == "target" {
-        request = ControlRequest(command: "target.set", value: "\(parts[1]):\(parts[2])")
-    } else {
-        print(L("Usage: shenglin control status | driver install | pair start|choose <UUID>|code|cancel | enabled on|off | exclude|mute|microphone add|remove <ID> | target <device ID> <0...0.5>"))
-        exit(2)
+        send(.init(command: .code, value: readLine()))
     }
-    send(request)
+    if parts.count == 3, parts[0] == "target" { send(.init(command: .target, value: "\(parts[1]):\(parts[2])")) }
+    print(L("Usage: shenglin control status | driver install | pair start|choose <UUID>|code|cancel | enabled on|off | exclude|mute|microphone add|remove <ID> | target <device ID> <0...0.5>"))
+    exit(2)
 
 case "sources":
     do { try printSources() } catch { print(L("Could not list inputs: %@", error)); exit(1) }

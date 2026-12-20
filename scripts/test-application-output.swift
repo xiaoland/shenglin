@@ -15,6 +15,16 @@ enum ExclusionStore {
 
 @main struct OutputCheck {
     @MainActor static func main() throws {
+        let decoder = JSONDecoder()
+        let request = try decoder.decode(ControlRequest.self, from: Data(#"{"command":"microphone.remote.gain","value":"abc","gain":2}"#.utf8))
+        precondition(request.command == .gain && request.value == "abc" && request.gain == 2)
+        let unknown = try decoder.decode(ControlRequest.self, from: Data(#"{"command":"microphone.remote.new"}"#.utf8))
+        precondition(unknown.command == .unknownMicrophone)
+        let encoded = try JSONEncoder().encode(ControlRequest(command: .stopAgent))
+        precondition(String(decoding: encoded, as: UTF8.self) == #"{"command":"microphone.agent.stop"}"#)
+        let response = try decoder.decode(ControlResponse.self, from: JSONEncoder().encode(ControlResponse(message: "OK")))
+        precondition(response.ok && response.message == "OK" && response.status == nil)
+
         let source: [Float] = [0.002, -0.002, 0.001, -0.001]
         var destination = [Float](repeating: 9, count: 4)
         source.withUnsafeBytes { input in

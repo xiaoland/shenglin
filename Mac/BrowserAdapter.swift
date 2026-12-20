@@ -70,7 +70,7 @@ enum BrowserNativeHost {
                 snapshot.connection = connection
                 let browserResponse: ControlResponse
                 do {
-                    let response = try ControlIPC.exchange(ControlRequest(command: "browser.state", browser: snapshot))
+                    let response = try ControlIPC.exchange(ControlRequest(command: .browser, browser: snapshot))
                     browserResponse = ControlResponse(ok: response.ok && response.browser != nil,
                         message: response.browser == nil ? response.message ?? L("Start a version of Shenglin that supports browser coordination") : response.message,
                         status: nil, browser: response.browser)

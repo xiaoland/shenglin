@@ -1150,92 +1150,88 @@ struct PeerDisplay: Identifiable, Equatable {
     }
 
     private func handleControl(_ request: ControlRequest) async -> ControlResponse {
-        if request.command.hasPrefix("microphone.remote.") {
-            do {
-                switch request.command {
-                case "microphone.remote.peers":
-                    let peers = try PairingStore.peers().map { ControlMicrophonePeer(id: MicrophoneProtocol.peerID($0), name: $0.name, platform: $0.platform) }
-                    return ControlResponse(ok: true, message: nil, status: nil, microphonePeers: peers)
-                case "microphone.remote.mounts":
-                    return ControlResponse(ok: true, message: nil, status: nil, mounts: try MicrophoneStore.load().devices.filter { $0.remoteSource != nil })
-                case "microphone.remote.gain":
-                    guard let selector = request.value, let gain = request.gain else {
-                        throw MicrophoneProtocol.failure(L("Missing mount ID or input gain"))
-                    }
-                    guard editMicrophone(selector, .gain(gain)) else { throw MicrophoneProtocol.failure(errorMessage) }
-                    return ControlResponse(ok: true, message: L("Input gain saved"), status: nil)
-                case "microphone.remote.sources", "microphone.remote.mount":
-                    guard let id = request.value else { throw MicrophoneProtocol.failure(L("Missing peer ID")) }
-                    let peer = try MicrophoneStore.peer(id)
-                    let sources = try await Task.detached { try MicrophoneProtocol.sources(peer: peer) }.value
-                    if request.command == "microphone.remote.sources" {
-                        return ControlResponse(ok: true, message: nil, status: nil, microphones: sources)
-                    }
-                    guard let source = sources.first(where: { $0.id == request.sourceID }) else { throw MicrophoneProtocol.failure(L("The other device has not granted access to this input")) }
-                    let device = try mountMicrophone(peerID: id, microphone: source)
-                    return ControlResponse(ok: true, message: nil, status: nil, mounts: [device])
-                case "microphone.remote.unmount":
-                    guard let selector = request.value else { throw MicrophoneProtocol.failure(L("Missing mount ID")) }
-                    guard editMicrophone(selector, .remove(.remoteOnly)) else { throw MicrophoneProtocol.failure(errorMessage) }
-                    return ControlResponse(ok: true, message: L("Remote microphone removed"), status: nil)
-                default: throw MicrophoneProtocol.failure(L("Unknown microphone operation"))
-                }
-            } catch { return ControlResponse(ok: false, message: error.localizedDescription, status: nil) }
-        }
-        if request.command == "browser.state" {
-            do {
+        var problem: String?
+        do {
+            switch request.command {
+            case .browser:
                 guard let snapshot = request.browser else { throw NSError(domain: "ShenglinBrowser", code: 1) }
                 try browser.accept(snapshot)
                 publishInputDemandIfChanged()
                 updateOutputQuiet()
-                return ControlResponse(ok: true, message: nil, status: nil,
-                    browser: BrowserReply(gain: outputRound.browserGain, leaseSeconds: 5, message: browserStatus))
-            } catch { return ControlResponse(ok: false, message: error.localizedDescription, status: nil) }
-        }
-        var problem: String?
-        switch request.command {
-        case "status": refreshSources()
-        case "driver.install": installDriver()
-        case "microphone.agent.stop":
-            do { try await performServiceOperation { try MicrophoneAgentStatus.service.unregister() } }
-            catch { problem = L("Could not stop the background microphone service: %@", error.localizedDescription) }
-        case "pair.start":
-            beginPairing()
-            if pairClient == nil { problem = errorMessage }
-        case "pair.cancel": if !cancelPairing() { problem = errorMessage }
-        case "pair.choose":
-            if let value = request.value, let id = UUID(uuidString: value),
-               nearbyPads.contains(where: { $0.id == id }), pairClient != nil { choosePad(id) }
-            else { problem = L("Device not in scan results or pairing not started") }
-        case "pair.code":
-            if let value = request.value {
-                if pairClient == nil { problem = L("Select an iPad in pairing mode first") }
-                else if !submitPairingCode(value.trimmingCharacters(in: .whitespacesAndNewlines)) { problem = pairingStatus }
-            } else { problem = L("Enter the 6-digit code") }
-        case "enabled.on": setEnabled(true)
-        case "enabled.off": setEnabled(false)
-        case "exclude.add", "exclude.remove", "mute.add", "mute.remove":
-            if let selector = request.value.flatMap(ExclusionStore.normalized) {
-                let add = request.command.hasSuffix(".add")
-                let ok = request.command.hasPrefix("exclude.") ? setExcluded(selector, add: add) : editMicrophone(selector, .mute(add))
-                if !ok { problem = errorMessage }
-            } else { problem = L("Invalid app ID") }
-        case "microphone.add", "microphone.remove":
-            if let value = request.value, let selector = ExclusionStore.normalized(value), selector.hasPrefix("bundle:") {
-                let name = sources.first(where: { $0.selector == selector })?.name ?? String(selector.dropFirst(7))
-                let edit: MicrophoneStore.Edit = request.command == "microphone.add" ? .addDefault(name: name) : .remove(.any)
-                if !editMicrophone(selector, edit) { problem = errorMessage }
-            } else { problem = L("Enter the app bundle ID") }
-        case "target.set":
-            if let value = request.value, let split = value.lastIndex(of: ":"),
-               let number = Double(value[value.index(after: split)...]), (0...0.5).contains(number),
-               let session = sessions[String(value[..<split])], session.legacyPad {
-                setPadTarget(session.id, value: number)
-                padTargetEditChanged(session.id, false)
-            } else { problem = L("Specify a paired device ID and a target volume from 0 to 0.5") }
-        default: problem = L("Unknown command")
-        }
-        return ControlResponse(ok: problem == nil, message: problem, status: controlStatus())
+                return .init(browser: BrowserReply(gain: outputRound.browserGain, leaseSeconds: 5, message: browserStatus))
+            case .peers:
+                return .init(microphonePeers: try PairingStore.peers().map {
+                    ControlMicrophonePeer(id: MicrophoneProtocol.peerID($0), name: $0.name, platform: $0.platform)
+                })
+            case .mounts:
+                return .init(mounts: try MicrophoneStore.load().devices.filter { $0.remoteSource != nil })
+            case .gain:
+                guard let selector = request.value, let gain = request.gain else {
+                    throw MicrophoneProtocol.failure(L("Missing mount ID or input gain"))
+                }
+                guard editMicrophone(selector, .gain(gain)) else { return .init(ok: false, message: errorMessage) }
+                return .init(message: L("Input gain saved"))
+            case .sources, .mount:
+                guard let id = request.value else { throw MicrophoneProtocol.failure(L("Missing peer ID")) }
+                if request.command == .mount, request.sourceID == nil {
+                    return .init(ok: false, message: L("The other device has not granted access to this input"))
+                }
+                let peer = try MicrophoneStore.peer(id)
+                let inputs = try await Task.detached { try MicrophoneProtocol.sources(peer: peer) }.value
+                if request.command == .sources { return .init(microphones: inputs) }
+                guard let source = inputs.first(where: { $0.id == request.sourceID }) else {
+                    throw MicrophoneProtocol.failure(L("The other device has not granted access to this input"))
+                }
+                return .init(mounts: [try mountMicrophone(peerID: id, microphone: source)])
+            case .unmount:
+                guard let selector = request.value else { throw MicrophoneProtocol.failure(L("Missing mount ID")) }
+                guard editMicrophone(selector, .remove(.remoteOnly)) else { return .init(ok: false, message: errorMessage) }
+                return .init(message: L("Remote microphone removed"))
+            case .status: refreshSources()
+            case .driver: installDriver()
+            case .stopAgent:
+                do { try await performServiceOperation { try MicrophoneAgentStatus.service.unregister() } }
+                catch { problem = L("Could not stop the background microphone service: %@", error.localizedDescription) }
+            case .start:
+                beginPairing()
+                if pairClient == nil { problem = errorMessage }
+            case .cancel: if !cancelPairing() { problem = errorMessage }
+            case .choose:
+                if let value = request.value, let id = UUID(uuidString: value),
+                   nearbyPads.contains(where: { $0.id == id }), pairClient != nil { choosePad(id) }
+                else { problem = L("Device not in scan results or pairing not started") }
+            case .code:
+                if let value = request.value {
+                    if pairClient == nil { problem = L("Select an iPad in pairing mode first") }
+                    else if !submitPairingCode(value.trimmingCharacters(in: .whitespacesAndNewlines)) { problem = pairingStatus }
+                } else { problem = L("Enter the 6-digit code") }
+            case .enable: setEnabled(true)
+            case .disable: setEnabled(false)
+            case .exclude, .include, .mute, .unmute:
+                if let selector = request.value.flatMap(ExclusionStore.normalized) {
+                    let command = request.command
+                    let ok = command == .exclude || command == .include
+                        ? setExcluded(selector, add: command == .exclude) : editMicrophone(selector, .mute(command == .mute))
+                    if !ok { problem = errorMessage }
+                } else { problem = L("Invalid app ID") }
+            case .add, .remove:
+                if let value = request.value, let selector = ExclusionStore.normalized(value), selector.hasPrefix("bundle:") {
+                    let name = sources.first(where: { $0.selector == selector })?.name ?? String(selector.dropFirst(7))
+                    let edit: MicrophoneStore.Edit = request.command == .add ? .addDefault(name: name) : .remove(.any)
+                    if !editMicrophone(selector, edit) { problem = errorMessage }
+                } else { problem = L("Enter the app bundle ID") }
+            case .target:
+                if let value = request.value, let split = value.lastIndex(of: ":"),
+                   let number = Double(value[value.index(after: split)...]), (0...0.5).contains(number),
+                   let session = sessions[String(value[..<split])], session.legacyPad {
+                    setPadTarget(session.id, value: number)
+                    padTargetEditChanged(session.id, false)
+                } else { problem = L("Specify a paired device ID and a target volume from 0 to 0.5") }
+            case .unknownMicrophone: return .init(ok: false, message: L("Unknown microphone operation"))
+            case .unknown: problem = L("Unknown command")
+            }
+        } catch { return .init(ok: false, message: error.localizedDescription) }
+        return .init(ok: problem == nil, message: problem, status: controlStatus())
     }
 
     func padTarget(_ id: String) -> Double? { sessions[id]?.target }

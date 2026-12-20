@@ -4,8 +4,24 @@ import Foundation
 import ShenglinCore
 #endif
 
-struct ControlRequest: Codable {
-    let command: String
+struct ControlRequest: Codable, Sendable {
+    enum Command: String, Codable, Sendable {
+        case status, driver = "driver.install", stopAgent = "microphone.agent.stop", browser = "browser.state"
+        case start = "pair.start", cancel = "pair.cancel", choose = "pair.choose", code = "pair.code"
+        case enable = "enabled.on", disable = "enabled.off", target = "target.set"
+        case exclude = "exclude.add", include = "exclude.remove", mute = "mute.add", unmute = "mute.remove"
+        case add = "microphone.add", remove = "microphone.remove"
+        case peers = "microphone.remote.peers", mounts = "microphone.remote.mounts", sources = "microphone.remote.sources"
+        case mount = "microphone.remote.mount", unmount = "microphone.remote.unmount", gain = "microphone.remote.gain"
+        case unknown, unknownMicrophone
+
+        init(from decoder: Decoder) throws {
+            let name = try decoder.singleValueContainer().decode(String.self)
+            self = Self(rawValue: name) ?? (name.hasPrefix("microphone.remote.") ? .unknownMicrophone : .unknown)
+        }
+    }
+
+    let command: Command
     var value: String?
     var browser: BrowserSnapshot?
     var sourceID: String?
@@ -49,10 +65,10 @@ struct ControlStatus: Codable {
 
 struct ControlMicrophonePeer: Codable { let id: String; let name: String; let platform: PeerPlatform }
 
-struct ControlResponse: Codable {
-    let ok: Bool
-    let message: String?
-    let status: ControlStatus?
+struct ControlResponse: Codable, Sendable {
+    var ok = true
+    var message: String?
+    var status: ControlStatus?
     var browser: BrowserReply?
     var microphonePeers: [ControlMicrophonePeer]?
     var microphones: [PeerMicrophone]?
@@ -81,7 +97,7 @@ enum ControlIPC {
         defer { close(fd) }
         var noSignal: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size))
-        var timeout = timeval(tv_sec: request.command.hasPrefix("microphone.remote.") ? 25 : 3, tv_usec: 0)
+        var timeout = timeval(tv_sec: request.command.rawValue.hasPrefix("microphone.remote.") ? 25 : 3, tv_usec: 0)
         guard setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0,
               setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0 else {
             throw systemError(L("Could not set local control timeout"))
@@ -140,9 +156,9 @@ enum ControlIPC {
 final class ControlServer {
     private let fd: Int32
     private let source: DispatchSourceRead
-    private let handler: @MainActor (ControlRequest) async -> ControlResponse
+    private let handler: @MainActor @Sendable (ControlRequest) async -> ControlResponse
 
-    init(handler: @escaping @MainActor (ControlRequest) async -> ControlResponse) throws {
+    init(handler: @escaping @MainActor @Sendable (ControlRequest) async -> ControlResponse) throws {
         self.handler = handler
         let directory = URL(fileURLWithPath: ControlIPC.path).deletingLastPathComponent().path
         try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)

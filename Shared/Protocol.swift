@@ -102,7 +102,7 @@ public enum InputExclusionStore {
 }
 
 /// 用户显式分配的专用输入设备；应用重启或改名不会改变设备 UID。
-public struct RemoteMicrophoneSource: Codable, Hashable {
+public struct RemoteMicrophoneSource: Codable, Hashable, Sendable {
     public let peerID: String
     public let sourceID: String
     public init(peerID: String, sourceID: String) { self.peerID = peerID; self.sourceID = sourceID }
@@ -113,14 +113,14 @@ public struct RemoteMicrophoneSource: Codable, Hashable {
     }
 }
 
-public struct PeerMicrophone: Codable, Identifiable {
+public struct PeerMicrophone: Codable, Identifiable, Sendable {
     public let id: String
     public let name: String
     public let sampleRate: Int
     public let channels: Int
 }
 
-public struct DedicatedMicrophone: Codable, Equatable {
+public struct DedicatedMicrophone: Codable, Equatable, Sendable {
     public let bundle: String
     public let name: String
     public let sourceUID: String?
