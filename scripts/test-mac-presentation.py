@@ -196,6 +196,9 @@ remote = nearbyAndroid
 assert(remote.route == "Bluetooth")
 offline.control = .offline
 assert(offline.route == "Open Shenglin on iPad")
+offline = peer("android", connected: false, allowed: false)
+offline.control = .offline
+assert(offline.route == "Retrying direct connection")
 state.peerDisplays = [peer("new", connected: false, allowed: false, pending: true)]
 let probe = CodeProbe(model: state)
 for value in ["123456", " 123456\n"] { state.pairingCodeInput = value; assert(probe.acceptsCode) }

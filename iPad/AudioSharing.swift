@@ -137,9 +137,9 @@ import UIKit
             guard let self, self.clients.count < 8 else { connection.cancel(); return }
             self.accept(connection, peer: peer, binding: binding)
         }, failure: { [weak self] error in
-            guard let self else { return }
-            self.status = self.kind == .microphone ? LocalizedStatus("Could not start the microphone listener. %@", error.localizedDescription)
-                : LocalizedStatus("Could not start the speaker listener. %@", error.localizedDescription)
+            guard let self, !self.running else { return }
+            self.status = self.kind == .microphone ? LocalizedStatus("Could not start the microphone listener. %@", error)
+                : LocalizedStatus("Could not start the speaker listener. %@", error)
             self.changed()
         })
     }

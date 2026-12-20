@@ -43,7 +43,7 @@ struct AudioAddressSheet: View {
             do {
                 if let address = try model.audioPeer(peer.id).audioAddress {
                     host = address.host
-                    control = String(address.controlPort ?? DirectAudioAddress.firstControlPort)
+                    control = String(address.devicePort)
                     microphone = String(address.microphonePort)
                     speaker = String(address.speakerPort)
                     saved = true

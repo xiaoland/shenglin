@@ -4,6 +4,13 @@ import Network
 import ShenglinRust
 #endif
 
+private extension DirectAudioAddress {
+    func matches(_ endpoint: NWEndpoint?) -> Bool {
+        guard case let .hostPort(host, port)? = endpoint else { return false }
+        return host == .init(self.host) && port.rawValue == devicePort
+    }
+}
+
 enum DirectStatus: Equatable {
     case unconfigured, offline, online(peerAccepts: Bool)
 
@@ -28,23 +35,19 @@ enum DirectStatus: Equatable {
     static func source(_ id: String) -> String { "direct." + id }
 
     private static let service = "_shenglin-link._tcp"
-    private let peer: PairedPeer
+    private var peer: PairedPeer
     private let hosts: [String]
     private let routeChanged: (DeviceRoute) -> Void
-    private var learned: DeviceRoute?
-    private var browser: NWBrowser?
+    private var discovery: PeerDiscovery?
     private var services = [NWEndpoint]()
     private var previous: NWEndpoint?
-    private var running = false
     private var connectedEndpoint: NWEndpoint?
     private let audioPort: () -> UInt16?
     private let enabled: () -> Bool
     private let request: () -> PeerQuietUpdate?
     private let incoming: (PeerQuietUpdate?) -> Void
     private let changed: () -> Void
-    private var listener: NWListener?
     private var wire: PeerAudioConnection?
-    private var retry: Task<Void, Never>?
     private(set) var status = DirectStatus.offline {
         didSet { if status != oldValue { changed() } }
     }
@@ -58,7 +61,6 @@ enum DirectStatus: Equatable {
          changed: @escaping () -> Void = {}) {
         self.peer = peer
         self.hosts = hosts
-        learned = peer.discoveredRoute
         self.routeChanged = routeChanged
         self.audioPort = audioPort
         self.enabled = enabled
@@ -88,74 +90,28 @@ enum DirectStatus: Equatable {
     }
 
     private var idleStatus: DirectStatus {
-        peer.platform == .ipad && peer.audioAddress == nil && learned == nil ? .unconfigured : .offline
+        peer.platform == .ipad && peer.audioAddress == nil && peer.discoveredRoute == nil ? .unconfigured : .offline
     }
 
     func start() {
-        guard !running else { return }
-        running = true
-        resume()
-    }
-
-    private func resume() {
-        guard running else { return }
+        guard discovery == nil else { return }
+        let name = MicrophoneProtocol.peerID(peer)
         if peer.platform == .ipad {
-            if browser == nil { browse() }
-            connectNext()
-        } else if peer.platform == .mac, listener == nil, let raw = peer.directControlPort,
-                  raw > 0, let port = NWEndpoint.Port(rawValue: raw) {
-            do {
-                let server = try NWListener(using: .tcp, on: port)
-                server.service = NWListener.Service(name: MicrophoneProtocol.peerID(peer), type: Self.service)
-                server.newConnectionHandler = { [weak self, weak server] candidate in
-                    Task { @MainActor in
-                        guard let self, let server, self.listener === server, self.wire == nil else {
-                            candidate.cancel()
-                            return
-                        }
-                        self.attach(candidate: candidate)
-                    }
-                }
-                server.stateUpdateHandler = { [weak self, weak server] status in
-                    guard case .failed = status else { return }
-                    Task { @MainActor in
-                        guard let self, let server, self.listener === server else { return }
-                        self.listener = nil
-                        server.cancel()
-                        self.scheduleRetry()
-                    }
-                }
-                listener = server
-                server.start(queue: .main)
-            } catch { scheduleRetry() }
-        }
-    }
-
-    private func browse() {
-        let browser = NWBrowser(for: .bonjour(type: Self.service, domain: nil), using: .tcp)
-        self.browser = browser
-        browser.browseResultsChangedHandler = { [weak self, weak browser] results, _ in
-            Task { @MainActor in
-                guard let self, let browser, self.browser === browser else { return }
-                let id = MicrophoneProtocol.peerID(self.peer)
-                self.services = results.compactMap { result in
-                    guard case .service(let name, _, _, _) = result.endpoint, name == id else { return nil }
+            discovery = PeerDiscovery(.browse(.bonjour(type: Self.service, domain: nil)) { [weak self] results in
+                self?.services = results.compactMap { result in
+                    guard case .service(name, _, _, _) = result.endpoint else { return nil }
                     return result.endpoint
                 }
-                self.connectNext()
-            }
+                self?.connectNext()
+            }, using: .tcp).startOrRetry()
+            connectNext()
+        } else if peer.platform == .mac, let raw = peer.directControlPort, raw > 0,
+                  let port = NWEndpoint.Port(rawValue: raw) {
+            discovery = PeerDiscovery(.listen(.init(name: name, type: Self.service), on: port) { [weak self] candidate in
+                guard let self, self.wire == nil else { candidate.cancel(); return }
+                self.attach(.accepted(candidate))
+            }, using: .tcp).startOrRetry()
         }
-        browser.stateUpdateHandler = { [weak self, weak browser] state in
-            guard case .failed = state else { return }
-            Task { @MainActor in
-                guard let self, let browser, self.browser === browser else { return }
-                self.browser = nil
-                self.services = []
-                browser.cancel()
-                self.scheduleRetry()
-            }
-        }
-        browser.start(queue: .main)
     }
 
     // Neither a DNS-SD record nor an address from a VPN inventory proves identity.
@@ -168,7 +124,7 @@ enum DirectStatus: Equatable {
             let endpoint = NWEndpoint.hostPort(host: .init(host), port: port)
             if !result.contains(endpoint) { result.append(endpoint) }
         }
-        if let manual { append(manual.host, manual.controlPort ?? DirectAudioAddress.firstControlPort) }
+        if let manual { append(manual.host, manual.devicePort) }
         result += services
         if let learned { append(learned.host, learned.port) }
         for host in hosts { append(host, DirectAudioAddress.firstControlPort) }
@@ -176,55 +132,42 @@ enum DirectStatus: Equatable {
     }
 
     private func connectNext() {
-        guard running, wire == nil else { return }
-        let options = Self.candidates(manual: peer.audioAddress, services: services, learned: learned, hosts: hosts)
+        guard wire == nil else { return }
+        let options = Self.candidates(manual: peer.audioAddress, services: services, learned: peer.discoveredRoute, hosts: hosts)
         guard !options.isEmpty else { return }
         let index = previous.flatMap { options.firstIndex(of: $0) }.map { ($0 + 1) % options.count } ?? 0
         let endpoint = options[index]
         previous = endpoint
-        attach(endpoint: endpoint)
+        attach(.outgoing(endpoint))
     }
 
     func isConnected(to address: DirectAudioAddress) -> Bool {
-        guard case let .hostPort(host, port)? = connectedEndpoint else { return false }
-        return host == .init(address.host) && port.rawValue == address.controlPort
+        address.matches(connectedEndpoint)
     }
 
     private func remember(_ endpoint: NWEndpoint?, port: UInt16?) {
         guard case let .hostPort(host, control)? = endpoint else { return }
         // Keep a manual port mapping separate from a learned route.
-        if let manual = peer.audioAddress, case .hostPort = previous,
-           host == NWEndpoint.Host(manual.host) { return }
+        guard peer.audioAddress?.matches(previous) != true else { return }
         let name = String(describing: host).split(separator: "%").first.map(String.init) ?? ""
-        guard let route = DeviceRoute(host: name, port: control.rawValue, audioPort: port), route != learned else { return }
-        learned = route
+        guard let route = DeviceRoute(host: name, port: control.rawValue, audioPort: port), route != peer.discoveredRoute else { return }
+        peer.discoveredRoute = route
         routeChanged(route)
     }
 
     func stop() {
-        running = false
-        retry?.cancel()
-        browser?.cancel()
-        browser = nil
+        discovery = nil
         services = []
-        listener?.cancel()
-        listener = nil
+        previous = nil
         wire?.cancel()
-        wire = nil
-        connectedEndpoint = nil
-        status = idleStatus
-        incoming(nil)
+        disconnect()
     }
 
-    private func scheduleRetry() {
-        retry?.cancel()
-        retry = Task { [weak self] in
-            do { try await Task.sleep(nanoseconds: 5_000_000_000) } catch { return }
-            self?.resume()
-        }
+    private enum Route {
+        case accepted(NWConnection), outgoing(NWEndpoint)
     }
 
-    private func attach(candidate: NWConnection? = nil, endpoint: NWEndpoint? = nil) {
+    private func attach(_ route: Route) {
         let channel = PeerAudioConnection()
         wire = channel
         // The media transport owns blocking operations. Only snapshots and validated
@@ -236,12 +179,13 @@ enum DirectStatus: Equatable {
             }
             do {
                 let resolved: NWEndpoint?
-                if let candidate {
+                switch route {
+                case .accepted(let candidate):
                     try channel.acceptControl(candidate, peer: peer)
                     resolved = nil
-                } else if let endpoint {
+                case .outgoing(let endpoint):
                     resolved = try channel.connectControl(peer, to: endpoint)
-                } else { return }
+                }
                 while let frame = DispatchQueue.main.sync(execute: { [weak self] () -> CoordinationFrame? in
                     guard let self, self.wire === channel else { return nil }
                     return self.outgoing()
@@ -262,10 +206,18 @@ enum DirectStatus: Equatable {
 
     private func ended(_ channel: PeerAudioConnection) {
         guard wire === channel else { return }
+        disconnect()
+        if peer.platform == .ipad, let discovery {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self, weak discovery] in
+                if discovery != nil { self?.connectNext() }
+            }
+        }
+    }
+
+    private func disconnect() {
         wire = nil
         connectedEndpoint = nil
         status = idleStatus
         incoming(nil)
-        if peer.platform == .ipad { scheduleRetry() }
     }
 }

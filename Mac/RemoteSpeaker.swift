@@ -36,7 +36,7 @@ private struct SpeakerControls {
 }
 
 /// The background agent owns discovery, HAL devices and playback on its main queue.
-final class RemoteSpeaker {
+@MainActor final class RemoteSpeaker {
     private static let list = AudioObjectPropertySelector(0x4e415353) // NASS
 
     private static let volumeList = AudioObjectPropertySelector(0x4e415356) // NASV
@@ -53,7 +53,7 @@ final class RemoteSpeaker {
         return AudioObjectHasProperty(plugin, &address) ? plugin : nil
     }
 
-    private var browser: NWBrowser?
+    private var browser: PeerDiscovery?
     private var paired = [String: PairedPeer]()
     private var advertised = [String: NWEndpoint]()
     private var directOnline = Set<String>()
@@ -81,7 +81,9 @@ final class RemoteSpeaker {
         guard #available(macOS 14.2, *) else { return }
         pairingObserver = DistributedNotificationCenter.default().addObserver(
             forName: PairingStore.peersChanged, object: nil, queue: .main
-        ) { [weak self] _ in self?.refreshPeers() }
+        ) { [weak self] _ in
+            DispatchQueue.main.async { [weak self] in self?.refreshPeers() }
+        }
         refreshPeers()
     }
 
@@ -114,29 +116,13 @@ final class RemoteSpeaker {
             }
         }
         if paired.isEmpty {
-            browser?.cancel()
             browser = nil
             advertised.removeAll()
         } else if browser == nil {
-            let parameters = NWParameters.shenglinLAN
-            let browser = NWBrowser(for: .bonjour(type: PeerAudioKind.speaker.service, domain: nil), using: parameters)
-            browser.browseResultsChangedHandler = { [weak self, weak browser] results, _ in
-                guard let self, self.browser === browser else { return }
-                let services = results.compactMap { $0.lanServices.first }
-                self.advertised = Dictionary(services.map { ($0.name, $0.endpoint) }, uniquingKeysWith: { first, _ in first })
-                self.poll()
+            browser = .browseLAN(PeerAudioKind.speaker.service) { [weak self] services in
+                self?.advertised = Dictionary(services.map { ($0.name, $0.endpoint) }, uniquingKeysWith: { first, _ in first })
+                self?.poll()
             }
-            browser.stateUpdateHandler = { [weak self, weak browser] state in
-                guard let self, self.browser === browser else { return }
-                switch state {
-                case .waiting, .failed:
-                    self.advertised.removeAll()
-                    self.poll()
-                default: break
-                }
-            }
-            self.browser = browser
-            browser.start(queue: .main)
         }
         poll()
     }

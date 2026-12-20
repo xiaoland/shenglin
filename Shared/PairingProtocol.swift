@@ -115,6 +115,7 @@ public struct DirectAudioAddress: Codable, Equatable, Sendable {
     public static let firstControlPort: UInt16 = 42469
     public let host: String
     public let controlPort: UInt16?
+    var devicePort: UInt16 { controlPort ?? Self.firstControlPort }
     public let microphonePort: UInt16
     public let speakerPort: UInt16
 

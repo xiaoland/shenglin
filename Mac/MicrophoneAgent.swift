@@ -24,7 +24,7 @@ struct MicrophoneAgentStatus: Codable {
 }
 
 enum MicrophoneAgent {
-    static func run() -> Never {
+    @MainActor static func run() -> Never {
         let directory = MicrophoneStore.url.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let descriptor = open(directory.appendingPathComponent("microphone-agent.lock").path,
@@ -36,7 +36,7 @@ enum MicrophoneAgent {
         var forensics = [String: ForensicStatus]()
         var lastForensicCheck = Date.distantPast
         var forensicCheckPending = false
-        let timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { _ in
+        let poll: @MainActor @Sendable () -> Void = {
             activity.poll()
             speaker.poll()
             if !forensicCheckPending && Date().timeIntervalSince(lastForensicCheck) >= 1 {
@@ -64,6 +64,9 @@ enum MicrophoneAgent {
                (try? data.write(to: MicrophoneAgentStatus.url, options: .atomic)) != nil {
                 lastPublished = status
             }
+        }
+        let timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { _ in
+            DispatchQueue.main.async(execute: poll)
         }
         activity.poll()
         RunLoop.current.add(timer, forMode: .common)

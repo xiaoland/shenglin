@@ -4,6 +4,13 @@ import Network
 import ShenglinRust
 #endif
 
+extension NWParameters {
+    static func audio(_ parameters: NWParameters) -> NWParameters {
+        (parameters.defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options)?.noDelay = true
+        return parameters
+    }
+}
+
 public enum MicrophoneProtocol {
     public static let service = "_shenglin-mic._tcp"
     public static func peerID(_ peer: PairedPeer) -> String { serviceName(key: peer.key) }
@@ -295,23 +302,15 @@ public final class PeerAudioConnection: @unchecked Sendable {
         try authenticate(peer, service: .audio(kind: kind), waitingForWake: waitingForWake)
     }
 
-    private var tcp: NWParameters {
-        let parameters = NWParameters.tcp
-        (parameters.defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options)?.noDelay = true
-        return parameters
-    }
-
     private func startDirect(_ address: DirectAudioAddress) throws {
         let number = kind == .microphone ? address.microphonePort : address.speakerPort
         guard number > 0, let port = NWEndpoint.Port(rawValue: number) else { throw audioFailure(L("Invalid audio port")) }
-        try start(NWConnection(host: .init(address.host), port: port, using: tcp))
+        try start(NWConnection(host: .init(address.host), port: port, using: .audio(.tcp)))
     }
 
     private func startLAN(_ peer: PairedPeer, endpoint: NWEndpoint?) throws {
         try checkCancelled()
-        let parameters = tcp
-        parameters.prohibitedInterfaceTypes = [.cellular, .other, .loopback]
-        parameters.includePeerToPeer = false
+        let parameters = NWParameters.audio(.shenglinLAN)
         let selected = try endpoint ?? discover(peer: peer, parameters: parameters)
         guard case .service(let name, let type, _, let interface?) = selected,
               name == kind.instanceName(for: peer, role: peer.localRole.remote),
@@ -332,7 +331,7 @@ public final class PeerAudioConnection: @unchecked Sendable {
 
     func connectControl(_ peer: PairedPeer, to endpoint: NWEndpoint) throws -> NWEndpoint? {
         guard peer.platform == .ipad else { throw PairingError.invalidMessage }
-        let candidate = NWConnection(to: endpoint, using: tcp)
+        let candidate = NWConnection(to: endpoint, using: .audio(.tcp))
         try start(candidate)
         try authenticate(peer, service: .coordination)
         // A Bonjour service resolves to a socket address only after connecting.

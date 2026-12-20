@@ -36,8 +36,8 @@ public struct NearbyPairingPeer: Identifiable {
 
 @MainActor public final class WiFiPairing {
     private enum Mode {
-        case offering(NWListener, code: String)
-        case browsing(NWBrowser, ready: () -> Void)
+        case offering(PeerDiscovery, code: String)
+        case browsing(PeerDiscovery, ready: () -> Void)
     }
     private enum Handshake {
         case waiting
@@ -68,58 +68,35 @@ public struct NearbyPairingPeer: Identifiable {
     public func offer() throws -> String {
         guard timer == nil else { throw PairingError.wrongStep }
         let code = try PairingCode.generate()
-        let listener = try NWListener(using: .shenglinLAN)
-        listener.service = NWListener.Service(
+        let service = NWListener.Service(
             name: PeerName.display(localName, fallback: platform.displayName), type: wifiPairService,
             txtRecord: NWTXTRecord(["instance": localPairAdvertisementID]))
-        listener.newConnectionHandler = { [weak self] connection in
-            Task { @MainActor [weak self] in
-                guard let self, !self.stopped, self.socket == nil else { connection.cancel(); return }
-                self.attach(connection)
-            }
-        }
-        listener.stateUpdateHandler = { [weak self] state in
-            Task { @MainActor [weak self] in
-                guard let self, !self.stopped else { return }
-                switch state {
-                case .ready: self.onStatus(.message(L("Waiting for the code on the other device")))
-                case .waiting(let error), .failed(let error): self.onStatus(.message(L("Pairing network unavailable: %@", error.localizedDescription)))
-                default: break
-                }
-            }
-        }
+        let listener = try PeerDiscovery(.listen(service, on: .any) { [weak self] connection in
+            guard let self, self.socket == nil else { connection.cancel(); return }
+            self.attach(connection)
+        }, using: .shenglinLAN) { [weak self] issue in
+            self?.onStatus(.message(issue.map { L("Pairing network unavailable: %@", $0) }
+                ?? L("Waiting for the code on the other device")))
+        }.start()
         start(.offering(listener, code: code))
-        listener.start(queue: .main)
         return code
     }
 
     public func browse(onDevices: @escaping ([NearbyPairingPeer]) -> Void, onReadyForCode: @escaping () -> Void) {
         guard timer == nil else { return }
-        let parameters = NWParameters.shenglinLAN
-        let browser = NWBrowser(for: .bonjourWithTXTRecord(type: wifiPairService, domain: nil), using: parameters)
-        browser.browseResultsChangedHandler = { [weak self] results, _ in
-            Task { @MainActor [weak self] in
-                guard let self, !self.stopped else { return }
-                self.endpoints.removeAll()
-                for result in results {
-                    guard !isLocalPairAdvertisement(result.metadata, localID: localPairAdvertisementID) else { continue }
-                    if let service = result.lanServices.first { self.endpoints[service.name] = service.endpoint }
-                }
-                onDevices(self.endpoints.keys.sorted().map { NearbyPairingPeer(id: $0, name: $0) })
+        let descriptor = NWBrowser.Descriptor.bonjourWithTXTRecord(type: wifiPairService, domain: nil)
+        let browser = PeerDiscovery(.browse(descriptor) { [weak self] results in
+            guard let self else { return }
+            self.endpoints.removeAll()
+            for result in results where !isLocalPairAdvertisement(result.metadata, localID: localPairAdvertisementID) {
+                if let service = result.lanServices.first { self.endpoints[service.name] = service.endpoint }
             }
-        }
-        browser.stateUpdateHandler = { [weak self] state in
-            Task { @MainActor [weak self] in
-                guard let self, !self.stopped else { return }
-                switch state {
-                case .ready: self.onStatus(.message(L("Looking for nearby devices to pair")))
-                case .waiting(let error), .failed(let error): self.onStatus(.message(L("Device discovery failed: %@", error.localizedDescription)))
-                default: break
-                }
-            }
-        }
+            onDevices(self.endpoints.keys.sorted().map { NearbyPairingPeer(id: $0, name: $0) })
+        }, using: .shenglinLAN) { [weak self] issue in
+            self?.onStatus(.message(issue.map { L("Device discovery failed: %@", $0) }
+                ?? L("Looking for nearby devices to pair")))
+        }.startOrRetry()
         start(.browsing(browser, ready: onReadyForCode))
-        browser.start(queue: .main)
     }
 
     private func start(_ mode: Mode) {
@@ -205,11 +182,7 @@ public struct NearbyPairingPeer: Identifiable {
     }
 
     public func stop() {
-        switch mode {
-        case .offering(let listener, _): listener.cancel()
-        case .browsing(let browser, _): browser.cancel()
-        case nil: return
-        }
+        guard !stopped else { return }
         mode = nil
         timer?.invalidate()
         socket?.close()

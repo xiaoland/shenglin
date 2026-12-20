@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import ShenglinRust
 @testable import ShenglinCore
 import XCTest
 
@@ -87,7 +88,7 @@ final class DirectCoordinationTests: XCTestCase {
     }
 
     // Ask the OS for an unused port instead of guessing in the ephemeral range.
-    private func availablePort() throws -> UInt16 {
+    private func listen(_ accept: @escaping (NWConnection) -> Void = { $0.cancel() }) throws -> NWListener {
         let listener = try NWListener(using: .tcp)
         let ready = DispatchSemaphore(value: 0)
         listener.stateUpdateHandler = { state in
@@ -96,11 +97,76 @@ final class DirectCoordinationTests: XCTestCase {
             default: break
             }
         }
-        listener.newConnectionHandler = { $0.cancel() }
+        listener.newConnectionHandler = accept
         listener.start(queue: .global())
-        defer { listener.cancel() }
         XCTAssertEqual(ready.wait(timeout: .now() + 3), .success)
+        return listener
+    }
+
+    private func availablePort() throws -> UInt16 {
+        let listener = try listen()
+        defer { listener.cancel() }
         return try XCTUnwrap(listener.port?.rawValue)
+    }
+
+    @MainActor private func eventually(file: StaticString = #filePath, line: UInt = #line,
+                                      _ condition: () -> Bool) async throws {
+        for _ in 0..<160 {
+            if condition() { return }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        XCTFail("Timed out waiting for a network transition", file: file, line: line)
+    }
+
+    @MainActor func testBusyPortRecoveryBelongsToTheCurrentListener() async throws {
+        let occupied = try listen()
+        defer { occupied.cancel() }
+        let port = try XCTUnwrap(occupied.port)
+        var failures = 0, ready = 0
+        func attempt() -> PeerDiscovery {
+            PeerDiscovery(.listen(nil, on: port) { $0.cancel() }, using: .tcp) { error in
+                if error == nil { ready += 1 } else { failures += 1 }
+            }.startOrRetry()
+        }
+        var old: PeerDiscovery? = attempt()
+        let discarded = { [weak old] in old == nil }
+        try await eventually { failures > 0 }
+        old = nil
+        XCTAssertTrue(discarded())
+        let current = attempt()
+        defer { withExtendedLifetime(current) {} }
+        try await eventually { failures > 1 }
+        occupied.cancel()
+        try await eventually { ready == 1 }
+        XCTAssertEqual(failures, 2, "A cancelled retry must not contend for the port")
+    }
+
+    @MainActor func testSameHostFallbackRefreshesAudioGrant() async throws {
+        // No Bonjour record here. Only the previously authenticated port answers.
+        let key = Data((0..<32).map { _ in UInt8.random(in: .min ... .max) })
+        let mac = try PairedPeer(key: key, name: "Mac", platform: .mac, localRole: .responder)
+        let channel = PeerAudioConnection()
+        let listener = try listen { connection in
+            do {
+                try channel.acceptControl(connection, peer: mac)
+                _ = try channel.next()
+                let frame = CoordinationFrame(acceptsRequests: false, request: nil, audioPort: 42472)
+                try channel.send(Data(encodeCoordination(value: frame).utf8))
+            } catch { XCTFail(error.localizedDescription) }
+        }
+        defer { listener.cancel(); channel.cancel() }
+        let host = "127.0.0.1", port = try XCTUnwrap(listener.port?.rawValue)
+        var pad = try PairedPeer(key: key, name: "iPad", platform: .ipad, localRole: .initiator)
+        pad.audioAddress = try DirectAudioAddress(host: host, controlPort: availablePort())
+        pad.discoveredRoute = DeviceRoute(host: host, port: port, audioPort: nil)
+        var learned: DeviceRoute?
+        let sender = DirectCoordination(peer: pad, routeChanged: { learned = $0 },
+            enabled: { true }, request: { nil }, incoming: { XCTAssertNil($0) })
+        sender.start()
+        defer { sender.stop() }
+        try await eventually { sender.status.connected }
+        XCTAssertFalse(sender.isConnected(to: try XCTUnwrap(pad.audioAddress)))
+        XCTAssertEqual(learned, DeviceRoute(host: host, port: port, audioPort: 42472))
     }
 
     @MainActor func testBonjourDiscoversWithoutAnAddressAndIgnoresWrongPeer() async throws {
@@ -128,19 +194,15 @@ final class DirectCoordinationTests: XCTestCase {
             enabled: { true }, request: { nil }, incoming: { XCTAssertNil($0) })
         sender.start()
         defer { sender.stop() }
-        for _ in 0..<150 {
-            if sender.status.connected && receiver.status.connected && learned != nil { break }
-            try await Task.sleep(nanoseconds: 100_000_000)
-        }
-        XCTAssertTrue(sender.status.connected && receiver.status.connected)
+        try await eventually { sender.status.connected && receiver.status.connected && learned != nil }
         let route = try XCTUnwrap(learned)
         XCTAssertEqual(route.port, mac.directControlPort)
         XCTAssertNil(route.audioAddress)
         advertisedPort = 42472
-        for _ in 0..<50 where learned?.audioPort == nil { try await Task.sleep(nanoseconds: 100_000_000) }
+        try await eventually { learned?.audioPort != nil }
         XCTAssertEqual(learned?.audioAddress?.speakerPort, 42473)
         advertisedPort = nil
-        for _ in 0..<50 where learned?.audioPort != nil { try await Task.sleep(nanoseconds: 100_000_000) }
+        try await eventually { learned?.audioPort == nil }
         XCTAssertEqual(learned, route)
         XCTAssertTrue(sender.status.connected && receiver.status.connected)
         pad.discoveredRoute = route
@@ -171,13 +233,6 @@ final class DirectCoordinationTests: XCTestCase {
         defer { receiver.stop(); sender.stop() }
         receiver.start()
         sender.start()
-        func eventually(_ condition: () -> Bool) async throws {
-            for _ in 0..<120 {
-                if condition() { return }
-                try await Task.sleep(nanoseconds: 100_000_000)
-            }
-            XCTFail("Timed out waiting for a direct connection transition")
-        }
         try await eventually { receiver.status.connected && sender.status.connected }
         XCTAssertEqual(sent, 0)
         XCTAssertFalse(sender.status.peerAccepts)
@@ -199,5 +254,10 @@ final class DirectCoordinationTests: XCTestCase {
         receiver.stop()
         XCTAssertFalse(demand)
         try await eventually { !sender.status.connected && !receiver.status.connected }
+        receiver.start()
+        try await eventually { sender.status.connected && receiver.status.connected && demand }
+        sender.stop()
+        try await eventually { !receiver.status.connected && !demand }
+        XCTAssertFalse(sender.isConnected(to: try XCTUnwrap(pad.audioAddress)))
     }
 }
