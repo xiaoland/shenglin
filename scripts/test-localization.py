@@ -48,7 +48,7 @@ def android(qualifier=""):
 
 
 for script in ("Hans", "Hant"):
-    compare(android(), android("-b+zh+" + script), r"%(?:\d+\$s|%)|%")
+    compare(android(), android("-b+zh+" + script), r"%(?:\d+\$[sd]|%)|%")
 
 
 def extension(locale):
