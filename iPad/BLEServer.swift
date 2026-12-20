@@ -112,8 +112,6 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     private var pairAttempts = 0
     private var pairingTimer: Timer?
     private var volume: VolumeCoordinator?
-    private var outputDemandActive = false
-    private var outputPausedForInput = false
     private var peerLedger = (UserDefaults.standard.data(forKey: "peerDemandLedgerV3")
         .flatMap { try? JSONDecoder().decode(PeerDemandLedger.self, from: $0) }) ?? PeerDemandLedger()
     private var localRevision = UserDefaults.standard.string(forKey: "localPeerRevisionV3").flatMap(UInt64.init) ?? 0
@@ -154,7 +152,6 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             do { pendingBLE = try PairingStore.pending() }
             catch { pairingStatus = L("Pending pairing unavailable: %@", error.localizedDescription) }
             volume = VolumeCoordinator()
-            outputDemandActive = volume?.hasSnapshot == true
             status = volume == nil ? LocalizedStatus("Media volume control is incompatible with this system") : LocalizedStatus("Waiting for Bluetooth")
             if volume == nil { startupIssue = status }
             note("BLUETOOTH_AUTHORIZATION \(CBPeripheralManager.authorization.rawValue)")
@@ -273,7 +270,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         let removed = spaceGates.keys.filter { next[$0] == nil }
         let changed = !removed.isEmpty || next.count != spaceGates.count
         spaceGates = next
-        for source in removed {
+        for source in removed where enabled {
             let change = peerLedger.stopResponding(to: source, at: now)
             if change.ended {
                 _ = volume?.release(manual: change.manualAtEnd)
@@ -349,8 +346,8 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         guard let volume else { return }
         peerLedger.takeOver(at: Int64(Date().timeIntervalSince1970))
         persistPeerLedger()
-        let result = volume.apply(quiet: false, target: 0)
-        lastAction = PeerResult.message(result.0, device: deviceName)
+        let result = volume.restoreNow()
+        lastAction = PeerResult.message(result.rawValue, device: deviceName)
     }
 
     private func wiFiPairStatus(_ status: WiFiPairStatus) {
@@ -675,8 +672,8 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         let change = peerLedger.expire(at: now)
         if change.ended { persistPeerLedger() }
         let result = coordinateOutput(at: now, manualAtEnd: change.manualAtEnd)
-        if result.0 != "alreadyQuiet" && result.0 != "alreadyRestored" {
-            lastAction = PeerResult.message(result.0, device: deviceName)
+        if result != .alreadyQuiet && result != .alreadyRestored {
+            lastAction = PeerResult.message(result.rawValue, device: deviceName)
         }
     }
 
@@ -686,15 +683,14 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         // An idle capture must not create a volume baseline for a future, unrelated round.
         guard demand || volume.hasSnapshot else { return }
         observeManualTakeover(at: now)
-        let result = demand ? volume.pauseForLocalInput() : volume.apply(quiet: false, target: 0)
-        guard !["restoreFailed", "readFailed", "readFailedAfterSet"].contains(result.0) else {
+        let result = demand ? volume.pauseForLocalInput() : volume.restoreNow()
+        guard !result.failedToRestore else {
             throw audioFailure(L("Could not restore local media volume. Try again later."))
         }
-        if demand && result.0 == "preservedManualOrRoute" {
+        if demand && result == .preservedManualOrRoute {
             peerLedger.takeOver(at: now)
             persistPeerLedger()
         }
-        outputPausedForInput = demand
     }
 
     private func setSpeakerVolume(_ value: Float, at now: Int64) {
@@ -704,43 +700,24 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         persistPeerLedger()
     }
 
-    private func coordinateOutput(at now: Int64, manualAtEnd: Bool = false) -> (String, Int) {
-        guard let volume else { return ("unsupported", -1) }
+    private func coordinateOutput(at now: Int64, manualAtEnd: Bool = false) -> VolumeResult {
+        guard let volume else { return .unsupported }
         let demand = enabled && peerLedger.activeCount(at: now) > 0
-        guard demand else {
-            guard outputDemandActive || (volume.hasSnapshot && !volume.isRestoring) else { return ("alreadyRestored", -1) }
-            outputDemandActive = false
-            outputPausedForInput = false
-            return volume.release(manual: manualAtEnd)
-        }
-        let recording = microphone.running ? true : sampleRecording()
+        guard demand else { return volume.release(manual: manualAtEnd) }
         let manual = peerLedger.manualTakeover
-        if manual {
-            outputDemandActive = true
-            outputPausedForInput = false
-            return volume.release(manual: true)
-        }
-        if !VolumePolicy.remoteDuckingAllowed(hasDemand: demand, localRecording: recording, manual: manual) {
-            if !outputPausedForInput {
-                let restored = volume.pauseForLocalInput()
-                outputDemandActive = true
-                if ["restoreFailed", "readFailed", "readFailedAfterSet"].contains(restored.0) {
-                    return restored
-                }
-                if restored.0 == "preservedManualOrRoute" {
-                    peerLedger.takeOver(at: now)
-                    persistPeerLedger()
-                    return restored
-                }
+        if manual { return volume.release(manual: true) }
+
+        let recording = microphone.running ? true : sampleRecording()
+        let result: VolumeResult
+        if VolumePolicy.remoteDuckingAllowed(hasDemand: demand, localRecording: recording, manual: manual) {
+            result = volume.lower(to: Float(UserDefaults.standard.double(forKey: "targetVolume")))
+        } else {
+            result = volume.pauseForLocalInput()
+            if !result.failedToRestore && result != .preservedManualOrRoute {
+                return recording == true ? .protectedLocal : .unknown
             }
-            outputDemandActive = true
-            outputPausedForInput = true
-            return (recording == true ? "protectedLocal" : "unknown", -1)
         }
-        outputDemandActive = true
-        outputPausedForInput = false
-        let result = volume.apply(quiet: true, target: Float(UserDefaults.standard.double(forKey: "targetVolume")))
-        if result.0 == "preservedManualOrRoute" {
+        if result == .preservedManualOrRoute {
             peerLedger.takeOver(at: now)
             persistPeerLedger()
         }
@@ -803,7 +780,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             if change.accepted, let target = update.targetMilli {
                 UserDefaults.standard.set(Double(target) / 1000, forKey: "targetVolume")
             }
-            result = coordinateOutput(at: now, manualAtEnd: change.manualAtEnd).0
+            result = coordinateOutput(at: now, manualAtEnd: change.manualAtEnd).rawValue
         }
         lastAction = PeerResult.message(result, device: deviceName)
         let target = Float(UserDefaults.standard.double(forKey: "targetVolume"))

@@ -8,9 +8,12 @@ root = Path(__file__).resolve().parents[1]
 volume = (root / 'iPad/Volume.swift').read_text()
 server = (root / 'iPad/BLEServer.swift').read_text()
 # Only replace platform I/O and persistence, as in the existing Mac presentation check.
-volume_methods = volume[volume.index('    private func save()'):volume.rindex('\n}')].replace('UserDefaults.standard', 'preferences')
+result_type = volume[volume.index('enum VolumeResult'):volume.index('@MainActor final class VolumeCoordinator')]
+volume_state = volume[volume.index('    private var snapshot:'):volume.index('    init?()')].replace('UserDefaults.standard', 'preferences')
+volume_methods = volume[volume.index('    func setSpeakerVolume('):volume.rindex('\n}')].replace('UserDefaults.standard', 'preferences')
 server_methods = server[server.index('    private func prepareForSharedInput('):server.index('    private func receivePeerUpdate(')].replace('UserDefaults.standard', 'preferences')
 source = r'''import Foundation
+'''+result_type+r'''
 @MainActor final class VolumeCoordinator {
  let preferences = UserDefaults(suiteName: "shenglin-output-boundary-test-\(UUID())")!
  let stateKey = "snapshot"
@@ -19,12 +22,7 @@ source = r'''import Foundation
  var writeFails = false
  var routeID = "speaker"
  var writes = 0
- private var snapshot: QuietSnapshot?
- private var restoreTimer: Timer?
- private var restoreStepCount = 0
- private var restoreStart: Float = 0
- private var roundBaseline: QuietSnapshot?
- var hasSnapshot: Bool { snapshot != nil }
+'''+volume_state+r'''
  var isRestoring: Bool { restoreTimer != nil }
  var original: Float? { snapshot?.original }
  func current() -> Float? { readFails ? nil : value }
@@ -33,7 +31,9 @@ source = r'''import Foundation
    if writeFails { return false }
    self.value = value; writes += 1; return true
  }
- func finishRamp() { for _ in 0..<8 where restoreTimer != nil { restoreStep() } }
+ var timer: Timer? { restoreTimer }
+ func step(_ timer: Timer) { restoreStep(timer) }
+ func finishRamp() { for _ in 0..<8 { if let timer { step(timer) } } }
 '''+volume_methods+r'''
 }
 @MainActor final class Receiver {
@@ -41,8 +41,6 @@ source = r'''import Foundation
  var volume: VolumeCoordinator? = VolumeCoordinator()
  var enabled = true
  var peerLedger = PeerDemandLedger()
- var outputDemandActive = false
- var outputPausedForInput = false
  struct Microphone { var running = false }
  var microphone = Microphone()
  var recording: Bool? = false
@@ -59,10 +57,10 @@ source = r'''import Foundation
  }
  func end(at now: Int64) -> String {
    let change = peerLedger.stopResponding(at: now)
-   return coordinateOutput(at: now, manualAtEnd: change.manualAtEnd).0
+   return coordinateOutput(at: now, manualAtEnd: change.manualAtEnd).rawValue
  }
- func tick(_ now: Int64) -> String { observeManualTakeover(at: now); return coordinateOutput(at: now).0 }
- func direct(_ now: Int64) -> String { coordinateOutput(at: now).0 }
+ func tick(_ now: Int64) -> String { observeManualTakeover(at: now); return coordinateOutput(at: now).rawValue }
+ func direct(_ now: Int64) -> String { coordinateOutput(at: now).rawValue }
  func speaker(_ value: Float, at now: Int64) { setSpeakerVolume(value, at: now) }
  func prepare(_ now: Int64) throws { try prepareForSharedInput(at: now) }
 '''+server_methods+r'''
@@ -142,8 +140,38 @@ source = r'''import Foundation
    let e = Receiver(), ve = e.volume!
    e.request(revision: 1, at: 100); _ = e.tick(100)
    assert(e.end(at: 101) == "restoring" && ve.isRestoring)
-   assert(ve.apply(quiet: false, target: 0).0 == "restored")
+   assert(ve.restoreNow() == .restored)
    assert(!ve.isRestoring && !ve.hasSnapshot && ve.value == 0.6)
+   let h = Receiver(), vh = h.volume!
+   h.request(revision: 1, at: 100); _ = h.tick(100)
+   assert(h.end(at: 101) == "restoring")
+   let oldTimer = vh.timer!
+   vh.step(oldTimer)
+   assert(h.tick(102) == "alreadyRestored" && vh.timer === oldTimer)
+   h.request(revision: 2, at: 103)
+   assert(h.tick(103) == "applied" && !vh.isRestoring)
+   assert(h.end(at: 104) == "restoring")
+   let before = vh.writes
+   vh.step(oldTimer)
+   assert(vh.writes == before && vh.timer !== oldTimer)
+   vh.finishRamp()
+   assert(vh.writes == before + 8 && abs(vh.value - 0.6) < 0.001 && !vh.hasSnapshot)
+
+   let j = VolumeCoordinator()
+   assert(j.lower(to: 0.4) == .applied && j.original == 0.6)
+   j.writeFails = true
+   assert(j.lower(to: 0.2) == .setFailed && j.original == 0.6 && j.value == 0.4)
+   j.writeFails = false
+   assert(j.lower(to: 0.2) == .applied && j.original == 0.6)
+   assert(j.restoreNow() == .restored && j.value == 0.6)
+   assert(j.preferences.data(forKey: j.stateKey) == nil)
+   j.value = 0.1
+   assert(j.lower(to: 0.2) == .alreadyBelowTarget)
+   _ = j.release(manual: false)
+   j.value = 0.8
+   assert(j.lower(to: 0.3) == .applied && j.original == 0.8)
+   j.routeID = "headphones"
+   assert(j.release(manual: false) == .preservedManualOrRoute && !j.hasSnapshot)
    let f = Receiver(), vf = f.volume!
    var routes = [PeerAudioKind]()
    let session = RemoteAudioSession(prepareCapture: { try f.prepare(100) }, changed: { routes.append($0) })
