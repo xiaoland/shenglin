@@ -271,15 +271,11 @@ enum PeerService {
 
 @MainActor final class WiFiPeer {
     private static let service = PeerBrowser("_shenglin._tcp")
-    private let role: PeerRole
+    private let exchange: PeerExchange
     private let listens: Bool
     private let instanceName: String
-    private let key: Data
-    private let localUpdate: () -> PeerQuietUpdate
     private let localName: () -> String
     private let receiveName: (String) -> Void
-    private let receiveUpdate: (PeerQuietUpdate) -> (String, Int64?)
-    private let receiveAck: (PeerStateAck) -> Void
     private let verifiedChanged: (Bool) -> Void
     private var networkScope: NetworkScope
     private var localMedium: NetworkMedium?
@@ -294,24 +290,17 @@ enum PeerService {
     var inScope: Bool { networkScope.allows(lanVerified: verified, wifiVerified: wifiVerified) }
     private var elapsed: Int64 { Int64(ProcessInfo.processInfo.systemUptime * 1000) }
 
-    init(role: PeerRole, listens: Bool, key: Data,
-         localUpdate: @escaping () -> PeerQuietUpdate,
+    init(_ exchange: PeerExchange, listens: Bool,
          localName: @escaping () -> String,
          receiveName: @escaping (String) -> Void,
-         receiveUpdate: @escaping (PeerQuietUpdate) -> (String, Int64?),
-         receiveAck: @escaping (PeerStateAck) -> Void = { _ in },
          verifiedChanged: @escaping (Bool) -> Void,
          networkScope: NetworkScope = .wifi,
          onIssue: @escaping (String?) -> Void = { _ in }) {
-        self.role = role
+        self.exchange = exchange
         self.listens = listens
-        self.key = key
-        self.instanceName = serviceName(key: key)
-        self.localUpdate = localUpdate
+        self.instanceName = serviceName(key: exchange.key)
         self.localName = localName
         self.receiveName = receiveName
-        self.receiveUpdate = receiveUpdate
-        self.receiveAck = receiveAck
         self.verifiedChanged = verifiedChanged
         self.networkScope = networkScope
         self.onIssue = onIssue
@@ -383,7 +372,7 @@ enum PeerService {
     func sendCurrentState() {
         guard let socket, let session = online?.session else { return }
         do {
-            for line in try session.publish(name: localName(), update: localUpdate(), elapsedMillis: elapsed) {
+            for line in try session.publish(name: localName(), update: exchange.local(), elapsedMillis: elapsed) {
                 socket.send(Data(line.utf8))
             }
         } catch { socket.close() }
@@ -410,8 +399,8 @@ enum PeerService {
             guard let self, let socket else { return }
             self.localMedium = self.medium(on: socket.connection)
             do {
-                let session = try StateSession(key: self.key, local: self.role.rawValue,
-                                               remote: self.role.remote.rawValue, medium: self.localMedium?.rawValue)
+                let session = try StateSession(key: self.exchange.key, local: self.exchange.role.rawValue,
+                                               remote: self.exchange.role.remote.rawValue, medium: self.localMedium?.rawValue)
                 socket.onLine = { [weak self, weak socket] data in
                     guard let self, let socket else { return }
                     let event = try session.receive(line: wireText(data), now: Int64(Date().timeIntervalSince1970), elapsedMillis: self.elapsed)
@@ -452,12 +441,9 @@ enum PeerService {
         case .name(let name):
             receiveName(name)
         case .update(let update):
-            let (result, targetMilli) = receiveUpdate(update)
-            let ack = PeerStateAck(origin: role.rawValue, revision: update.revision, quiet: update.quiet,
-                                   result: result, targetMilli: targetMilli, key: key)
-            socket.send(Data(stateAck(ack: ack).utf8))
+            socket.send(Data(stateAck(ack: exchange.reply(to: update)).utf8))
         case .ack(let ack):
-            receiveAck(ack)
+            exchange.receiveAck(ack)
         }
     }
 }

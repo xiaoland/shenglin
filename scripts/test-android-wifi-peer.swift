@@ -38,27 +38,29 @@ import Foundation
             return PeerQuietUpdate(origin: peer.localRole.rawValue, revision: revision,
                 quiet: quiet, validUntil: Int64(Date().timeIntervalSince1970) + 20, key: peer.key)
         }
-        link = WiFiPeer(role: peer.localRole, listens: peer.localRole == .initiator,
-            key: peer.key, localUpdate: update, localName: { "声邻互操作探针" }, receiveName: { [weak self] _ in
-                self?.event(["nameVerified": true])
-            }, receiveUpdate: { [weak self] update in
+        let exchange = PeerExchange(key: peer.key, role: peer.localRole, local: update,
+            receive: { [weak self] update in
                 self?.event(["receivedQuiet": update.quiet, "known": update.known])
                 return ("alreadyRestored", nil)
             }, receiveAck: { [weak self] ack in
                 self?.event(["ack": ack.result, "quiet": ack.quiet])
+            })
+        link = WiFiPeer(exchange, listens: peer.localRole == .initiator,
+            localName: { "声邻互操作探针" }, receiveName: { [weak self] _ in
+                self?.event(["nameVerified": true])
             }, verifiedChanged: { [weak self] verified in
                 self?.event(["verified": verified, "wifiVerified": self?.link?.wifiVerified == true])
                 if verified {
                     self?.link?.sendCurrentState()
                     if let self, self.enableBLE, self.ble == nil {
-                        self.ble = BLEClient(key: peer.key, localRole: peer.localRole,
-                            localUpdate: update,
-                            onStatus: { [weak self] status in self?.event(["bleStatus": status.text]) },
-                            onPeerAck: { [weak self] ack in self?.event(["bleAck": ack.result, "quiet": ack.quiet]) },
-                            onPeerState: { [weak self] state in
+                        let bluetooth = PeerExchange(key: peer.key, role: peer.localRole, local: update,
+                            receive: { [weak self] state in
                                 self?.event(["bleReceivedQuiet": state.quiet, "known": state.known])
-                                return "alreadyRestored"
-                            }, onAuthenticated: { [weak self] _ in self?.event(["bleAuthenticated": true]) })
+                                return ("alreadyRestored", nil)
+                            }, receiveAck: { [weak self] ack in self?.event(["bleAck": ack.result, "quiet": ack.quiet]) })
+                        self.ble = BLEClient(bluetooth,
+                            onStatus: { [weak self] status in self?.event(["bleStatus": status.text]) },
+                            onAuthenticated: { [weak self] _ in self?.event(["bleAuthenticated": true]) })
                     }
                 }
             }, networkScope: .lan, onIssue: { [weak self] issue in

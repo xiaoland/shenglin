@@ -89,6 +89,21 @@ public struct SpaceGate {
 public typealias PeerQuietUpdate = PeerUpdate
 public typealias PeerStateAck = PeerAck
 
+// BLE and LAN deliver the same state. Each transport still verifies its own connection.
+public struct PeerExchange {
+    public let key: Data
+    public let role: PeerRole
+    public let local: () -> PeerQuietUpdate
+    let receive: (PeerQuietUpdate) -> (String, Int64?)
+    public var receiveAck: (PeerStateAck) -> Void = { _ in }
+
+    public func reply(to update: PeerQuietUpdate) -> PeerStateAck {
+        let (result, target) = receive(update)
+        return PeerStateAck(origin: role.rawValue, revision: update.revision, quiet: update.quiet,
+                            result: result, targetMilli: target, key: key)
+    }
+}
+
 public extension PeerUpdate {
     init(origin: String, revision: UInt64, quiet: Bool, known: Bool = true, validUntil: Int64,
          targetMilli: Int64? = nil, key: Data) {

@@ -751,8 +751,13 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         let device = DeviceSession(peer, activation: activation)
         sessions.append(device)
         if !device.pending { configureDirect(device) }
-        device.lan = WiFiPeer(role: peer.localRole, listens: peer.transport == .wifiDirect && peer.localRole == .initiator,
-            key: peer.key, localUpdate: { [unowned self, unowned device] in makeLocalState(device) },
+        let exchange = PeerExchange(key: peer.key, role: peer.localRole,
+            local: { [unowned self, unowned device] in makeLocalState(device) },
+            receive: { [unowned self, unowned device] update in
+                guard !device.pending else { return ("stalePairing", nil) }
+                return processPeerUpdate(update, from: device, now: Int64(Date().timeIntervalSince1970))
+            })
+        device.lan = WiFiPeer(exchange, listens: peer.transport == .wifiDirect && peer.localRole == .initiator,
             localName: { [unowned self] in deviceName },
             receiveName: { [unowned self, unowned device] name in
                 guard !device.pending, device.peer.name != name else { return }
@@ -760,9 +765,6 @@ struct PairedPeerDisplay: Identifiable, Equatable {
                     try device.change(.name(name))
                     refreshDisplays()
                 } catch { pairingStatus = L("Could not save device name: %@", error.localizedDescription) }
-            }, receiveUpdate: { [unowned self, unowned device] update in
-                guard !device.pending else { return ("stalePairing", nil) }
-                return processPeerUpdate(update, from: device, now: Int64(Date().timeIntervalSince1970))
             }, verifiedChanged: { [weak self, weak device] verified in
                 guard let self, let device, sessions.contains(where: { $0 === device }) else { return }
                 if verified && device.pending {

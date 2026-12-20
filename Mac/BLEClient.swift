@@ -29,9 +29,7 @@ final class BLEClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
     private let stateAckID = CBUUID(string: BLEIdentifiers.stateAck)
     private let peerStateID = CBUUID(string: BLEIdentifiers.peerState)
     private let peerAckWriteID = CBUUID(string: BLEIdentifiers.peerAckWrite)
-    private let key: Data
-    private let localRole: PeerRole
-    private let localUpdate: () -> PeerQuietUpdate
+    private let exchange: PeerExchange
     private let targetPeripheralID: UUID?
     private let rediscoverPeripheral: Bool
     private let otherAuthenticatedPeripherals: () -> Set<UUID>
@@ -39,8 +37,6 @@ final class BLEClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
     var authenticatedPeripheralID: UUID? { linkProof.verified ? peripheral?.identifier : nil }
     private var loggedDiscoveries = Set<UUID>()
     private let onStatus: (BLEConnectionState) -> Void
-    private let onPeerAck: (PeerStateAck) -> Void
-    private let onPeerState: (PeerQuietUpdate) -> String
     private let onAuthenticated: (UUID) -> Void
     private let onPeerName: (String) -> Void
     private var central: CBCentralManager!
@@ -58,23 +54,16 @@ final class BLEClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
     private var pollTick = 0
     private var stopped = false
     private var skippedPeripherals = [UUID: Date]()
-    init(key: Data, targetPeripheralID: UUID? = nil, rediscoverPeripheral: Bool = false,
-         otherAuthenticatedPeripherals: @escaping () -> Set<UUID> = { [] }, localRole: PeerRole = .initiator,
-         localUpdate: @escaping () -> PeerQuietUpdate,
+    init(_ exchange: PeerExchange, targetPeripheralID: UUID? = nil, rediscoverPeripheral: Bool = false,
+         otherAuthenticatedPeripherals: @escaping () -> Set<UUID> = { [] },
          onStatus: @escaping (BLEConnectionState) -> Void = { _ in },
-         onPeerAck: @escaping (PeerStateAck) -> Void = { _ in },
-         onPeerState: @escaping (PeerQuietUpdate) -> String = { _ in "unsupported" },
          onAuthenticated: @escaping (UUID) -> Void = { _ in },
          onPeerName: @escaping (String) -> Void = { _ in }) {
-        self.key = key
-        self.localRole = localRole
-        self.localUpdate = localUpdate
+        self.exchange = exchange
         self.targetPeripheralID = targetPeripheralID
         self.rediscoverPeripheral = rediscoverPeripheral
         self.otherAuthenticatedPeripherals = otherAuthenticatedPeripherals
         self.onStatus = onStatus
-        self.onPeerAck = onPeerAck
-        self.onPeerState = onPeerState
         self.onAuthenticated = onAuthenticated
         self.onPeerName = onPeerName
         super.init()
@@ -259,7 +248,7 @@ final class BLEClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
 
     func sendCurrentState() {
         guard !stopped, let found = peripheral, let write = channels?.write else { return }
-        let update = localUpdate()
+        let update = exchange.local()
         pendingPeer = update
         linkProof.sent(update: update)
         found.writeValue(update.wire, for: write, type: .withResponse)
@@ -307,24 +296,21 @@ final class BLEClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
             peerReadAt = nil
             guard error == nil, let data = characteristic.value,
                   let update = try? PeerQuietUpdate(wire: data),
-                  update.valid(key: key, expectedOrigin: localRole.remote.rawValue,
+                  update.valid(key: exchange.key, expectedOrigin: exchange.role.remote.rawValue,
                                now: Int64(Date().timeIntervalSince1970)) else { return }
-            let result = onPeerState(update)
-            let ack = PeerStateAck(origin: localRole.rawValue, revision: update.revision,
-                                   quiet: update.quiet, result: result, key: key)
-            found.writeValue(ack.wire, for: channels.reply, type: .withResponse)
+            found.writeValue(exchange.reply(to: update).wire, for: channels.reply, type: .withResponse)
             return
         }
         if characteristic === channels.ack, error == nil, let data = characteristic.value,
            let ack = try? PeerStateAck(wire: data),
            let pendingPeer, ack.revision == pendingPeer.revision,
-           linkProof.accept(ack, key: key, remoteOrigin: localRole.remote.rawValue) {
+           linkProof.accept(ack, key: exchange.key, remoteOrigin: exchange.role.remote.rawValue) {
             report("PEER ACK rev=\(ack.revision) result=\(ack.result)")
             self.pendingPeer = nil
             onStatus(.connected(linkProof))
             onAuthenticated(found.identifier)
             if let reportedName { onPeerName(reportedName) }
-            onPeerAck(ack)
+            exchange.receiveAck(ack)
         }
     }
 }

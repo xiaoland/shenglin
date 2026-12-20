@@ -297,6 +297,17 @@ struct PeerDisplay: Identifiable, Equatable {
         if displays != peerDisplays { peerDisplays = displays }
     }
 
+    private func exchange(for session: PeerSession) -> PeerExchange {
+        PeerExchange(key: session.peer.key, role: session.peer.localRole,
+            local: { [unowned self, unowned session] in self.makeLocalState(for: session) },
+            receive: { [weak self, weak session] update in
+                guard let self, let session else { return ("stalePairing", nil) }
+                return (self.receivePeerState(update, from: session), nil)
+            }, receiveAck: { [weak self, weak session] ack in
+                if let session { self?.acceptPeerAck(ack, session: session) }
+            })
+    }
+
     private func startPeer(_ peer: PairedPeer, activation: PeerSession.Activation = .active) {
         let session = PeerSession(peer, activation: activation)
         guard sessions[session.id] == nil else { return }
@@ -304,12 +315,9 @@ struct PeerDisplay: Identifiable, Equatable {
         if !session.pending { configureDirect(session) }
         // Legacy Mac pairs used the opposite listening role. BLE-paired iPads always dial the Mac.
         let listens = session.legacyPad || peer.localRole == (peer.transport == .wifiDirect ? .initiator : .responder)
-        session.lan = WiFiPeer(role: peer.localRole, listens: listens, key: peer.key,
-            localUpdate: { [unowned self, unowned session] in self.makeLocalState(for: session) },
+        session.lan = WiFiPeer(exchange(for: session), listens: listens,
             localName: { [unowned self] in self.localMacName },
             receiveName: { [unowned self, unowned session] in self.rename(session, to: $0) },
-            receiveUpdate: { [unowned self, unowned session] in (self.receivePeerState($0, from: session), nil) },
-            receiveAck: { [unowned self, unowned session] in self.acceptPeerAck($0, session: session) },
             verifiedChanged: { [weak self, weak session] verified in
                 guard let self, let session, self.sessions[session.id] === session else { return }
                 if verified && session.activation == .waitingForLink {
@@ -334,22 +342,16 @@ struct PeerDisplay: Identifiable, Equatable {
     private func startBluetooth(_ session: PeerSession) {
         let peer = session.peer
         guard peer.platform == .ipad || peer.platform == .android else { return }
-        session.ble = BLEClient(key: peer.key, targetPeripheralID: peer.peripheralID,
+        session.ble = BLEClient(exchange(for: session), targetPeripheralID: peer.peripheralID,
             rediscoverPeripheral: peer.platform == .android,
             otherAuthenticatedPeripherals: { [weak self, weak session] in
                 guard let self, let session, !session.legacyPad else { return [] }
                 return Set(self.sessions.values.compactMap { $0 === session ? nil : $0.ble?.authenticatedPeripheralID })
-            }, localRole: peer.localRole,
-            localUpdate: { [unowned self, unowned session] in self.makeLocalState(for: session) },
+            },
             onStatus: { [weak self, weak session] state in
                 guard let self, let session else { return }
                 session.bluetooth = state
                 self.refreshSpace()
-            }, onPeerAck: { [weak self, weak session] ack in
-                if let session { self?.acceptPeerAck(ack, session: session) }
-            }, onPeerState: { [weak self, weak session] update in
-                guard let self, let session else { return "stalePairing" }
-                return self.receivePeerState(update, from: session)
             }, onAuthenticated: { [weak self, weak session] peripheralID in
                 guard let session, session.peer.peripheralID != peripheralID,
                       !session.legacyPad || session.peer.peripheralID == nil else { return }

@@ -65,15 +65,16 @@ import Network
         }
         diagnosticBrowser = browser
         browser.start(queue: .main)
-        link = WiFiPeer(role: peer.localRole, listens: peer.localRole == .initiator,
-            key: peer.key, localUpdate: { [unowned self] in localUpdate() },
-            localName: { "声邻蓝牙外设探针" }, receiveName: { [weak self] _ in self?.event(["nameVerified": true]) },
-            receiveUpdate: { [weak self] update in
+        let exchange = PeerExchange(key: peer.key, role: peer.localRole, local: { [unowned self] in localUpdate() },
+            receive: { [weak self] update in
                 self?.event(["transport": "lan", "receivedQuiet": update.quiet, "revision": update.revision])
                 return ("alreadyRestored", nil)
             }, receiveAck: { [weak self] ack in
                 self?.event(["transport": "lan", "ack": ack.result, "quiet": ack.quiet])
-            }, verifiedChanged: { [weak self] verified in
+            })
+        link = WiFiPeer(exchange, listens: peer.localRole == .initiator,
+            localName: { "声邻蓝牙外设探针" }, receiveName: { [weak self] _ in self?.event(["nameVerified": true]) },
+            verifiedChanged: { [weak self] verified in
                 guard let self else { return }
                 event(["lanVerified": verified])
                 if verified && !activated {

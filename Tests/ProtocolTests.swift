@@ -131,6 +131,22 @@ final class ProtocolTests: XCTestCase {
         XCTAssertFalse(gate.allows(.nearbyAndWiFi, ble: true, wifi: false, at: 101))
     }
 
+    func testPeerExchangeRepliesToTheReceivedRevisionWithTheAppliedTarget() {
+        let key = Data(repeating: 7, count: 32)
+        let sent = PeerQuietUpdate(origin: "initiator", revision: 18, quiet: false, validUntil: 120, key: key)
+        let request = PeerQuietUpdate(origin: "responder", revision: 42, quiet: true, validUntil: 120, key: key)
+        let exchange = PeerExchange(key: key, role: .initiator, local: { sent }, receive: {
+            XCTAssertEqual($0, request)
+            return ("applied", 140)
+        })
+        let reply = exchange.reply(to: request)
+        XCTAssertEqual(reply.revision, request.revision)
+        XCTAssertTrue(reply.quiet)
+        XCTAssertEqual(reply.targetMilli, 140)
+        XCTAssertEqual(reply.result, "applied")
+        XCTAssertTrue(reply.valid(key: key, expectedOrigin: "initiator"))
+    }
+
     func testOptionalMediumEvidenceDoesNotInvalidateLegacyIdentityFrames() throws {
         for evidence in ["", ",\"medium\":null", ",\"medium\":42,\"mediumSignature\":{}",
                          ",\"medium\":\"unknown\",\"mediumSignature\":\"invalid\""] {
