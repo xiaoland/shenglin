@@ -2,6 +2,8 @@ package local.shenglin.core;
 import uniffi.shenglin_core.DemandLedger;
 import uniffi.shenglin_core.RustPairingFrame;
 import uniffi.shenglin_core.RustNameClaim;
+import uniffi.shenglin_core.RustPairingInitiator;
+import uniffi.shenglin_core.RustPairingResponder;
 import static uniffi.shenglin_core.Shenglin_coreKt.*;
 
 import java.util.*;
@@ -10,10 +12,11 @@ import java.util.concurrent.*;
 /** Run with java -ea; no Android runtime or test framework required. */
 public final class CoreSelfTest {
     private static void check(boolean value) { if (!value) throw new AssertionError(); }
-    private static void fails(Runnable action) { try { action.run(); } catch (Exception expected) { return; } throw new AssertionError("Expected rejection"); }
+    private interface Operation { void run() throws Exception; }
+    private static void fails(Operation action) { try { action.run(); } catch (Exception expected) { return; } throw new AssertionError("Expected rejection"); }
     public static void main(String[] args) throws Exception {
         byte[] key = new byte[32]; Arrays.fill(key, (byte) 7);
-        check(Crypto.sign("The quick brown fox jumps over the lazy dog", Crypto.utf8("key")).equals("97yD9DBThCSxMpjmqm+xQ+9NWaFJRhdZl0edvC0aPNg="));
+        check(authenticationSign("The quick brown fox jumps over the lazy dog", "key".getBytes(java.nio.charset.StandardCharsets.UTF_8)).equals("97yD9DBThCSxMpjmqm+xQ+9NWaFJRhdZl0edvC0aPNg="));
         DemandLedger ledger = new DemandLedger();
         var first = TestRecords.update("initiator", 1, true, true, 125, 100, key);
         check(ledger.accept(first,"peer","initiator",key,100).getStarted());
@@ -54,25 +57,26 @@ public final class CoreSelfTest {
         RustNameClaim claim = signName("  我的设备\n",key); check(validName(claim, key));
         check(!validName(new RustNameClaim("假的",claim.getSignature()), key));
         for (int version : new int[] {3, 4}) {
-            try (Pairing.Initiator a = new Pairing.Initiator("123456","Android A",100,version);
-                 Pairing.Responder b = new Pairing.Responder(a.startFrame(),"123456","Android B",100,version)) {
+            String platform = version == 4 ? "android" : null;
+            try (var a = new RustPairingInitiator("123456", "Android A", platform, 100);
+                 var b = new RustPairingResponder(a.startFrame(), "123456", "Android B", "Android", platform, 100)) {
                 RustPairingFrame confirm = a.receiveOffer(b.offerFrame(),101);
                 byte[] agreed = a.receiveFinish(b.receiveConfirm(confirm,102),103);
                 check(Arrays.equals(agreed,b.confirmedKey())); fails(() -> a.receiveFinish(b.offerFrame(),104));
             }
         }
-        try (Pairing.Initiator a = new Pairing.Initiator("123456","A",100);
-             Pairing.Responder b = new Pairing.Responder(a.startFrame(),"654321","B",100)) {
+        try (var a = new RustPairingInitiator("123456", "A", "android", 100);
+             var b = new RustPairingResponder(a.startFrame(), "654321", "B", "Android", "android", 100)) {
             RustPairingFrame confirm = a.receiveOffer(b.offerFrame(),101); fails(() -> b.receiveConfirm(confirm,102));
         }
-        try (Pairing.Initiator a = new Pairing.Initiator("123456","A",100);
-             Pairing.Responder b = new Pairing.Responder(a.startFrame(),"123456","B",100)) {
+        try (var a = new RustPairingInitiator("123456", "A", "android", 100);
+             var b = new RustPairingResponder(a.startFrame(), "123456", "B", "Android", "android", 100)) {
             RustPairingFrame f = b.offerFrame();
             RustPairingFrame altered = new RustPairingFrame(4,f.getKind(),f.getSession(),f.getMessage(),f.getName(),f.getProof(),f.getPairingMode(),"mac");
             RustPairingFrame confirm = a.receiveOffer(altered,101); fails(() -> b.receiveConfirm(confirm,102));
         }
-        try (Pairing.Initiator a = new Pairing.Initiator("123456","A",100);
-             Pairing.Responder b = new Pairing.Responder(a.startFrame(),"123456","B",100)) { fails(() -> a.receiveOffer(b.offerFrame(),190)); }
+        try (var a = new RustPairingInitiator("123456", "A", "android", 100);
+             var b = new RustPairingResponder(a.startFrame(), "123456", "B", "Android", "android", 100)) { fails(() -> a.receiveOffer(b.offerFrame(),190)); }
         var serialized = TestRecords.update("initiator", 42, true, true, 120, 100, key);
         check(validUpdate(decodeUpdate(encodeUpdate(serialized)),key, "initiator", 100));
         org.json.JSONObject malformed = new org.json.JSONObject(encodeUpdate(serialized)).put("known", "true");
@@ -85,42 +89,42 @@ public final class CoreSelfTest {
         concurrentCancellation();
         System.out.println("CoreSelfTest passed");
     }
-    private static void networkMediumProofs(byte[] key) {
-        String nonce = Crypto.base64(new byte[16]);
+    private static void networkMediumProofs(byte[] key) throws Exception {
+        String nonce = Base64.getEncoder().encodeToString(new byte[16]);
         byte[] nextChallenge = new byte[16]; nextChallenge[0] = 1;
-        String identity = Crypto.wifiProof("initiator", nonce, key);
+        String identity = wifiProofSign("initiator", nonce, key);
         for (String medium : new String[] {"wifi", "ethernet"}) {
-            String proof = Crypto.networkMediumProof("initiator", nonce, medium, key);
-            check(Crypto.validNetworkMediumProof(proof, "initiator", nonce, medium, key));
-            check(!Crypto.validNetworkMediumProof(proof, "responder", nonce, medium, key));
-            check(!Crypto.validNetworkMediumProof(proof, "initiator", Crypto.base64(nextChallenge), medium, key));
-            check(!Crypto.validNetworkMediumProof(proof, "initiator", nonce, medium.equals("wifi") ? "ethernet" : "wifi", key));
-            check(!Crypto.validNetworkMediumProof(proof, "initiator", nonce, null, key));
-            check(!Crypto.validNetworkMediumProof(proof, "initiator", nonce, "cellular", key));
-            check(!Crypto.validNetworkMediumProof(proof, "initiator", "invalid", medium, key));
-            check(!Crypto.validNetworkMediumProof(null, "initiator", nonce, medium, key));
-            check(!Crypto.validNetworkMediumProof(identity, "initiator", nonce, medium, key));
-            check(!Crypto.validWifiProof(proof, "initiator", nonce, key));
+            String proof = networkMediumProofSign("initiator", nonce, medium, key);
+            check(networkMediumProofValid(proof, "initiator", nonce, medium, key));
+            check(!networkMediumProofValid(proof, "responder", nonce, medium, key));
+            check(!networkMediumProofValid(proof, "initiator", Base64.getEncoder().encodeToString(nextChallenge), medium, key));
+            check(!networkMediumProofValid(proof, "initiator", nonce, medium.equals("wifi") ? "ethernet" : "wifi", key));
+            fails(() -> networkMediumProofValid(proof, "initiator", nonce, null, key));
+            check(!networkMediumProofValid(proof, "initiator", nonce, "cellular", key));
+            check(!networkMediumProofValid(proof, "initiator", "invalid", medium, key));
+            fails(() -> networkMediumProofValid(null, "initiator", nonce, medium, key));
+            check(!networkMediumProofValid(identity, "initiator", nonce, medium, key));
+            check(!wifiProofValid(proof, "initiator", nonce, key));
         }
-        fails(() -> Crypto.networkMediumProof("initiator", nonce, "cellular", key));
-        fails(() -> Crypto.networkMediumProof("initiator", nonce, null, key));
+        fails(() -> networkMediumProofSign("initiator", nonce, "cellular", key));
+        fails(() -> networkMediumProofSign("initiator", nonce, null, key));
         // Optional medium claims never replace or weaken the existing identity proof.
-        check(Crypto.validWifiProof(identity, "initiator", nonce, key));
-        check(!Crypto.validNetworkMediumProof(null, "initiator", nonce, null, key));
+        check(wifiProofValid(identity, "initiator", nonce, key));
+        fails(() -> networkMediumProofValid(null, "initiator", nonce, null, key));
     }
     private static void concurrentCancellation() throws Exception {
         ExecutorService workers = Executors.newFixedThreadPool(2);
         try {
             for (int i = 0; i < 100; i++) {
-                try (Pairing.Initiator a = new Pairing.Initiator("123456", "A", 100);
-                     Pairing.Responder b = new Pairing.Responder(a.startFrame(), "123456", "B", 100)) {
+                try (var a = new RustPairingInitiator("123456", "A", "android", 100);
+                     var b = new RustPairingResponder(a.startFrame(), "123456", "B", "Android", "android", 100)) {
                     RustPairingFrame offer = b.offerFrame();
                     race(workers, () -> a.receiveOffer(offer, 101), a::close);
                     fails(() -> a.receiveOffer(offer, 101));
                     fails(a::startFrame);
                 }
-                try (Pairing.Initiator a = new Pairing.Initiator("123456", "A", 100);
-                     Pairing.Responder b = new Pairing.Responder(a.startFrame(), "123456", "B", 100)) {
+                try (var a = new RustPairingInitiator("123456", "A", "android", 100);
+                     var b = new RustPairingResponder(a.startFrame(), "123456", "B", "Android", "android", 100)) {
                     RustPairingFrame confirm = a.receiveOffer(b.offerFrame(), 101);
                     race(workers, () -> b.receiveConfirm(confirm, 102), b::close);
                     fails(b::confirmedKey);
@@ -130,7 +134,7 @@ public final class CoreSelfTest {
             }
         } finally { workers.shutdownNow(); }
     }
-    private static void race(ExecutorService workers, Runnable receive, Runnable cancel) throws Exception {
+    private static void race(ExecutorService workers, Operation receive, Runnable cancel) throws Exception {
         CountDownLatch start = new CountDownLatch(1);
         Future<?> operation = workers.submit(() -> {
             await(start);

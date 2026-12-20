@@ -1,6 +1,5 @@
 package local.shenglin.transport
 
-import local.shenglin.core.Crypto
 import uniffi.shenglin_core.*
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -33,7 +32,7 @@ class TransportLifecycleTest {
     }
 
     @Test fun pausingPublishesKnownClearState() {
-        val key = Crypto.random(32)
+        val key = randomBytes(32u)
         val update = localUpdate("initiator", 5u, null.activity(null, 100), 100, null, key)
         assertTrue(update.known)
         assertFalse(update.quiet)
@@ -52,7 +51,7 @@ class TransportLifecycleTest {
     }
 
     @Test fun unknownRecordingInsideSpaceDoesNotExtendQuietLease() {
-        val key = Crypto.random(32)
+        val key = randomBytes(32u)
         val space = SpaceEvidence.observe(null, true, 100_000)
         fun update(sample: Boolean?, now: Long = 100) = localUpdate("initiator", 1u, space.activity(sample, now), now, null, key)
         assertFalse(update(null).known)

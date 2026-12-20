@@ -37,8 +37,8 @@ import Foundation
                                     validUntil: 2_000_000_000, targetMilli: 200, key: key)
         let ack = PeerStateAck(origin: "responder", revision: 42, quiet: true,
                                result: "protectedLocal", targetMilli: 200, key: key)
-        let serviceID = Data(base64Encoded: Authentication.sign("wifi-service", key: key))!.prefix(8)
-        let result = ["result": "ok", "proof": Authentication.sign("interop", key: key),
+        let serviceID = Data(base64Encoded: authenticationSign(message: "wifi-service", key: key))!.prefix(8)
+        let result = ["result": "ok", "proof": authenticationSign(message: "interop", key: key),
                       "peerPlatform": peerPlatform?.rawValue ?? "", "stateSignature": state.signature,
                       "ackSignature": ack.signature,
                       "serviceName": "Shenglin-" + serviceID.map { String(format: "%02x", $0) }.joined(),

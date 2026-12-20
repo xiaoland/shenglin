@@ -1,6 +1,5 @@
 package local.shenglin.microphone
 
-import local.shenglin.core.Crypto
 import local.shenglin.transport.AudioKind
 import local.shenglin.transport.PeerAudioWire
 import org.json.JSONObject
@@ -12,11 +11,15 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.nio.channels.ServerSocketChannel
 import java.nio.channels.SocketChannel
+import java.util.Base64
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import uniffi.shenglin_core.audioOpen
 import uniffi.shenglin_core.audioSeal
 import uniffi.shenglin_core.audioSessionKey
+import uniffi.shenglin_core.authenticationMatches
+import uniffi.shenglin_core.authenticationSign
+import uniffi.shenglin_core.randomBytes
 
 class MicrophoneWireTest {
     private val key = ByteArray(32) { it.toByte() }
@@ -51,13 +54,13 @@ class MicrophoneWireTest {
     private fun authenticate(input: DataInputStream, output: DataOutputStream, valid: Boolean = true, protocol: String = "microphone", expectReady: Boolean = valid): Pair<ByteArray, ByteArray> {
         val hello = line(input)
         assertEquals(1, hello.getInt("version"))
-        val server = Crypto.decode(hello.getString("nonce"))
-        val client = Crypto.random(32)
+        val server = Base64.getDecoder().decode(hello.getString("nonce"))
+        val client = randomBytes(32u)
         val tx = audioSessionKey(key, server, client, "initiator")
         val rx = audioSessionKey(key, server, client, "responder")
-        val proof = if (valid) Crypto.sign("$protocol-open|1", tx) else Crypto.sign("microphone-open|1", ByteArray(32))
-        output.writeBytes(JSONObject().put("nonce", Crypto.base64(client)).put("proof", proof).toString() + "\n")
-        if (expectReady) assertTrue(Crypto.matches(line(input).getString("proof"), Crypto.sign("$protocol-ready|1", rx)))
+        val proof = if (valid) authenticationSign("$protocol-open|1", tx) else authenticationSign("microphone-open|1", ByteArray(32))
+        output.writeBytes(JSONObject().put("nonce", Base64.getEncoder().encodeToString(client)).put("proof", proof).toString() + "\n")
+        if (expectReady) assertTrue(authenticationMatches(line(input).getString("proof"), authenticationSign("$protocol-ready|1", rx)))
         return tx to rx
     }
     @Test fun desktopCompatibleRequestAndResponse() {

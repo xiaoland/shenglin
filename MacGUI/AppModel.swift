@@ -498,8 +498,6 @@ struct PeerDisplay: Identifiable, Equatable {
         lastAction = PeerResult.message(ack.result, device: session.peer.name)
     }
 
-    private func sourceID(for key: Data) -> String { Authentication.sign("paired-peer-id", key: key) }
-
     private func stagePeer(_ peer: PairedPeer) throws {
         try PairingStore.stageWiFi(peer)
         startPeer(peer, activation: .waitingForLink)

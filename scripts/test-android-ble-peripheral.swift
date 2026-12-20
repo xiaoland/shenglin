@@ -50,7 +50,7 @@ import Network
 
     private func paired(_ peer: PairedPeer) {
         self.peer = peer
-        let identifier = Data(base64Encoded: Authentication.sign("wifi-service", key: peer.key))!.prefix(8)
+        let identifier = Data(base64Encoded: authenticationSign(message: "wifi-service", key: peer.key))!.prefix(8)
         event(["paired": peer.platform.rawValue, "localRole": peer.localRole.rawValue,
                "expectedService": "Shenglin-" + identifier.map { String(format: "%02x", $0) }.joined()])
         let parameters = NWParameters.tcp

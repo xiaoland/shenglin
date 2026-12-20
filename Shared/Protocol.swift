@@ -29,14 +29,8 @@ public enum BLEAttributeWrite {
     }
 }
 
-public enum Authentication {
-    public static func sign(_ message: String, key: Data) -> String {
-        authenticationSign(message: message, key: key)
-    }
-
-    public static func matches(_ supplied: String, expected: String) -> Bool {
-        authenticationMatches(supplied: supplied, expected: expected)
-    }
+func sourceID(for key: Data) -> String {
+    authenticationSign(message: "paired-peer-id", key: key)
 }
 
 public struct QuietSnapshot: Codable {
@@ -51,15 +45,9 @@ public struct QuietSnapshot: Codable {
     }
 }
 
-private let rustRemoteDuckingAllowed = remoteDuckingAllowed
 private let rustQuietTarget = quietTarget
 
 public enum VolumePolicy {
-    // iPad yields its category-volume control whenever local input may need that output.
-    public static func remoteDuckingAllowed(hasDemand: Bool, localRecording: Bool?, manual: Bool) -> Bool {
-        rustRemoteDuckingAllowed(hasDemand, localRecording, manual)
-    }
-
     public static func outputGain(identities: Set<String>, protected: Set<String>,
                                   browser: Bool, requested: Float?) -> Float {
         guard !browser, !identities.isEmpty, identities.isDisjoint(with: protected),
@@ -69,10 +57,6 @@ public enum VolumePolicy {
 
     public static func quietTarget(local: Float?, remote: Float?) -> Float? {
         rustQuietTarget(local, remote)
-    }
-
-    public static func target(current: Float, configured: Float) -> Float? {
-        volumeTarget(current: current, configured: configured)
     }
 
     public static func restore(current: Float, route: String, snapshot: QuietSnapshot) -> Float? {

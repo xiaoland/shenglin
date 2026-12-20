@@ -309,8 +309,6 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         if displays != pairedPeerDisplays { pairedPeerDisplays = displays }
     }
 
-    private func sourceID(for key: Data) -> String { Authentication.sign("paired-peer-id", key: key) }
-
     private func recordBLEProof(from central: UUID, key: Data, update: PeerQuietUpdate) {
         let evidence = bleProofs[central].flatMap { $0.key == key ? $0.evidence : nil } ?? PeerLinkProof()
         guard evidence.accept(update, key: key, remoteOrigin: localRole(for: key).remote.rawValue) else { return }
@@ -696,7 +694,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
 
         let recording = microphone.running ? true : sampleRecording()
         let result: VolumeResult
-        if VolumePolicy.remoteDuckingAllowed(hasDemand: demand, localRecording: recording, manual: manual) {
+        if remoteDuckingAllowed(hasDemand: demand, localRecording: recording, manual: manual) {
             result = volume.lower(to: Float(UserDefaults.standard.double(forKey: "targetVolume")))
         } else {
             result = volume.pauseForLocalInput()

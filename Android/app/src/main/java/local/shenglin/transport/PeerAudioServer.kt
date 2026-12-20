@@ -7,10 +7,10 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Handler
 import android.os.Looper
-import local.shenglin.core.Crypto
 import org.json.JSONObject
 import uniffi.shenglin_core.AudioRequest
 import uniffi.shenglin_core.CoreException
+import uniffi.shenglin_core.serviceName
 import java.io.Closeable
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -108,7 +108,7 @@ internal class PeerAudioServer(
         private val clients = ConcurrentHashMap.newKeySet<SocketChannel>()
         @Volatile private var closed = false
         private var registered = false
-        private val name = "${Crypto.serviceName(peer.key)}-${peer.role}"
+        private val name = "${serviceName(peer.key)}-${peer.role}"
         private val registration = object : NsdManager.RegistrationListener {
             override fun onServiceRegistered(info: NsdServiceInfo) {
                 main.post { if (!closed && info.serviceName != name) fail(context.getString(R.string.audio_name_conflict, context.getString(kind.label))) }

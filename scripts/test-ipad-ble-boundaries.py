@@ -8,7 +8,8 @@ root = Path(__file__).resolve().parents[1]
 server = (root / 'iPad/BLEServer.swift').read_text()
 protocol = (root / 'Shared/Protocol.swift').read_text()
 callbacks = server[server.index('    func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveRead'):server.index('    private func expirePeerRequests()')]
-assembler = protocol[protocol.index('public enum BLEAttributeWrite'):protocol.index('public enum Authentication')]
+start = protocol.index('public enum BLEAttributeWrite')
+assembler = protocol[start:protocol.index('\n}\n', start) + 3]
 source = r'''import Foundation
 typealias CBUUID = String
 enum ATTResult { case success, readNotPermitted, invalidOffset, invalidAttributeValueLength, unlikelyError }

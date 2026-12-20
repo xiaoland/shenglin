@@ -3,6 +3,18 @@ import ShenglinCore
 import XCTest
 
 final class PairingTests: XCTestCase {
+    func testPairingFrameAndHandshakeErrorsUsePairingMessages() {
+        for invalid in [Data([0xff]), Data("{}".utf8)] {
+            XCTAssertThrowsError(try PairingFrame(wire: invalid)) {
+                XCTAssertEqual($0 as? PairingError, .invalidMessage)
+                XCTAssertEqual($0.localizedDescription, L("Invalid pairing message"))
+            }
+        }
+        XCTAssertThrowsError(try PairingInitiator(code: "12x456", initiatorName: "Mac")) {
+            XCTAssertEqual($0.localizedDescription, L("Incorrect code or modified pairing message"))
+        }
+    }
+
     func testPeerRecordKeepsIdentityAndRoleIndependentOfPlatform() throws {
         let key = Data(repeating: 7, count: 32)
         let initiator = try PairedPeer(key: key, name: "  测试 iPad  ", platform: .ipad,

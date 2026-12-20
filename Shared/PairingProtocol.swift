@@ -14,7 +14,7 @@ public extension RustPairingFrame {
                   proof: proof, pairingMode: pairingMode, platform: platform?.rawValue)
     }
 
-    init(wire: Data) throws { self = try decodePairing(json: wireText(wire)) }
+    init(wire: Data) throws { self = try pairingCall { try decodePairing(json: wireText(wire)) } }
     var wire: Data { Data(encodePairing(value: self).utf8) }
 }
 
@@ -158,33 +158,33 @@ public extension RustNameClaim {
     func valid(key: Data) -> Bool { validName(claim: self, key: key) }
 }
 
-public enum PairingError: Error, Equatable, LocalizedError {
-    case invalidMessage, wrongSession, wrongCode, expired, wrongStep, cryptoFailed
+// The same core errors can also describe audio failures. Only pairing operations
+// should present them as a pairing problem.
+public struct PairingError: Equatable, LocalizedError {
+    fileprivate let cause: CoreError
+
+    public static let invalidMessage = Self(cause: .InvalidMessage)
+    public static let wrongSession = Self(cause: .WrongSession)
+    public static let wrongCode = Self(cause: .WrongCode)
+    public static let expired = Self(cause: .Expired)
+    public static let wrongStep = Self(cause: .WrongStep)
+    public static let cryptoFailed = Self(cause: .CryptoFailed)
 
     public var errorDescription: String? {
-        switch self {
-        case .invalidMessage: L("Invalid pairing message")
-        case .wrongSession: L("Pairing sessions do not match")
-        case .wrongCode: L("Incorrect code or modified pairing message")
-        case .expired: L("Pairing expired")
-        case .wrongStep: L("Unexpected pairing step")
-        case .cryptoFailed: L("Secure pairing failed")
+        switch cause {
+        case .InvalidMessage: L("Invalid pairing message")
+        case .WrongSession: L("Pairing sessions do not match")
+        case .WrongCode: L("Incorrect code or modified pairing message")
+        case .Expired: L("Pairing expired")
+        case .WrongStep: L("Unexpected pairing step")
+        case .CryptoFailed: L("Secure pairing failed")
         }
     }
 }
 
 private func pairingCall<T>(_ operation: () throws -> T) throws -> T {
     do { return try operation() }
-    catch let error as CoreError {
-        switch error {
-        case .InvalidMessage: throw PairingError.invalidMessage
-        case .WrongSession: throw PairingError.wrongSession
-        case .WrongCode: throw PairingError.wrongCode
-        case .Expired: throw PairingError.expired
-        case .WrongStep: throw PairingError.wrongStep
-        case .CryptoFailed: throw PairingError.cryptoFailed
-        }
-    }
+    catch let error as CoreError { throw PairingError(cause: error) }
 }
 
 public enum PairingCode {

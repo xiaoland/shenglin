@@ -154,7 +154,7 @@ enum VolumeResult: String {
             if previous != nil { snapshot = nil }
             return .preservedManualOrRoute
         }
-        guard let wanted = VolumePolicy.target(current: now, configured: target) else {
+        guard let wanted = volumeTarget(current: now, configured: target) else {
             if previous != nil { return .alreadyQuiet }
             roundBaseline = QuietSnapshot(original: now, applied: now, route: route)
             return .alreadyBelowTarget

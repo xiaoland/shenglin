@@ -19,8 +19,6 @@ import android.util.Log
 import local.shenglin.SecureStore
 import local.shenglin.ble.BleProtocol
 import local.shenglin.ble.BlePeers
-import local.shenglin.core.Crypto
-import local.shenglin.core.Pairing
 import local.shenglin.core.acceptPersisted
 import local.shenglin.core.removePeer
 import uniffi.shenglin_core.*
@@ -38,6 +36,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.nio.charset.StandardCharsets
 import java.util.ArrayDeque
+import java.util.Base64
 import java.util.Collections
 import java.util.Comparator
 import java.util.HashMap
@@ -98,7 +97,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
     private var resolveTimeout: Runnable? = null
     private var pairRegistration: NsdManager.RegistrationListener? = null
     private var pairServer: ServerSocket? = null
-    private var pairInitiator: Pairing.Initiator? = null
+    private var pairInitiator: RustPairingInitiator? = null
     private var pairSocket: Socket? = null
     @Volatile private var pairing: PairingState = PairingState.Idle
     private var pairAttempts = 0
@@ -243,7 +242,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
             bind(java.net.InetSocketAddress(lanAddress, 0))
         }
         val deadline = SystemClock.elapsedRealtime() + PAIR_WINDOW_MS
-        pairing = PairingState.Waiting(Pairing.generateCode(), deadline)
+        pairing = PairingState.Waiting(pairingCode(), deadline)
         pairAttempts = 0
         pairServer = server
         val requestedServiceName = cleanName(deviceName, "Android", 63)
@@ -284,7 +283,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
         if (code == null || !Regex("[0-9]{6}").matches(code)) { postStatus(context.getString(R.string.enter_code), isError = true); return@runMain }
         if (pairing is PairingState.Active) stopPairing(context.getString(R.string.switching_device))
         try {
-            val handshake = Pairing.Initiator(code, deviceName, nowSeconds())
+            val handshake = RustPairingInitiator(code, deviceName, "android", pairingTime())
             pairInitiator = handshake
             pairing = PairingState.Verifying(SystemClock.elapsedRealtime() + HANDSHAKE_MS)
             val network = checkNotNull(lanNetwork)
@@ -661,13 +660,13 @@ class PeerTransport(private val context: Context, private val listener: Listener
             val start = decodePairing(readFrame(socket.getInputStream()))
             if (start.version != 4 || start.kind != PairingKind.START || start.platform !in platforms) throw IOException(context.getString(R.string.only_v4))
             if (pairingSnapshot() !== window) throw IOException(context.getString(R.string.window_closed))
-            val pending = Pairing.Responder(start, window.code, deviceName, nowSeconds()).use { responder ->
+            val pending = RustPairingResponder(start, window.code, deviceName, "Android", "android", pairingTime()).use { responder ->
                 writeFrame(socket.getOutputStream(), encodePairing(responder.offerFrame()))
                 val confirm = decodePairing(readFrame(socket.getInputStream()))
-                val finish = responder.receiveConfirm(confirm, nowSeconds())
+                val finish = responder.receiveConfirm(confirm, pairingTime())
                 val key = responder.confirmedKey() ?: throw IOException(context.getString(R.string.key_failed))
-                val name = responder.peerName ?: throw IOException(context.getString(R.string.no_pair_name))
-                val platform = responder.peerPlatform ?: throw IOException(context.getString(R.string.no_pair_platform))
+                val name = start.name ?: throw IOException(context.getString(R.string.no_pair_name))
+                val platform = responder.peerPlatform() ?: throw IOException(context.getString(R.string.no_pair_platform))
                 writeFrame(socket.getOutputStream(), encodePairing(finish))
                 PeerRecord(key, name, platform, "responder")
             }
@@ -680,17 +679,17 @@ class PeerTransport(private val context: Context, private val listener: Listener
         }
     }
 
-    private fun pairClient(socket: Socket, session: Pairing.Initiator) {
+    private fun pairClient(socket: Socket, session: RustPairingInitiator) {
         try {
             socket.soTimeout = HANDSHAKE_MS.toInt()
             writeFrame(socket.getOutputStream(), encodePairing(session.startFrame()))
             val offer = decodePairing(readFrame(socket.getInputStream()))
-            val confirm = session.receiveOffer(offer, nowSeconds())
+            val confirm = session.receiveOffer(offer, pairingTime())
             writeFrame(socket.getOutputStream(), encodePairing(confirm))
             val finish = decodePairing(readFrame(socket.getInputStream()))
-            val key = session.receiveFinish(finish, nowSeconds())
-            val peerName = session.peerName ?: throw IOException(context.getString(R.string.no_pair_name))
-            val peerPlatform = session.peerPlatform ?: throw IOException(context.getString(R.string.no_pair_platform))
+            val key = session.receiveFinish(finish, pairingTime())
+            val peerName = session.peerName() ?: throw IOException(context.getString(R.string.no_pair_name))
+            val peerPlatform = session.peerPlatform() ?: throw IOException(context.getString(R.string.no_pair_platform))
             val pending = PeerRecord(key, peerName, peerPlatform, "initiator")
             main.post { if (pairSocket === socket) installPending(pending) }
         } catch (error: Exception) {
@@ -877,7 +876,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
         val array = root.optJSONArray("peers")
         if (array != null) for (index in 0 until array.length()) {
             val item = array.getJSONObject(index)
-            val key = Crypto.decode(item.getString("key"))
+            val key = Base64.getDecoder().decode(item.getString("key"))
             val role = item.getString("role")
             val platform = item.getString("platform")
             if (key.size != 32 || role !in setOf("initiator", "responder") || platform !in platforms) throw JSONException(context.getString(R.string.invalid_record))
@@ -910,7 +909,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
         peers.values.forEach { peer ->
             array.put(JSONObject()
                 .put("id", peer.id).put("name", peer.name).put("platform", peer.platform)
-                .put("role", peer.localRole).put("key", Crypto.base64(peer.key))
+                .put("role", peer.localRole).put("key", Base64.getEncoder().encodeToString(peer.key))
                 .put("pending", peer.pending).put("pendingExpiresAtMillis", peer.pendingExpiresAtMillis)
                 .put("microphoneShared", AudioKind.MICROPHONE in peer.shared)
                 .put("speakerShared", AudioKind.SPEAKER in peer.shared)
@@ -934,6 +933,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
 
     private fun saveQuietly() { if (peers.isNotEmpty()) persist() }
     private fun close(closeable: Closeable?) { try { closeable?.close() } catch (_: IOException) { } }
+    private fun pairingTime() = nowSeconds().toDouble()
     private fun nowSeconds() = System.currentTimeMillis() / 1000L
     private fun remoteRole(role: String) = if (role == "initiator") "responder" else "initiator"
 
@@ -951,7 +951,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
         return result.ifEmpty { fallback }
     }
 
-    private fun fingerprint(key: ByteArray): String = Crypto.sha256(key).take(8).joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and 255) }
+    private fun fingerprint(key: ByteArray): String = sha256(key).take(8).joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and 255) }
 
     private fun readFrame(input: InputStream): String {
         val bytes = ByteArrayOutputStream()
@@ -1006,7 +1006,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
         class Discovery(query: NsdServiceInfo, val listener: NsdManager.DiscoveryListener,
                         val addresses: Set<InetAddress>, val port: Int) : ResolveRequest(query)
         sealed class Dial(query: NsdServiceInfo, val network: Network) : ResolveRequest(query)
-        class Pair(query: NsdServiceInfo, network: Network, val initiator: Pairing.Initiator) : Dial(query, network)
+        class Pair(query: NsdServiceInfo, network: Network, val initiator: RustPairingInitiator) : Dial(query, network)
         class Link(query: NsdServiceInfo, val link: StateLink) : Dial(query, link.network)
     }
 
@@ -1022,6 +1022,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
 
     // Only the main thread changes phases. Workers post results with the original socket.
     private inner class StateLink(val peer: PeerRecord, val network: Network, val address: InetAddress) {
+        private val stateServiceName = serviceName(peer.key)
         private val listens = peer.localRole == "initiator"
         private val medium = lanMedium
         private val writer = Executors.newSingleThreadExecutor { task -> Thread(task, "shenglin-peer-writer").apply { isDaemon = true } }
@@ -1067,7 +1068,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
             listener.reuseAddress = true
             listener.bind(java.net.InetSocketAddress(address, 0))
             val info = NsdServiceInfo().apply {
-                serviceName = Crypto.serviceName(peer.key)
+                serviceName = stateServiceName
                 serviceType = STATE_TYPE
                 port = listener.localPort
             }
@@ -1092,7 +1093,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
             val discovery = object : NsdManager.DiscoveryListener {
                 override fun onDiscoveryStarted(serviceType: String) = Unit
                 override fun onServiceFound(info: NsdServiceInfo) {
-                    if (info.serviceType == STATE_TYPE && info.serviceName == Crypto.serviceName(peer.key)) {
+                    if (info.serviceType == STATE_TYPE && info.serviceName == stateServiceName) {
                         main.post {
                             if (phase != LinkPhase.Waiting) return@post
                             phase = LinkPhase.Connecting

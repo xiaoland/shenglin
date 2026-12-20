@@ -12,7 +12,8 @@ import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Locale;
-import local.shenglin.core.Pairing;
+import uniffi.shenglin_core.RustPairingInitiator;
+import uniffi.shenglin_core.RustPairingResponder;
 import uniffi.shenglin_core.CoreException;
 
 /** Runs on an installed APK, including the real Rust UniFFI library and Android Keystore. */
@@ -66,8 +67,8 @@ public final class RuntimeChecks extends Instrumentation {
             File backup = new File(primary.getPath() + ".bak");
             require(primary.renameTo(backup), "simulate interrupted legacy AtomicFile write");
             require(Arrays.equals(data, new SecureStore(isolated).read()), "AtomicFile backup recovery");
-            try (Pairing.Initiator initiator = new Pairing.Initiator("123456", "安卓甲", 100);
-                 Pairing.Responder responder = new Pairing.Responder(initiator.startFrame(), "123456", "安卓乙", 100)) {
+            try (var initiator = new RustPairingInitiator("123456", "安卓甲", "android", 100);
+                 var responder = new RustPairingResponder(initiator.startFrame(), "123456", "安卓乙", "Android", "android", 100)) {
                 var confirm = initiator.receiveOffer(responder.offerFrame(), 101);
                 var finish = responder.receiveConfirm(confirm, 102);
                 require(Arrays.equals(initiator.receiveFinish(finish, 103), responder.confirmedKey()), "native SPAKE2 round trip");

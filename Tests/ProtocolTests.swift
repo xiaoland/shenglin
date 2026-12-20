@@ -75,11 +75,11 @@ final class ProtocolTests: XCTestCase {
     }
 
     func testIPadRemoteDuckingYieldsToLocalInputUnknownAndManualTakeover() {
-        XCTAssertTrue(VolumePolicy.remoteDuckingAllowed(hasDemand: true, localRecording: false, manual: false))
-        XCTAssertFalse(VolumePolicy.remoteDuckingAllowed(hasDemand: true, localRecording: true, manual: false))
-        XCTAssertFalse(VolumePolicy.remoteDuckingAllowed(hasDemand: true, localRecording: nil, manual: false))
-        XCTAssertFalse(VolumePolicy.remoteDuckingAllowed(hasDemand: true, localRecording: false, manual: true))
-        XCTAssertFalse(VolumePolicy.remoteDuckingAllowed(hasDemand: false, localRecording: false, manual: false))
+        XCTAssertTrue(remoteDuckingAllowed(hasDemand: true, localRecording: false, manual: false))
+        XCTAssertFalse(remoteDuckingAllowed(hasDemand: true, localRecording: true, manual: false))
+        XCTAssertFalse(remoteDuckingAllowed(hasDemand: true, localRecording: nil, manual: false))
+        XCTAssertFalse(remoteDuckingAllowed(hasDemand: true, localRecording: false, manual: true))
+        XCTAssertFalse(remoteDuckingAllowed(hasDemand: false, localRecording: false, manual: false))
     }
 
     func testLocalAndRemoteQuietDemandKeepsTheLowerOutputTarget() {
@@ -303,8 +303,8 @@ final class ProtocolTests: XCTestCase {
     }
 
     func testVolumeRestoration() {
-        XCTAssertEqual(VolumePolicy.target(current: 0.5, configured: 0.1), 0.1)
-        XCTAssertNil(VolumePolicy.target(current: 0.05, configured: 0.1))
+        XCTAssertEqual(volumeTarget(current: 0.5, configured: 0.1), 0.1)
+        XCTAssertNil(volumeTarget(current: 0.05, configured: 0.1))
         let saved = QuietSnapshot(original: 0.5, applied: 0.1, route: "speaker")
         XCTAssertEqual(VolumePolicy.restore(current: 0.1, route: "speaker", snapshot: saved), 0.5)
         XCTAssertNil(VolumePolicy.restore(current: 0.3, route: "speaker", snapshot: saved))
