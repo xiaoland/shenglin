@@ -180,17 +180,25 @@ struct PairedPeerDisplay: Identifiable, Equatable {
 
     func setMicrophoneEnabled(_ value: Bool) { microphone.setEnabled(value) }
 
-    func setShared(_ kind: PeerAudioKind, id: String, shared: Bool) {
+    func change(_ setting: PairingStore.Setting, for id: String) {
         guard let peer = pairedPeers.first(where: { sourceID(for: $0.key) == id }) else { return }
         do {
-            pairedPeers = try PairingStore.setShared(kind, key: peer.key, shared: shared)
-            let service = kind == .microphone ? microphone : speaker
-            service.update(peers: pairedPeers)
+            let saved = try PairingStore.change(setting, for: peer.key)
+            pairedPeers = saved.peers
+            switch setting {
+            case .remoteDucking(let allowed): controlLinks[id]?.receiving = allowed
+            case .share(let kind, _):
+                (kind == .microphone ? microphone : speaker).update(peers: pairedPeers)
+            }
             refreshDisplays()
             peerRemovalError = nil
         } catch {
-            peerRemovalError = kind == .microphone ? L("Could not save microphone access: %@", error.localizedDescription)
-                : L("Could not save speaker access. %@", error.localizedDescription)
+            let message = error.localizedDescription
+            peerRemovalError = switch setting {
+            case .remoteDucking: L("Could not save device settings. %@", message)
+            case .share(.microphone, _): L("Could not save microphone access: %@", message)
+            case .share(.speaker, _): L("Could not save speaker access. %@", message)
+            }
         }
     }
 
@@ -994,16 +1002,6 @@ struct PairedPeerDisplay: Identifiable, Equatable {
 }
 
 extension BLEServer {
-    func setRemoteDucking(_ id: String, enabled: Bool) {
-        guard let peer = pairedPeers.first(where: { sourceID(for: $0.key) == id }) else { return }
-        do {
-            pairedPeers = try PairingStore.setRemoteDucking(peer.key, enabled: enabled)
-            controlLinks[id]?.receiving = enabled
-            refreshDisplays()
-            peerRemovalError = nil
-        } catch { peerRemovalError = L("Could not save device settings. %@", error.localizedDescription) }
-    }
-
     private func clearRemoteDemand(_ id: String) {
         let source = DirectCoordination.source(id)
         guard peerLedger.records[source]?.validUntil != nil else { return }

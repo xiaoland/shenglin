@@ -52,7 +52,11 @@ PairingStore.failedWrite = "pendingMacPeersV3"
 try PairingStore.promoteWiFi(wifi.key)
 try check(PairingStore.pendingWiFi().map(\.key) == [other.key], "stale cleanup cannot hide other peers")
 let address = try DirectAudioAddress(host: "studio.example.net")
-try PairingStore.setAudioAddress(address, for: wifi.key)
+try PairingStore.change(.address(address), for: wifi.key)
+do {
+    try PairingStore.change(.remoteDucking(true), for: wifi.key)
+    preconditionFailure("Android cannot be granted direct coordination")
+} catch PairingError.invalidMessage {}
 try PairingStore.updateName(wifi.key, name: "Renamed")
 try check(PairingStore.peers().first?.audioAddress == address, "renaming must preserve the audio address")
 try PairingStore.promoteWiFi(wifi.key)
@@ -60,7 +64,7 @@ try check(PairingStore.peers().first?.name == "Renamed", "duplicate promotion mu
 try expectWriteFailure { try PairingStore.removePeer(wifi.key) }
 try check(PairingStore.peers().map(\.key) == [wifi.key], "failed revocation must preserve the saved key")
 PairingStore.failedWrite = nil
-try PairingStore.setAudioAddress(nil, for: wifi.key)
+try PairingStore.change(.address(nil), for: wifi.key)
 try check(PairingStore.peers().first?.audioAddress == nil, "clearing the address must keep the peer")
 try PairingStore.removePeer(wifi.key)
 try check(PairingStore.peers().isEmpty && PairingStore.pendingWiFi().map(\.key) == [other.key],
@@ -73,9 +77,9 @@ try check(PairingStore.peers().map(\.key) == [legacy], "iPad promotion commits b
 let learned = DeviceRoute(host: "192.0.2.10", port: 42469, audioPort: 42470)!
 try PairingStore.rememberRoute(learned, for: legacy)
 try check(PairingStore.peers().first?.effectiveAudioAddress?.host == learned.host, "use authenticated discovery")
-try PairingStore.setAudioAddress(address, for: legacy)
+try PairingStore.change(.address(address), for: legacy)
 try check(PairingStore.peers().first?.effectiveAudioAddress == address, "manual port mapping takes precedence")
-try PairingStore.setAudioAddress(nil, for: legacy)
+try PairingStore.change(.address(nil), for: legacy)
 try check(PairingStore.peers().first?.discoveredRoute == learned, "restore discovery after removing manual address")
 try check(PairingStore.pending(excluding: PairingStore.peers()) == nil,
           "startup must not restore a promoted iPad as pending")
@@ -101,14 +105,30 @@ PairingStore.values["ShenglinPendingPeerV3"] = try JSONSerialization.data(withJS
 let saved = try PairingStore.promotePending(mac)
 check(saved.first?.platform == .mac && saved.first?.localRole == .responder, "legacy iPad pairing")
 check(PairingStore.values["ShenglinPairedPeersV3"] != nil, "iPad account")
-_ = try PairingStore.setShared(.speaker, key: mac, shared: true)
+_ = try PairingStore.change(.share(.speaker, true), for: mac)
 try PairingStore.stageWiFi(wifi)
 try PairingStore.promoteWiFi(wifi.key)
 do {
-    _ = try PairingStore.setShared(.speaker, key: wifi.key, shared: true)
+    _ = try PairingStore.change(.share(.speaker, true), for: wifi.key)
     preconditionFailure("Android cannot request Mac speaker access")
 } catch PairingError.invalidMessage {}
-_ = try PairingStore.setShared(.microphone, key: wifi.key, shared: true)
+_ = try PairingStore.change(.share(.microphone, true), for: wifi.key)
+do {
+    try PairingStore.change(.remoteDucking(true), for: wifi.key)
+    preconditionFailure("Only a Mac can request remote ducking")
+} catch PairingError.invalidMessage {}
+let paired = saved[0]
+check(paired.directControlPort == DirectAudioAddress.firstControlPort && paired.directAudioPort == DirectAudioAddress.firstPort,
+      "pairing assigns both ports")
+check(paired.remoteDucking == nil && paired.microphoneShared == nil && paired.speakerShared == nil, "no implicit grants")
+try PairingStore.change(.remoteDucking(true), for: mac)
+PairingStore.failedWrite = "ShenglinPairedPeersV3"
+try expectWriteFailure { try PairingStore.change(.remoteDucking(false), for: mac) }
+PairingStore.failedWrite = nil
+let revoked = try PairingStore.change(.share(.microphone, false), for: mac).peer
+check(revoked.directControlPort == paired.directControlPort && revoked.remoteDucking == true &&
+      revoked.directAudioPort == paired.directAudioPort && revoked.speakerShared == true,
+      "failed writes and unrelated revocation preserve other grants")
 let remaining = try PairingStore.removePeer(wifi.key)
 check(remaining.count == 1 && remaining[0].speakerShared == true, "unrelated grants must survive removal")
 print("iPad 配对存储通过：旧记录、逐设备授权和单设备撤销。")

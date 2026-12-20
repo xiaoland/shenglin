@@ -1503,8 +1503,7 @@ extension AppModel {
 
     func setDirectAddress(_ address: DirectAudioAddress?, for id: String) throws {
         guard let session = sessions[id], !session.pending else { throw audioFailure(L("Device has been unpaired")) }
-        try PairingStore.setAudioAddress(address, for: session.peer.key)
-        session.peer.audioAddress = address
+        session.peer = try PairingStore.change(.address(address), for: session.peer.key).peer
         configureDirect(session)
         refreshDisplays()
     }
@@ -1512,8 +1511,7 @@ extension AppModel {
     func setRemoteDucking(_ allowed: Bool, for id: String) {
         guard let session = sessions[id], !session.pending else { return }
         do {
-            try PairingStore.setRemoteDucking(allowed, for: session.peer.key)
-            session.peer.remoteDucking = allowed
+            session.peer = try PairingStore.change(.remoteDucking(allowed), for: session.peer.key).peer
             session.control?.receiving = allowed
             refreshDisplays()
         } catch { errorMessage = L("Could not save remote coordination. %@", error.localizedDescription) }

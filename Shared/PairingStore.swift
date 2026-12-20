@@ -162,43 +162,40 @@ public enum PairingStore {
         try store(records, peersAccount)
     }
 
-    static func setAudioAddress(_ address: DirectAudioAddress?, for key: Data) throws {
-        var records = try peers()
-        guard let index = records.firstIndex(where: { $0.key == key && $0.platform != .mac }) else {
-            throw PairingError.invalidMessage
-        }
-        records[index].audioAddress = address
-        try store(records, peersAccount)
+    enum Setting {
+        case remoteDucking(Bool)
+        #if os(macOS)
+        case address(DirectAudioAddress?)
+        #else
+        case share(PeerAudioKind, Bool)
+        #endif
     }
 
-    static func setRemoteDucking(_ enabled: Bool, for key: Data) throws {
-        var records = try peers()
-        guard let index = records.firstIndex(where: { $0.key == key && $0.platform == .ipad }) else {
-            throw PairingError.invalidMessage
-        }
-        records[index].remoteDucking = enabled
-        try store(records, peersAccount)
-    }
-
-    static func setRemoteDucking(_ key: Data, enabled: Bool) throws -> [PairedPeer] {
-        var peers = try peers()
-        guard let i = peers.firstIndex(where: { $0.key == key && $0.platform == .mac }) else { throw PairingError.invalidMessage }
-        peers[i].remoteDucking = enabled
-        try store(peers, peersAccount)
-        return peers
-    }
-
-    static func setShared(_ kind: PeerAudioKind, key: Data, shared: Bool) throws -> [PairedPeer] {
+    // Return the committed record and its snapshot together. A failed write must
+    // never change the permissions of a running listener.
+    @discardableResult static func change(_ setting: Setting, for key: Data) throws -> (peer: PairedPeer, peers: [PairedPeer]) {
         var saved = try peers()
         guard let index = saved.firstIndex(where: { $0.key == key }) else { throw PairingError.invalidMessage }
-        switch kind {
-        case .microphone: saved[index].microphoneShared = shared
-        case .speaker:
-            guard saved[index].platform == .mac else { throw PairingError.invalidMessage }
-            saved[index].speakerShared = shared
+        var peer = saved[index]
+        switch setting {
+        case .remoteDucking(let enabled):
+            guard peer.platform == blePlatform else { throw PairingError.invalidMessage }
+            peer.remoteDucking = enabled
+        #if os(macOS)
+        case .address(let address):
+            guard peer.platform != .mac else { throw PairingError.invalidMessage }
+            peer.audioAddress = address
+        #else
+        case .share(.microphone, let enabled):
+            peer.microphoneShared = enabled
+        case .share(.speaker, let enabled):
+            guard peer.platform == .mac else { throw PairingError.invalidMessage }
+            peer.speakerShared = enabled
+        #endif
         }
+        saved[index] = peer
         try store(saved, peersAccount)
-        return saved
+        return (peer, saved)
     }
 
     private static func query(_ account: String) -> [String: Any] {
