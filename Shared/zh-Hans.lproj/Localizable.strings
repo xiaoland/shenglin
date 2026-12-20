@@ -175,6 +175,7 @@
 "Could not activate new pairing: %@" = "无法激活新配对：%@";
 "Could not adjust volume on %@" = "%@ 音量操作失败";
 "Could not allocate microphone buffer" = "无法分配麦克风缓冲";
+"Could not create playback format" = "无法创建播放格式";
 "Could not allocate playback buffer" = "无法分配播放缓冲";
 "Could not cancel pending pairing: %@" = "无法取消待激活配对：%@";
 "Could not change login settings: %@" = "无法更改登录启动：%@";

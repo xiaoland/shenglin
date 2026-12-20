@@ -70,7 +70,7 @@ import Foundation
     }
 
     func start() throws {
-        guard let format = Self.format else { throw audioFailure(L("Invalid speaker audio packet format")) }
+        guard let format = Self.format else { throw audioFailure(L("Could not create playback format")) }
         try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
         try session.setActive(true)
         activated = true

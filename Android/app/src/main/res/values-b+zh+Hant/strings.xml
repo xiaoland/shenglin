@@ -1,6 +1,4 @@
 <resources>
-    <string name="ack_invalid">確認簽署或版本無效</string>
-    <string name="ack_unverified">未認證確認</string>
     <string name="action_failed">暫時無法完成</string>
     <string name="activity_description">連線、錄音與最近一次音量操作</string>
     <string name="activity_details">執行狀態</string>
@@ -32,7 +30,6 @@
     <string name="back">返回</string>
     <string name="back_to_devices">返回裝置列表</string>
     <string name="ble_device_unavailable">BLE 配對裝置不可用</string>
-    <string name="ble_invalid_length">藍牙訊息長度無效</string>
     <string name="ble_permission">藍牙權限不可用</string>
     <string name="ble_processing_failed">藍牙訊息處理失敗：%1$s</string>
     <string name="ble_publish_failed">藍牙狀態釋出失敗：%1$s</string>
@@ -91,7 +88,6 @@
     <string name="home">首頁</string>
     <string name="idle">本機空閒</string>
     <string name="input_changed">輸入路由已變化，採集已中止</string>
-    <string name="invalid_challenge">無效挑戰</string>
     <string name="invalid_id">裝置識別碼無效</string>
     <string name="invalid_message">裝置訊息無效</string>
     <string name="invalid_record">配對記錄無效</string>
@@ -99,10 +95,8 @@
     <string name="keep">保留</string>
     <string name="kept_selection">保留你手動調整的音量或輸出裝置</string>
     <string name="key_failed">無法產生配對金鑰</string>
-    <string name="lan_auth_failed">區域網路身分驗證失敗</string>
     <string name="lan_disconnected">區域網路已斷開</string>
     <string name="lan_listen_failed">無法監聽區域網路狀態連線：%1$s</string>
-    <string name="lan_pairing_canceled">區域網路已斷開，配對已取消</string>
     <string name="lan_register_failed">區域網路狀態服務註冊失敗：%1$d</string>
     <string name="lan_verified">區域網路已認證</string>
     <string name="language">語言</string>
@@ -119,9 +113,7 @@
     <string name="microphone_error">麥克風：%1$s</string>
     <string name="microphone_sharing">麥克風分享</string>
     <string name="mono_unsupported">裝置不支援 48 kHz 單聲道採集</string>
-    <string name="name_invalid">裝置名稱簽署無效</string>
     <string name="name_length">請輸入 1–40 個字元</string>
-    <string name="name_unverified">未認證名稱</string>
     <string name="name_visible">其他裝置將看到此名稱</string>
     <string name="nearby_device">附近裝置</string>
     <string name="network">網路範圍</string>
@@ -164,7 +156,6 @@
     <string name="pending_save_failed">無法儲存待確認裝置，配對未完成</string>
     <string name="permissions">權限</string>
     <string name="playback_denied">系統未允許播放音訊</string>
-    <string name="playback_failed">播放失敗</string>
     <string name="playback_stopped">遠端播放緩衝已滿或接收已停止</string>
     <string name="playing_from">正在播放來自 %1$s 的音訊</string>
     <string name="proximity">空間條件</string>
@@ -217,9 +208,7 @@
     <string name="speaker_error">揚聲器：%1$s</string>
     <string name="speaker_save_failed">無法儲存揚聲器授權</string>
     <string name="startup_failed">啟動失敗：%1$s</string>
-    <string name="status_invalid">裝置狀態簽署無效</string>
     <string name="status_save_failed">無法儲存狀態版本</string>
-    <string name="status_unverified">狀態鏈路尚未驗證</string>
     <string name="stereo_unsupported">裝置不支援 48 kHz 立體聲播放</string>
     <string name="stop_receiving">停止接收</string>
     <string name="stop_sharing">停止分享</string>
@@ -234,14 +223,12 @@
     <string name="unknown_network">未知網路條件</string>
     <string name="unknown_protected">未知，保護本機輸出</string>
     <string name="unknown_route">目前媒體輸出路由無法確認，暫不調整音量</string>
-    <string name="unknown_status">未知狀態訊息：%1$s</string>
     <string name="unpair">取消配對</string>
     <string name="unpair_name">取消與「%1$s」的配對？</string>
     <string name="unpair_warning">將停止與這台裝置協同，並撤銷麥克風分享授權。再次連線需要重新驗證配對碼。</string>
     <string name="unpaired_name">已取消與「%1$s」的配對</string>
     <string name="unsupported_mic_request">不支援的麥克風請求</string>
     <string name="unsupported_speaker_request">不支援的揚聲器請求</string>
-    <string name="unverified_status">未認證狀態</string>
     <string name="use_as_speaker">用作遠端揚聲器</string>
     <string name="verification_failed">配對驗證失敗：%1$s</string>
     <string name="verified_both">已完成雙向安全認證</string>
@@ -262,7 +249,6 @@
     <string name="waiting_proximity">等待空間條件</string>
     <string name="when_others_record">其他裝置錄音時</string>
     <string name="window_closed">配對視窗已結束</string>
-    <string name="window_unavailable">配對視窗不可用</string>
     <string name="wired_allowed">允許 Wi-Fi 或網路線連線</string>
     <string name="within_limit">媒體音量已符合目標</string>
     <string name="wrong_code">驗證碼錯誤或配對訊息已遭修改</string>

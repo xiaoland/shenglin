@@ -44,7 +44,10 @@ final class DirectAudioTests: XCTestCase {
                 try wire.accept(candidate, peer: receiver, direct: true)
                 if wrongKey || !allowed { XCTFail("未授权的直连完成认证"); return }
                 try server(wire)
-            } catch { if allowed && !wrongKey { XCTFail(error.localizedDescription) } }
+            } catch {
+                if wrongKey { XCTAssertEqual(error.localizedDescription, L("%@ authentication failed", kind.label)) }
+                else if allowed { XCTFail(error.localizedDescription) }
+            }
         }
         listener.start(queue: .global())
         XCTAssertEqual(ready.wait(timeout: .now() + 3), .success)
@@ -85,8 +88,10 @@ final class DirectAudioTests: XCTestCase {
         } client: { peer in
             XCTAssertFalse(try PeerAudioConnection(kind: .speaker).probe(peer: peer).volume)
         }
-        try exchange(kind: .speaker, wrongKey: true) { _ in XCTFail() } client: { peer in
-            XCTAssertThrowsError(try PeerAudioConnection(kind: .speaker).probe(peer: peer))
+        for kind in [PeerAudioKind.microphone, .speaker] {
+            try exchange(kind: kind, wrongKey: true) { _ in XCTFail() } client: { peer in
+                XCTAssertThrowsError(try PeerAudioConnection(kind: kind).probe(peer: peer))
+            }
         }
     }
 

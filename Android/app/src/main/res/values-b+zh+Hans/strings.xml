@@ -1,6 +1,4 @@
 <resources>
-    <string name="ack_invalid">确认签名或版本无效</string>
-    <string name="ack_unverified">未认证确认</string>
     <string name="action_failed">暂时无法完成</string>
     <string name="activity_description">连接、录音与最近一次音量操作</string>
     <string name="activity_details">运行详情</string>
@@ -32,7 +30,6 @@
     <string name="back">返回</string>
     <string name="back_to_devices">返回设备列表</string>
     <string name="ble_device_unavailable">BLE 配对设备不可用</string>
-    <string name="ble_invalid_length">蓝牙消息长度无效</string>
     <string name="ble_permission">蓝牙权限不可用</string>
     <string name="ble_processing_failed">蓝牙消息处理失败：%1$s</string>
     <string name="ble_publish_failed">蓝牙状态发布失败：%1$s</string>
@@ -91,7 +88,6 @@
     <string name="home">首页</string>
     <string name="idle">本机空闲</string>
     <string name="input_changed">输入路由已变化，采集已中止</string>
-    <string name="invalid_challenge">无效挑战</string>
     <string name="invalid_id">设备标识无效</string>
     <string name="invalid_message">设备消息无效</string>
     <string name="invalid_record">配对记录无效</string>
@@ -99,10 +95,8 @@
     <string name="keep">保留</string>
     <string name="kept_selection">保留你手动调整的音量或输出设备</string>
     <string name="key_failed">配对密钥生成失败</string>
-    <string name="lan_auth_failed">局域网身份验证失败</string>
     <string name="lan_disconnected">局域网已断开</string>
     <string name="lan_listen_failed">无法监听局域网状态连接：%1$s</string>
-    <string name="lan_pairing_canceled">局域网已断开，配对已取消</string>
     <string name="lan_register_failed">局域网状态服务注册失败：%1$d</string>
     <string name="lan_verified">局域网已认证</string>
     <string name="language">语言</string>
@@ -119,9 +113,7 @@
     <string name="microphone_error">麦克风：%1$s</string>
     <string name="microphone_sharing">麦克风共享</string>
     <string name="mono_unsupported">设备不支持 48 kHz 单声道采集</string>
-    <string name="name_invalid">设备名称签名无效</string>
     <string name="name_length">请输入 1–40 个字符</string>
-    <string name="name_unverified">未认证名称</string>
     <string name="name_visible">其他设备将看到此名称</string>
     <string name="nearby_device">附近设备</string>
     <string name="network">网络范围</string>
@@ -164,7 +156,6 @@
     <string name="pending_save_failed">无法保存待确认设备，配对未完成</string>
     <string name="permissions">权限</string>
     <string name="playback_denied">系统未允许播放音频</string>
-    <string name="playback_failed">播放失败</string>
     <string name="playback_stopped">远端播放缓冲已满或接收已停止</string>
     <string name="playing_from">正在播放来自 %1$s 的音频</string>
     <string name="proximity">空间条件</string>
@@ -217,9 +208,7 @@
     <string name="speaker_error">扬声器：%1$s</string>
     <string name="speaker_save_failed">无法保存扬声器授权</string>
     <string name="startup_failed">启动失败：%1$s</string>
-    <string name="status_invalid">设备状态签名无效</string>
     <string name="status_save_failed">无法保存状态版本</string>
-    <string name="status_unverified">状态链路尚未验证</string>
     <string name="stereo_unsupported">设备不支持 48 kHz 立体声播放</string>
     <string name="stop_receiving">停止接收</string>
     <string name="stop_sharing">停止共享</string>
@@ -234,14 +223,12 @@
     <string name="unknown_network">未知网络条件</string>
     <string name="unknown_protected">未知，保护本机输出</string>
     <string name="unknown_route">当前媒体输出路由无法确认，暂不调整音量</string>
-    <string name="unknown_status">未知状态消息：%1$s</string>
     <string name="unpair">取消配对</string>
     <string name="unpair_name">取消与「%1$s」的配对？</string>
     <string name="unpair_warning">将停止与这台设备协同，并撤销麦克风共享授权。再次连接需要重新验证配对码。</string>
     <string name="unpaired_name">已取消与“%1$s”的配对</string>
     <string name="unsupported_mic_request">不支持的麦克风请求</string>
     <string name="unsupported_speaker_request">不支持的扬声器请求</string>
-    <string name="unverified_status">未认证状态</string>
     <string name="use_as_speaker">用作远程扬声器</string>
     <string name="verification_failed">配对验证失败：%1$s</string>
     <string name="verified_both">已完成双向安全认证</string>
@@ -262,7 +249,6 @@
     <string name="waiting_proximity">等待空间条件</string>
     <string name="when_others_record">其他设备录音时</string>
     <string name="window_closed">配对窗口已结束</string>
-    <string name="window_unavailable">配对窗口不可用</string>
     <string name="wired_allowed">允许 Wi-Fi 或网线连接</string>
     <string name="within_limit">媒体音量已符合目标</string>
     <string name="wrong_code">验证码错误或配对消息已被修改</string>

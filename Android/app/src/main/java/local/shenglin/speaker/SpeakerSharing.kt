@@ -20,13 +20,12 @@ import java.io.Closeable
 import java.net.InetAddress
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import uniffi.shenglin_core.AudioRequest
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal class SpeakerSharing(private val context: Context, private val changed: () -> Unit) : Closeable {
     private val main = Handler(Looper.getMainLooper())
     private val power = context.getSystemService(PowerManager::class.java)
-    private val server = PeerAudioServer(context, AudioKind.SPEAKER, ::report, ::serve)
+    private val server = PeerAudioServer(context, AudioKind.SPEAKER, ::report) { peer, wire, _ -> serve(peer, wire) }
     private val inUse = AtomicBoolean()
     private var availability = UiMessage(R.string.reception_off)
     private var message = availability
@@ -54,8 +53,7 @@ internal class SpeakerSharing(private val context: Context, private val changed:
         }
     }
 
-    private fun serve(peer: AudioPeer, wire: PeerAudioWire, request: AudioRequest) {
-        require(request == AudioRequest.Play) { context.getString(R.string.unsupported_speaker_request) }
+    private fun serve(peer: AudioPeer, wire: PeerAudioWire) {
         check(inUse.compareAndSet(false, true)) { context.getString(R.string.speaker_busy) }
         try { play(peer, wire) }
         finally {

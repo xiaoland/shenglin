@@ -67,6 +67,11 @@ object AudioRuntimeChecks {
             checkListenerIsolation(test)
             val direct = directAddress(service!!, id, false)
             Client(direct, key).use { mic ->
+                mic.request(JSONObject().put("operation", "play"))
+                check(mic.json().getString("error") == context.getString(R.string.unsupported_mic_request))
+                check(!state().microphoneCapturing)
+            }
+            Client(direct, key).use { mic ->
                 mic.probe()
                 check(!state().microphoneCapturing)
             }
@@ -138,6 +143,11 @@ object AudioRuntimeChecks {
         await { service.state.value.speakerEnabled }
         check(!service.state.value.enabled && !service.state.value.microphoneEnabled)
         val direct = directAddress(service, id, true)
+        Client(direct, key, "speaker").use {
+            it.request(JSONObject().put("operation", "list"))
+            check(it.json().getString("error") == context.getString(R.string.unsupported_speaker_request))
+            check(mediaPlayers() == baseline)
+        }
         Client(direct, key, "speaker").use { it.probe() }
         check(mediaPlayers() == baseline)
         Client(direct, key, "speaker").use { client ->

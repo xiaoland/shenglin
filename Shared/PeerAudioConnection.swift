@@ -344,9 +344,7 @@ public final class PeerAudioConnection: @unchecked Sendable {
         let client: AudioSession
         do { client = try AudioSession.client(service: service, key: peer.key, role: peer.localRole.rawValue, challenge: readLine(timeout: waitingForWake ? 8 : 3)) }
         catch CoreError.InvalidMessage { throw audioFailure(L("Invalid audio protocol version or challenge")) }
-        try writeLine(client.firstLine())
-        _ = try finish(client)
-        session = client
+        try finish(client, service: service)
     }
 
     /// Probe the authorized listener without starting media. Older peers omit volume.
@@ -446,16 +444,23 @@ public final class PeerAudioConnection: @unchecked Sendable {
 
     private func proveIdentity(_ peer: PairedPeer, service: SessionService) throws {
         let server = try AudioSession.server(service: service, key: peer.key, role: peer.localRole.rawValue)
-        try writeLine(server.firstLine())
-        guard let ready = try finish(server) else { throw audioFailure(L("%@ authentication failed", L("Device"))) }
-        try writeLine(ready)
-        session = server
+        try finish(server, service: service)
     }
 
-    private func finish(_ session: AudioSession) throws -> String? {
-        do { return try session.finish(line: readLine()) }
-        catch CoreError.InvalidMessage { throw audioFailure(L("Invalid audio authentication message")) }
-        catch CoreError.CryptoFailed { throw audioFailure(L("%@ authentication failed", L("Device"))) }
+    private func finish(_ handshake: AudioSession, service: SessionService) throws {
+        try writeLine(handshake.firstLine())
+        do {
+            if let reply = try handshake.finish(line: readLine()) { try writeLine(reply) }
+            session = handshake
+        } catch CoreError.InvalidMessage {
+            throw audioFailure(L("Invalid audio authentication message"))
+        } catch CoreError.CryptoFailed {
+            let label = switch service {
+            case .audio(let kind): kind.label
+            case .coordination: L("Device")
+            }
+            throw audioFailure(L("%@ authentication failed", label))
+        }
     }
 
     public func send(_ frame: Data) throws {

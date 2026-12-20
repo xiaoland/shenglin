@@ -10,6 +10,7 @@ import android.os.Looper
 import local.shenglin.core.Crypto
 import org.json.JSONObject
 import uniffi.shenglin_core.AudioRequest
+import uniffi.shenglin_core.CoreException
 import java.io.Closeable
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -78,7 +79,10 @@ internal class PeerAudioServer(
     private fun handle(peer: AudioPeer, channel: SocketChannel) {
         PeerAudioWire(channel, kind).use { wire ->
             wire.authenticate(peer.key, peer.role)
-            val request = wire.request()
+            val request = try { wire.request() } catch (_: CoreException.InvalidMessage) {
+                val error = if (kind == AudioKind.MICROPHONE) R.string.unsupported_mic_request else R.string.unsupported_speaker_request
+                return wire.respond(JSONObject().put("error", context.getString(error)))
+            }
             try {
                 if (request == AudioRequest.Probe) wire.respond(JSONObject().put("available", true))
                 else serve(peer, wire, request)

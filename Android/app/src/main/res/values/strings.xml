@@ -1,6 +1,4 @@
 <resources>
-    <string name="ack_invalid">Invalid acknowledgment signature or version</string>
-    <string name="ack_unverified">Unverified acknowledgment</string>
     <string name="action_failed">Unable to complete action</string>
     <string name="activity_description">Connections, recording and last volume change</string>
     <string name="activity_details">Activity Details</string>
@@ -32,7 +30,6 @@
     <string name="back">Back</string>
     <string name="back_to_devices">Back to devices</string>
     <string name="ble_device_unavailable">Paired BLE device unavailable</string>
-    <string name="ble_invalid_length">Invalid Bluetooth message length</string>
     <string name="ble_permission">Bluetooth permission unavailable</string>
     <string name="ble_processing_failed">Could not process Bluetooth message: %1$s</string>
     <string name="ble_publish_failed">Could not publish Bluetooth status: %1$s</string>
@@ -91,7 +88,6 @@
     <string name="home">Home</string>
     <string name="idle">This device is idle</string>
     <string name="input_changed">Audio input changed. Capture stopped.</string>
-    <string name="invalid_challenge">Invalid challenge</string>
     <string name="invalid_id">Invalid device ID</string>
     <string name="invalid_message">Invalid device message</string>
     <string name="invalid_record">Invalid pairing record</string>
@@ -99,10 +95,8 @@
     <string name="keep">Keep</string>
     <string name="kept_selection">Kept your volume or output selection</string>
     <string name="key_failed">Could not generate pairing key</string>
-    <string name="lan_auth_failed">LAN authentication failed</string>
     <string name="lan_disconnected">LAN disconnected</string>
     <string name="lan_listen_failed">Could not listen for LAN status connections: %1$s</string>
-    <string name="lan_pairing_canceled">LAN disconnected. Pairing canceled.</string>
     <string name="lan_register_failed">LAN status service registration failed: %1$d</string>
     <string name="lan_verified">LAN verified</string>
     <string name="language">Language</string>
@@ -119,9 +113,7 @@
     <string name="microphone_error">Microphone: %1$s</string>
     <string name="microphone_sharing">Microphone sharing</string>
     <string name="mono_unsupported">This device does not support 48 kHz mono capture</string>
-    <string name="name_invalid">Invalid device name signature</string>
     <string name="name_length">Enter 1–40 characters</string>
-    <string name="name_unverified">Unverified name</string>
     <string name="name_visible">Other devices will see this name</string>
     <string name="nearby_device">Nearby device</string>
     <string name="network">Network</string>
@@ -164,7 +156,6 @@
     <string name="pending_save_failed">Could not save pending device. Pairing incomplete.</string>
     <string name="permissions">Permissions</string>
     <string name="playback_denied">The system denied audio playback</string>
-    <string name="playback_failed">Playback failed</string>
     <string name="playback_stopped">Playback buffer full or reception stopped</string>
     <string name="playing_from">Playing audio from %1$s</string>
     <string name="proximity">Proximity requirements</string>
@@ -217,9 +208,7 @@
     <string name="speaker_error">Speaker: %1$s</string>
     <string name="speaker_save_failed">Could not save speaker access</string>
     <string name="startup_failed">Startup failed: %1$s</string>
-    <string name="status_invalid">Invalid device status signature</string>
     <string name="status_save_failed">Could not save state version</string>
-    <string name="status_unverified">Status connection unverified</string>
     <string name="stereo_unsupported">This device does not support 48 kHz stereo playback</string>
     <string name="stop_receiving">Stop receiving</string>
     <string name="stop_sharing">Stop sharing</string>
@@ -234,14 +223,12 @@
     <string name="unknown_network">Unknown network requirement</string>
     <string name="unknown_protected">Unknown. Keeping local audio unchanged.</string>
     <string name="unknown_route">Unknown media output. No adjustment made.</string>
-    <string name="unknown_status">Unknown status message: %1$s</string>
     <string name="unpair">Unpair</string>
     <string name="unpair_name">Unpair “%1$s”?</string>
     <string name="unpair_warning">This stops coordination and revokes microphone access. Pairing again requires a new code.</string>
     <string name="unpaired_name">Unpaired “%1$s”</string>
     <string name="unsupported_mic_request">Unsupported microphone request</string>
     <string name="unsupported_speaker_request">Unsupported speaker request</string>
-    <string name="unverified_status">Unverified status</string>
     <string name="use_as_speaker">Use as Remote Speaker</string>
     <string name="verification_failed">Pairing verification failed: %1$s</string>
     <string name="verified_both">Both devices verified</string>
@@ -262,7 +249,6 @@
     <string name="waiting_proximity">Waiting for proximity requirements</string>
     <string name="when_others_record">When another device records</string>
     <string name="window_closed">Pairing window closed</string>
-    <string name="window_unavailable">Pairing window unavailable</string>
     <string name="wired_allowed">Allow Wi-Fi or Ethernet</string>
     <string name="within_limit">Media volume already within limit</string>
     <string name="wrong_code">Incorrect code or modified pairing message</string>

@@ -175,6 +175,7 @@
 "Could not activate new pairing: %@" = "無法啟用新配對：%@";
 "Could not adjust volume on %@" = "%@ 音量操作失敗";
 "Could not allocate microphone buffer" = "無法分配麥克風緩衝";
+"Could not create playback format" = "無法建立播放格式";
 "Could not allocate playback buffer" = "無法分配播放緩衝";
 "Could not cancel pending pairing: %@" = "無法取消待啟用配對：%@";
 "Could not change login settings: %@" = "無法更改登入啟動：%@";
