@@ -36,6 +36,49 @@ public enum PeerAudioKind: String, Sendable {
     public func instanceName(for peer: PairedPeer, role: PeerRole) -> String { "\(serviceName(key: peer.key))-\(role.rawValue)" }
 }
 
+/// Only the authenticated speaker connection negotiates a return address.
+/// The download carries a playback invitation, never permission to play.
+public struct SpeakerInvitation: Equatable, Sendable {
+    public let port: UInt16
+    public let id: UUID
+
+    public init(port: UInt16, id: UUID = UUID()) {
+        self.port = port
+        self.id = id
+    }
+
+    // Keep a second request ready while iPadOS schedules a replacement
+    // for a just-consumed invitation. Never create unbounded downloads.
+    public static let slots = ["inviteID", "nextInviteID"]
+
+    public static func fields(_ invitations: [Self]) -> [String: String] {
+        guard let first = invitations.first else { return [:] }
+        var result = ["invitePort": String(first.port)]
+        for (key, value) in zip(slots, invitations) { result[key] = value.id.uuidString }
+        return result
+    }
+
+    public init?(request: [String: String], slot: String = "inviteID") {
+        guard let port = request["invitePort"].flatMap(UInt16.init), port >= 1024,
+              let id = request[slot].flatMap(UUID.init(uuidString:)) else { return nil }
+        self.init(port: port, id: id)
+    }
+
+    public var path: String { "/speaker/\(id.uuidString)" }
+    public var body: Data { Data(#"{"operation":"play","id":"\#(id.uuidString)"}"#.utf8) }
+
+    public func url(from endpoint: NWEndpoint) -> URL? {
+        guard case .hostPort(let host, _) = endpoint else { return nil }
+        let address: String
+        switch host {
+        case .ipv4(let ip): address = "\(ip)"
+        case .ipv6(let ip): address = "[\(ip)]"
+        default: return nil
+        }
+        return URL(string: "http://\(address):\(port)\(path)")
+    }
+}
+
 public enum SpeakerProtocol {
     public static let sampleRate = 48000
     public static let channels = 2
@@ -180,12 +223,14 @@ public final class PeerAudioConnection: @unchecked Sendable {
     }
 
     /// The direct listener only exists while this peer has an active grant. Do not start media.
-    public func probe(peer: PairedPeer) throws {
+    public func probe(peer: PairedPeer, invitations: [SpeakerInvitation] = []) throws {
         defer { cancel() }
         guard let address = peer.effectiveAudioAddress else { throw audioFailure(L("No audio address configured")) }
         try startDirect(address)
         try authenticate(peer)
-        try request(["operation": "probe"])
+        var fields = kind == .speaker && peer.platform == .ipad ? SpeakerInvitation.fields(invitations) : [:]
+        fields["operation"] = "probe"
+        try request(fields)
         let reply = try JSONSerialization.jsonObject(with: response()) as? [String: Bool]
         guard reply?["available"] == true else { throw audioFailure(L("The other device did not confirm access")) }
     }

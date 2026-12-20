@@ -90,6 +90,18 @@ final class DirectAudioTests: XCTestCase {
         }
     }
 
+    func testSpeakerProbeOffersOnlyAuthenticatedReturnTickets() throws {
+        let tickets = [SpeakerInvitation(port: 51333), SpeakerInvitation(port: 51333)]
+        try exchange(kind: .speaker) { wire in
+            let request = try JSONDecoder().decode([String: String].self, from: wire.response())
+            XCTAssertEqual(request["operation"], "probe")
+            XCTAssertEqual(SpeakerInvitation.slots.compactMap { SpeakerInvitation(request: request, slot: $0) }, tickets)
+            try wire.respond(["available": true])
+        } client: { peer in
+            try PeerAudioConnection(kind: .speaker).probe(peer: peer, invitations: tickets)
+        }
+    }
+
     func testIPv6AndDirectPermission() throws {
         try exchange(kind: .microphone, host: "[::1]") { wire in
             let request = try JSONDecoder().decode([String:String].self, from: wire.response())

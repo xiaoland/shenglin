@@ -379,7 +379,6 @@
 "Invalid tab status or more than 64 tabs" = "网页状态无效或超过 64 页上限";
 "Keep %@%%" = "保留 %@%%";
 "Keep Paired" = "保留配对";
-"Keep Shenglin open until playback starts on your Mac." = "请让声邻保持在前台，直到 Mac 开始播放。";
 "Keep recording apps at their normal volume" = "保留录音应用的输出";
 "Kept your Mac volume setting" = "保留了你手动调整的 Mac 音量";
 "Kept your volume or output selection for this session" = "已解除本轮衰减，保留手动音量或新输出设备";
@@ -554,8 +553,6 @@
 "Restore Volume Now" = "立即恢复音量";
 "Restoring %@ volume" = "%@ 音量正在恢复";
 "Retrying direct connection" = "直连中断，正在重试";
-"Return to Shenglin and enable reception" = "请回到声邻并开启接收";
-"Return to Shenglin to start a new stream" = "回到声邻后可开始新的投放";
 "Return to the iPad to resume sharing" = "请回到 iPad 恢复共享";
 "Return to the iPad to use it again" = "回到 iPad 后可再次使用";
 "Save Name" = "保存名称";
@@ -715,6 +712,7 @@
 "Waiting for Bluetooth device to reconnect" = "等待蓝牙设备重连";
 "Waiting for Bluetooth" = "等待蓝牙";
 "Waiting for a device to use the microphone" = "等待接收设备使用";
+"Waiting for audio from a Mac" = "等待 Mac 投放音频";
 "Waiting for an authorized receiver" = "等待已授权的接收设备";
 "Waiting for devices to connect" = "等待设备连接";
 "Waiting for devices to reconnect" = "设备短断连宽限";

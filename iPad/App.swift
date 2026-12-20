@@ -7,6 +7,7 @@ struct SystemVolumeView: UIViewRepresentable {
 }
 
 @main struct ShenglinPadApp: App {
+    @UIApplicationDelegateAdaptor(SpeakerAppDelegate.self) private var delegate
     @StateObject private var server = BLEServer()
 
     var body: some Scene {

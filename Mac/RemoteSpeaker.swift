@@ -19,6 +19,7 @@ final class RemoteSpeaker {
     private var paired = [String: PairedPeer]()
     private var advertised = [String: NWEndpoint]()
     private var directOnline = Set<String>()
+    private let invitations = SpeakerInvitationServer()
     private var probes = [String: PeerAudioConnection]()
     private var nextProbe = [String: TimeInterval]()
     private var published = [String: String]()
@@ -50,6 +51,13 @@ final class RemoteSpeaker {
             default: return nil
             }
         }, uniquingKeysWith: { first, _ in first })
+        let receivers = Set(paired.compactMap { id, peer in
+            peer.platform == .ipad && peer.effectiveAudioAddress != nil ? id : nil
+        })
+        for id in receivers where paired[id]?.effectiveAudioAddress != previous[id]?.effectiveAudioAddress {
+            invitations.remove(id)
+        }
+        invitations.update(peers: receivers)
         for wire in probes.values { wire.cancel() }
         probes.removeAll()
         nextProbe.removeAll()
@@ -97,14 +105,17 @@ final class RemoteSpeaker {
         let now = ProcessInfo.processInfo.systemUptime
         for (id, peer) in paired where peer.effectiveAudioAddress != nil && probes[id] == nil &&
             selectedUID != OutputRoute.remoteSpeakerPrefix + id && now >= nextProbe[id, default: 0] {
+            if invitations.isWaiting(id) && !directOnline.contains(id) { continue }
             let probe = PeerAudioConnection(kind: .speaker)
+            let tickets = invitations.invitations(for: id)
             probes[id] = probe
             DispatchQueue.global(qos: .utility).async { [weak self] in
-                let available = (try? probe.probe(peer: peer)) != nil
+                let available = (try? probe.probe(peer: peer, invitations: tickets)) != nil
                 DispatchQueue.main.async {
                     guard let self, self.probes[id] === probe else { return }
                     self.probes[id] = nil
-                    self.nextProbe[id] = ProcessInfo.processInfo.systemUptime + 10
+                    let starting = tickets.isEmpty && !self.invitations.invitations(for: id).isEmpty
+                    self.nextProbe[id] = ProcessInfo.processInfo.systemUptime + (starting ? 0 : 10)
                     guard self.selectedUID != OutputRoute.remoteSpeakerPrefix + id else { return }
                     if available { self.directOnline.insert(id) }
                     else { self.directOnline.remove(id) }
@@ -121,7 +132,7 @@ final class RemoteSpeaker {
         }
         let driver = Self.driver
         if driver != nil { probeDirectSpeakers() }
-        let onlineIDs = paired.keys.filter { advertised[$0] != nil || directOnline.contains($0) }.sorted().prefix(32)
+        let onlineIDs = paired.keys.filter { advertised[$0] != nil || directOnline.contains($0) || invitations.isWaiting($0) }.sorted().prefix(32)
         let online = Dictionary(uniqueKeysWithValues: onlineIDs.compactMap { id in paired[id].map { (id, $0) } })
         let names = online.mapValues { peer in
             let clean = peer.name.replacingOccurrences(of: "\0", with: "")
@@ -176,7 +187,8 @@ final class RemoteSpeaker {
         stop()
         failedSelection = nil
         lastFailure = nil
-        start(peer: peer, endpoint: directOnline.contains(peerID) ? nil : advertised[peerID], uid: route.uid)
+        let useDirect = directOnline.contains(peerID) || invitations.isWaiting(peerID)
+        start(peer: peer, endpoint: useDirect ? nil : advertised[peerID], uid: route.uid)
     }
 
     private func restoreOutput(_ route: OutputRoute) {
@@ -201,10 +213,32 @@ final class RemoteSpeaker {
         self.wire = wire
         selectedUID = uid
         status = L("Connecting to %@…", peer.name)
+        let id = String(uid.dropFirst(OutputRoute.remoteSpeakerPrefix.count))
+        // Prefer an already-awake receiver. When a recent probe is stale,
+        // deliver exactly one invitation if the handshake doesn't finish.
+        let wake = DispatchWorkItem { [weak self] in
+            guard let self, self.wire === wire else { return }
+            self.invitations.invite(id)
+        }
+        if invitations.isWaiting(id) {
+            if directOnline.contains(id) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: wake)
+            } else {
+                directOnline.insert(id)
+                wake.perform()
+            }
+        }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             do {
                 try wire.connect(peer: peer, discoveredEndpoint: endpoint)
-                try wire.request(["operation": "play"])
+                let request: [String: String] = try DispatchQueue.main.sync {
+                    wake.cancel()
+                    guard let self, self.wire === wire else { throw audioFailure(L("System audio output changed")) }
+                    var fields = SpeakerInvitation.fields(self.invitations.invitations(for: id))
+                    fields["operation"] = "play"
+                    return fields
+                }
+                try wire.request(request)
                 let response = try JSONSerialization.jsonObject(with: wire.response()) as? [String: Bool]
                 guard response?["ready"] == true else { throw audioFailure(L("The other device did not confirm playback")) }
                 let packets = try DispatchQueue.main.sync {
@@ -243,6 +277,9 @@ final class RemoteSpeaker {
     }
 
     private func stop() {
+        if let selectedUID {
+            nextProbe[String(selectedUID.dropFirst(OutputRoute.remoteSpeakerPrefix.count))] = nil
+        }
         wire?.cancel()
         wire = nil
         selectedUID = nil

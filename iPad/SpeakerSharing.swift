@@ -19,16 +19,26 @@ import UIKit
     private var clients = [UUID: Client]()
     private var player: SpeakerPlayback? { session.stream(SpeakerPlayback.self) }
     private var playingID: UUID? { session.client(for: .speaker) }
+    private var retry: Task<Void, Never>?
     private var notifications = [NSObjectProtocol]()
+    private var handoff: UIBackgroundTaskIdentifier = .invalid
 
     init(session: RemoteAudioSession) {
         self.session = session
-        let center = NotificationCenter.default
-        for event in [UIApplication.didBecomeActiveNotification, UIApplication.didEnterBackgroundNotification] {
-            notifications.append(center.addObserver(forName: event, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.reconcile() }
-            })
+        SpeakerInvitations.shared.onInvitation = { [weak self] in
+            self?.beginHandoff()
+            self?.reconcile()
         }
+        let center = NotificationCenter.default
+        notifications.append(center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                self?.endHandoff()
+                self?.reconcile()
+            }
+        })
+        notifications.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.beginHandoff() }
+        })
         for event in [AVAudioSession.interruptionNotification, AVAudioSession.mediaServicesWereResetNotification,
                       .AVAudioEngineConfigurationChange] {
             notifications.append(center.addObserver(forName: event, object: nil, queue: .main) { [weak self] note in
@@ -48,6 +58,22 @@ import UIKit
         reconcile()
     }
 
+    // Give the Mac time to discover the listener and finish selecting the output.
+    // Once audio starts the playback session owns background execution.
+    private func beginHandoff() {
+        guard enabled, !peers.isEmpty, handoff == .invalid, player?.hasPlayedAudio != true,
+              UIApplication.shared.applicationState == .background else { return }
+        handoff = UIApplication.shared.beginBackgroundTask(withName: "Shenglin speaker handoff") { [weak self] in
+            self?.endHandoff()
+        }
+    }
+
+    private func endHandoff() {
+        guard handoff != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(handoff)
+        handoff = .invalid
+    }
+
     func update(peers: [PairedPeer]) {
         self.peers = Dictionary(uniqueKeysWithValues: peers.filter { $0.platform == .mac && $0.speakerShared == true }
             .map { (MicrophoneProtocol.peerID($0), $0) })
@@ -55,8 +81,9 @@ import UIKit
     }
 
     private func reconcile() {
-        let foreground = UIApplication.shared.applicationState == .active
-        for (id, client) in clients where !enabled || !client.binding.allowed(by: peers) || (!foreground && id != playingID) {
+        SpeakerInvitations.shared.retainOnly(enabled ? Set(peers.keys) : [])
+        if !enabled || peers.isEmpty || player?.hasPlayedAudio == true { endHandoff() }
+        for (id, client) in clients where !enabled || !client.binding.allowed(by: peers) {
             if id == playingID { stopPlayback() }
             clients.removeValue(forKey: id)?.wire.cancel()
         }
@@ -65,12 +92,21 @@ import UIKit
                 LocalizedStatus("Connected to %@. Waiting for audio.", name))
         } else {
             report(!enabled ? LocalizedStatus("Reception off") : peers.isEmpty ? LocalizedStatus("Grant this Mac access in Device Details") :
-                foreground ? LocalizedStatus("Keep Shenglin open until playback starts on your Mac.") : LocalizedStatus("Return to Shenglin to start a new stream"))
+                LocalizedStatus("Waiting for audio from a Mac"))
         }
-        listeners.update(enabled && foreground ? peers : [:], accept: { [weak self] connection, peer, binding in
+        listeners.update(enabled ? peers : [:], accept: { [weak self] connection, peer, binding in
             self?.accept(connection, peer: peer, binding: binding)
         }, failure: { [weak self] error in
-            self?.report(LocalizedStatus("Could not start the speaker listener. %@", error.localizedDescription))
+            guard let self, self.retry == nil else { return }
+            if self.playingID == nil {
+                self.report(LocalizedStatus("Could not start the speaker listener. %@", error.localizedDescription))
+            }
+            // A defunct Bonjour connection can report failure after didBecomeActive.
+            self.retry = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(2))
+                self?.retry = nil
+                self?.reconcile()
+            }
         })
     }
 
@@ -104,12 +140,18 @@ import UIKit
             do {
                 try wire.accept(connection, peer: peer, direct: binding.port != nil)
                 do {
-                    let request = try JSONSerialization.jsonObject(with: wire.response()) as? [String: String]
-                    if request?["operation"] == "probe" { try wire.respond(["available": true]); return }
-                    guard request?["operation"] == "play" else { throw audioFailure(L("Unsupported speaker request")) }
-                    let slots = try DispatchQueue.main.sync {
-                        guard let self, self.enabled, self.clients[id] != nil, self.peers[peerID] != nil,
-                              UIApplication.shared.applicationState == .active else { throw audioFailure(L("Return to Shenglin and enable reception")) }
+                    guard let request = try JSONSerialization.jsonObject(with: wire.response()) as? [String: String],
+                          let operation = request["operation"], operation == "probe" || operation == "play" else {
+                        throw audioFailure(L("Unsupported speaker request"))
+                    }
+                    let slots: DispatchSemaphore? = try DispatchQueue.main.sync {
+                        guard let self, self.enabled, self.clients[id] != nil, binding.allowed(by: self.peers) else {
+                            throw audioFailure(L("Sharing stopped"))
+                        }
+                        if binding.port != nil {
+                            SpeakerInvitations.shared.listen(request, from: connection.endpoint, peer: peerID)
+                        }
+                        guard operation == "play" else { return nil }
                         let player = try self.session.start(SpeakerPlayback { [weak self] in
                             guard let self, self.playingID == id else { return }
                             self.reconcile()
@@ -117,6 +159,7 @@ import UIKit
                         self.reconcile()
                         return player.slots
                     }
+                    guard let slots else { try wire.respond(["available": true]); return }
                     try wire.respond(["ready": true])
                     var received = 0
                     while true {
