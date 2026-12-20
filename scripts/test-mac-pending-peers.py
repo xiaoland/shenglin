@@ -38,9 +38,6 @@ enum PairingStore {
 }
 final class Probe {
     var sessions = [String: PeerSession]()
-    var controlLinks = [String: PeerSession]()
-    var remoteAllowed = Set<String>(), directConfigured = Set<String>()
-    func clearRemoteDemand(_ id: String) {}
     var lastPendingMacCheck = Date(timeIntervalSince1970: 1000)
     var now = Date(timeIntervalSince1970: 1100)
     var errorMessage: String?

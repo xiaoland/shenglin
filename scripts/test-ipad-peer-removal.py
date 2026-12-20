@@ -23,7 +23,12 @@ final class Ledger {
  }
 }
 struct Volume { func release(manual: Bool) {} }
-final class Link { let inScope = true; var stopped = false; func stop() { stopped = true } }
+final class Link {
+ let inScope = true
+ var stopped = false
+ var onStop: (() -> Void)?
+ func stop() { stopped = true; onStop?() }
+}
 final class AudioSharing { var keys: [Data]?; func update(peers: [Peer]) { keys = peers.map(\.key) } }
 enum PairingStore {
  static var failure = false
@@ -90,14 +95,15 @@ assert(probe.lastAckByCentral[aCentral] == nil && probe.spaceGates[a] == nil && 
 assert(probe.refreshed == 1 && probe.persisted == 1 && probe.peerRemovalError == nil)
 assert(probe.speaker.keys == [mac.key] && probe.microphone.keys == [mac.key])
 let control = Link()
+control.onStop = { probe.clearRemoteDemand(m) }
 probe.controlLinks = [m:control]
 PairingStore.failure = true
 probe.removePeer(m)
-assert(!control.stopped && probe.cleared == [a])
+assert(!control.stopped && probe.cleared.isEmpty)
 PairingStore.failure = false
 PairingStore.remaining = []
 probe.removePeer(m)
-assert(control.stopped && probe.controlLinks.isEmpty && probe.cleared == [a,m])
+assert(control.stopped && probe.controlLinks.isEmpty && probe.cleared == [m])
 print("iPad 单设备取消配对：存储失败保留关系，成功仅撤销指定设备，其他配对和链路保留。")
 '''
 with tempfile.TemporaryDirectory() as temp:

@@ -85,8 +85,6 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     }
     private var manager: CBPeripheralManager?
     private var controlLinks = [String: DirectCoordination]()
-    private var directOnline = Set<String>()
-    private var remoteReceivers = Set<String>()
     private var wifiPeers = [String: WiFiPeer]()
     private var wifiIssues = [String: String]()
     private var spaceGates = [String: SpaceGate]()
@@ -286,22 +284,22 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             let source = sourceID(for: peer.key)
             let ble = bleProofs.values.contains { $0.key == peer.key }
             let wifi = wifiPeers[source]?.verified == true
-            let direct = directOnline.contains(source)
+            let control = controlLinks[source]?.status ?? .unconfigured
+            let direct = control.connected
             let nearby = spaceGates[source] != nil
-            let receives = acceptsRemote(source)
-            let sends = remoteReceivers.contains(source)
+            let receives = peer.remoteDucking == true
             let connected = ble || wifi || direct
             let route = ble ? L("Bluetooth") : wifi ? L("LAN") : direct ? L("Direct") : L("Waiting to connect")
             let activity: String
             if !enabled { activity = L("Paused") }
             else if nearby { activity = connected ? L("Ready") : L("Reconnecting") }
             else if direct {
-                activity = receives && sends ? L("Both directions") : receives ? L("Respond here") : sends ? L("Peer responds") : L("Nearby only")
+                activity = control.activity(receiving: receives)
             } else if spaceMode.requiresBluetooth && !ble { activity = L("Waiting for Bluetooth") }
             else { activity = L("Waiting for proximity") }
             return PairedPeerDisplay(id: source, name: peer.name,
                 link: "\(peer.platform.displayName) · \(route)", space: activity,
-                ble: ble, lan: wifi, allowsCoordination: nearby || (enabled && direct && (receives || sends)),
+                ble: ble, lan: wifi, allowsCoordination: nearby || (enabled && direct && (receives || control.peerAccepts)),
                 microphoneShared: peer.microphoneShared == true, speakerShared: peer.speakerShared == true,
                 canSendToSpeaker: peer.platform == .mac, directAudioPort: peer.directAudioPort,
                 directControlPort: peer.directControlPort, remoteDucking: peer.remoteDucking == true, direct: direct && !ble && !wifi)
@@ -327,7 +325,6 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             microphone.update(peers: remaining)
             speaker.update(peers: remaining)
             controlLinks.removeValue(forKey: id)?.stop()
-            clearRemoteDemand(id)
             wifiPeers.removeValue(forKey: id)?.stop()
             wifiIssues.removeValue(forKey: id)
             for central in Array(bleProofs.keys) where bleProofs[central]?.key == peer.key {
@@ -789,7 +786,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         let source = direct ? DirectCoordination.source(id) : id
         let result: String
         if !enabled { result = "paused" }
-        else if direct ? !acceptsRemote(id) : spaceGates[id] == nil { result = "outsideSpace" }
+        else if !direct && spaceGates[id] == nil { result = "outsideSpace" }
         else {
             observeManualTakeover(at: now)
             let change = peerLedger.accept(update, from: source, expectedOrigin: localRole(for: key).remote.rawValue,
@@ -997,15 +994,11 @@ struct PairedPeerDisplay: Identifiable, Equatable {
 }
 
 extension BLEServer {
-    private func acceptsRemote(_ id: String) -> Bool {
-        enabled && pairedPeers.contains { $0.remoteDucking == true && sourceID(for: $0.key) == id }
-    }
-
     func setRemoteDucking(_ id: String, enabled: Bool) {
         guard let peer = pairedPeers.first(where: { sourceID(for: $0.key) == id }) else { return }
         do {
             pairedPeers = try PairingStore.setRemoteDucking(peer.key, enabled: enabled)
-            if !enabled { clearRemoteDemand(id) }
+            controlLinks[id]?.receiving = enabled
             refreshDisplays()
             peerRemovalError = nil
         } catch { peerRemovalError = L("Could not save device settings. %@", error.localizedDescription) }
@@ -1028,25 +1021,19 @@ extension BLEServer {
     }
 
     private func configureDirect(_ peer: PairedPeer, id: String) {
-        let link = DirectCoordination(peer: peer, outgoing: { [unowned self] requested in
-            let current = self.pairedPeers.first { $0.key == peer.key }
-            let audio = current?.microphoneShared == true || current?.speakerShared == true
-            return CoordinationFrame(acceptsRequests: self.acceptsRemote(id), requestedByPeer: requested && self.enabled,
-                                     audioPort: audio ? current?.directAudioPort : nil) {
-                let recording = self.microphone.running ? nil : self.sampleRecording()
+        let link = DirectCoordination(peer: peer, audioPort: { [unowned self] in
+            guard let current = pairedPeers.first(where: { $0.key == peer.key }),
+                  current.microphoneShared == true || current.speakerShared == true else { return nil }
+            return current.directAudioPort
+        }, enabled: { [unowned self] in enabled },
+            request: { [unowned self] in
+                let recording = microphone.running ? nil : sampleRecording()
                 guard recording != false else { return nil }
-                return self.signLocalState(key: peer.key, recording: recording, allowed: true)
-            }
-        }, incoming: { [unowned self] request in
-            guard let request else { self.clearRemoteDemand(id); return }
-            _ = self.processPeerUpdate(request, key: peer.key, now: Int64(Date().timeIntervalSince1970), direct: true)
-        }, state: { [unowned self] online, accepts in
-            if online { self.directOnline.insert(id) }
-            else { self.directOnline.remove(id); self.clearRemoteDemand(id) }
-            if accepts { self.remoteReceivers.insert(id) }
-            else { self.remoteReceivers.remove(id) }
-            self.refreshDisplays()
-        })
+                return signLocalState(key: peer.key, recording: recording, allowed: true)
+            }, incoming: { [unowned self] request in
+                guard let request else { clearRemoteDemand(id); return }
+                _ = processPeerUpdate(request, key: peer.key, now: Int64(Date().timeIntervalSince1970), direct: true)
+            }, changed: { [weak self] in self?.refreshDisplays() })
         controlLinks[id] = link
         link.start()
     }

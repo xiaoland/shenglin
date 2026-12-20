@@ -2,14 +2,25 @@ import Foundation
 import Network
 #if canImport(ShenglinRust)
 import ShenglinRust
-typealias CoordinationFrame = ShenglinRust.CoordinationFrame
 #endif
 
-/// Only the recipient can request recording-demand updates. No audio or remote volume
-/// setting is accepted on this channel. The pairing authenticates the encrypted frames.
-extension CoordinationFrame {
-    init(acceptsRequests: Bool, requestedByPeer: Bool, audioPort: UInt16? = nil, makeRequest: () -> PeerQuietUpdate?) {
-        self.init(acceptsRequests: acceptsRequests, request: requestedByPeer ? makeRequest() : nil, audioPort: audioPort)
+enum DirectStatus: Equatable {
+    case unconfigured, offline, online(peerAccepts: Bool)
+
+    var connected: Bool {
+        if case .online = self { return true }
+        return false
+    }
+
+    var peerAccepts: Bool { self == .online(peerAccepts: true) }
+
+    func activity(receiving: Bool) -> String {
+        switch (receiving, peerAccepts) {
+        case (true, true): L("Both directions")
+        case (true, false): L("Respond here")
+        case (false, true): L("Peer responds")
+        case (false, false): L("Nearby only")
+        }
     }
 }
 
@@ -25,26 +36,59 @@ extension CoordinationFrame {
     private var services = [NWEndpoint]()
     private var previous: NWEndpoint?
     private var running = false
-    private let outgoing: (Bool) -> CoordinationFrame
+    private var connectedEndpoint: NWEndpoint?
+    private let audioPort: () -> UInt16?
+    private let enabled: () -> Bool
+    private let request: () -> PeerQuietUpdate?
     private let incoming: (PeerQuietUpdate?) -> Void
-    private let state: (Bool, Bool) -> Void
+    private let changed: () -> Void
     private var listener: NWListener?
     private var wire: PeerAudioConnection?
     private var retry: Task<Void, Never>?
-    private var remoteAccepts = false
-    private var connected = false
-    private(set) var connectedEndpoint: NWEndpoint?
+    private(set) var status = DirectStatus.offline {
+        didSet { if status != oldValue { changed() } }
+    }
+    var receiving: Bool {
+        didSet { if !receiving { incoming(nil) } }
+    }
 
     init(peer: PairedPeer, hosts: [String] = [], routeChanged: @escaping (DeviceRoute) -> Void = { _ in },
-         outgoing: @escaping (Bool) -> CoordinationFrame,
-         incoming: @escaping (PeerQuietUpdate?) -> Void, state: @escaping (Bool, Bool) -> Void) {
+         audioPort: @escaping () -> UInt16? = { nil }, enabled: @escaping () -> Bool,
+         request: @escaping () -> PeerQuietUpdate?, incoming: @escaping (PeerQuietUpdate?) -> Void,
+         changed: @escaping () -> Void = {}) {
         self.peer = peer
         self.hosts = hosts
-        self.learned = peer.discoveredRoute
+        learned = peer.discoveredRoute
         self.routeChanged = routeChanged
-        self.outgoing = outgoing
+        self.audioPort = audioPort
+        self.enabled = enabled
+        self.request = request
         self.incoming = incoming
-        self.state = state
+        self.changed = changed
+        receiving = peer.remoteDucking == true
+        status = idleStatus
+    }
+
+    // A peer must opt in before we sample recording activity. Recheck our own
+    // grant on receipt because the user can revoke it while a frame is in flight.
+    private func outgoing() -> CoordinationFrame {
+        let active = enabled()
+        return CoordinationFrame(acceptsRequests: active && receiving,
+                                 request: active && status.peerAccepts ? request() : nil, audioPort: audioPort())
+    }
+
+    private func receive(_ message: CoordinationFrame) {
+        status = .online(peerAccepts: message.acceptsRequests)
+        guard enabled(), receiving else { return }
+        if let update = message.request {
+            guard update.targetMilli == nil, update.valid(key: peer.key, expectedOrigin: peer.localRole.remote.rawValue,
+                                                           now: Int64(Date().timeIntervalSince1970)) else { return }
+        }
+        incoming(message.request)
+    }
+
+    private var idleStatus: DirectStatus {
+        peer.platform == .ipad && peer.audioAddress == nil && learned == nil ? .unconfigured : .offline
     }
 
     func start() {
@@ -167,7 +211,9 @@ extension CoordinationFrame {
         listener = nil
         wire?.cancel()
         wire = nil
-        update(connected: false, accepts: false)
+        connectedEndpoint = nil
+        status = idleStatus
+        incoming(nil)
     }
 
     private func scheduleRetry() {
@@ -198,7 +244,7 @@ extension CoordinationFrame {
                 } else { return }
                 while let frame = DispatchQueue.main.sync(execute: { [weak self] () -> CoordinationFrame? in
                     guard let self, self.wire === channel else { return nil }
-                    return self.outgoing(self.remoteAccepts)
+                    return self.outgoing()
                 }) {
                     try channel.send(Data(encodeCoordination(value: frame).utf8))
                     let message = try decodeCoordination(json: wireText(channel.next(timeout: 6)))
@@ -206,14 +252,7 @@ extension CoordinationFrame {
                         guard let self, self.wire === channel else { return }
                         self.connectedEndpoint = resolved
                         self.remember(resolved, port: message.audioPort)
-                        self.update(connected: true, accepts: message.acceptsRequests)
-                        if let request = message.request, request.targetMilli == nil,
-                           request.valid(key: peer.key, expectedOrigin: peer.localRole.remote.rawValue,
-                                         now: Int64(Date().timeIntervalSince1970)) {
-                            self.incoming(request)
-                        } else if message.request == nil {
-                            self.incoming(nil)
-                        }
+                        self.receive(message)
                     }
                     Thread.sleep(forTimeInterval: 1)
                 }
@@ -221,18 +260,12 @@ extension CoordinationFrame {
         }
     }
 
-    private func update(connected: Bool, accepts: Bool) {
-        guard connected != self.connected || accepts != remoteAccepts else { return }
-        if !connected { connectedEndpoint = nil }
-        self.connected = connected
-        remoteAccepts = accepts
-        state(connected, accepts)
-    }
-
     private func ended(_ channel: PeerAudioConnection) {
         guard wire === channel else { return }
         wire = nil
-        update(connected: false, accepts: false)
+        connectedEndpoint = nil
+        status = idleStatus
+        incoming(nil)
         if peer.platform == .ipad { scheduleRetry() }
     }
 }

@@ -23,7 +23,8 @@ def member(source, start, end):
     return source[source.index(start):source.index(end)]
 
 platform = member((root / 'Shared/PairingProtocol.swift').read_text(), 'public enum PeerPlatform:', 'public enum PeerTransport:')
-peers = member(model, 'struct PeerDisplay:', '@MainActor private final class PeerSession')
+direct = member((root / 'Shared/DirectCoordination.swift').read_text(), 'enum DirectStatus:', '@MainActor final class DirectCoordination')
+peers = direct + member(model, 'struct PeerDisplay:', '@MainActor private final class PeerSession')
 status = member(model, '    var coordinationStatus:', '    var inputError:')
 close = member(model, '    func endDevicePairingPresentation()', '    func offerDevicePairingCode()')
 stop = member(model, '    func cancelMacPairing()', '    private func restorePreviousPairing()')
@@ -172,28 +173,28 @@ assert(state.coordinationStatus == "Auto Coordination paused")
 state.enabled = true; state.peerDisplays = [peer("new", connected: false, allowed: false, pending: true)]
 assert(state.coordinationStatus == "Verifying new pairing")
 var remote = peer("direct", connected: false, allowed: false)
-remote.direct = true
+remote.control = .online(peerAccepts: false)
 assert(remote.route == "Direct" && remote.activity(enabled: true) == "Nearby only")
 remote.acceptsRemote = true
 assert(remote.activity(enabled: true) == "Respond here")
-remote.remoteAccepts = true
+remote.control = .online(peerAccepts: true)
 assert(remote.activity(enabled: true) == "Both directions")
 assert(remote.activity(enabled: false) == "Paused")
 remote.acceptsRemote = false
 assert(remote.activity(enabled: true) == "Peer responds")
 state.peerDisplays = [remote]
 assert(state.coordinationStatus == "Devices ready: 1")
-remote.remoteAccepts = false
+remote.control = .online(peerAccepts: false)
 state.peerDisplays = [remote]
 assert(state.coordinationStatus == "Nearby only")
 var offline = PeerDisplay(id: "ipad", name: "iPad", platform: .ipad, kind: .direct(requiresBLE: false), bluetooth: false, lan: false, spaceAllowed: false, pending: false)
 assert(offline.route == "Looking for paired devices")
 remote = peer("direct", connected: true, allowed: false)
-remote.direct = true
+remote.control = .online(peerAccepts: false)
 assert(remote.route == "LAN")
 remote = nearbyAndroid
 assert(remote.route == "Bluetooth")
-offline.directConfigured = true
+offline.control = .offline
 assert(offline.route == "Open Shenglin on iPad")
 state.peerDisplays = [peer("new", connected: false, allowed: false, pending: true)]
 let probe = CodeProbe(model: state)

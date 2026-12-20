@@ -110,34 +110,29 @@ final class DirectCoordinationTests: XCTestCase {
         var pad = try PairedPeer(key: key, name: "iPad", platform: .ipad, localRole: .initiator)
         var stranger = try PairedPeer(key: Data(repeating: 2, count: 32), name: "iPad", platform: .ipad, localRole: .initiator)
         stranger.audioAddress = try DirectAudioAddress(host: "127.0.0.1", controlPort: mac.directControlPort)
-        let idle: (Bool) -> CoordinationFrame = { _ in
-            CoordinationFrame(acceptsRequests: false, requestedByPeer: false) { nil }
-        }
-        var receiverOnline = false, senderOnline = false
         var learned: DeviceRoute?
         var advertisedPort: UInt16?
-        let receiver = DirectCoordination(peer: mac, outgoing: { requested in
-            CoordinationFrame(acceptsRequests: false, requestedByPeer: requested, audioPort: advertisedPort) { nil }
-        }, incoming: { XCTAssertNil($0) },
-                                          state: { online, _ in receiverOnline = online })
+        let receiver = DirectCoordination(peer: mac, audioPort: { advertisedPort }, enabled: { true },
+            request: { nil }, incoming: { XCTAssertNil($0) })
         let wrong = DirectCoordination(peer: stranger, routeChanged: { _ in XCTFail("Cached an unverified host") },
-            outgoing: idle, incoming: { _ in XCTFail("Unpaired request") }, state: { online, _ in XCTAssertFalse(online) })
+            enabled: { true }, request: { nil }, incoming: { XCTAssertNil($0) })
         receiver.start()
         wrong.start()
         defer { receiver.stop(); wrong.stop() }
         try await Task.sleep(nanoseconds: 1_000_000_000)
-        XCTAssertFalse(receiverOnline)
+        XCTAssertFalse(receiver.status.connected)
+        XCTAssertFalse(wrong.status.connected)
         wrong.stop()
         XCTAssertNil(pad.audioAddress)
         let sender = DirectCoordination(peer: pad, routeChanged: { learned = $0 },
-            outgoing: idle, incoming: { XCTAssertNil($0) }, state: { online, _ in senderOnline = online })
+            enabled: { true }, request: { nil }, incoming: { XCTAssertNil($0) })
         sender.start()
         defer { sender.stop() }
         for _ in 0..<150 {
-            if senderOnline && receiverOnline && learned != nil { break }
+            if sender.status.connected && receiver.status.connected && learned != nil { break }
             try await Task.sleep(nanoseconds: 100_000_000)
         }
-        XCTAssertTrue(senderOnline && receiverOnline)
+        XCTAssertTrue(sender.status.connected && receiver.status.connected)
         let route = try XCTUnwrap(learned)
         XCTAssertEqual(route.port, mac.directControlPort)
         XCTAssertNil(route.audioAddress)
@@ -147,7 +142,7 @@ final class DirectCoordinationTests: XCTestCase {
         advertisedPort = nil
         for _ in 0..<50 where learned?.audioPort != nil { try await Task.sleep(nanoseconds: 100_000_000) }
         XCTAssertEqual(learned, route)
-        XCTAssertTrue(senderOnline && receiverOnline)
+        XCTAssertTrue(sender.status.connected && receiver.status.connected)
         pad.discoveredRoute = route
         XCTAssertEqual(try JSONDecoder().decode(PairedPeer.self, from: JSONEncoder().encode(pad)).discoveredRoute, route)
     }
@@ -159,27 +154,20 @@ final class DirectCoordinationTests: XCTestCase {
         let port = try availablePort()
         mac.directControlPort = port
         pad.audioAddress = try DirectAudioAddress(host: "127.0.0.1", controlPort: port)
-        var allow = false
-        var padOnline = false, macOnline = false, accepts = false
-        var sent = 0, received = 0
-        let receiver = DirectCoordination(peer: mac, outgoing: { requested in
-            CoordinationFrame(acceptsRequests: allow, requestedByPeer: requested) {
-                XCTFail("The Mac did not grant permission in the opposite direction")
-                return PeerQuietUpdate(origin: "responder", revision: 1, quiet: false, validUntil: 0, key: key)
-            }
+        var enabled = true, sent = 0, received = 0
+        var demand = false
+        let receiver = DirectCoordination(peer: mac, enabled: { enabled }, request: {
+            XCTFail("The Mac did not grant permission in the opposite direction")
+            return nil
         }, incoming: { update in
-            if update?.quiet == true { received += 1 }
-        }, state: { connected, _ in padOnline = connected })
-        let sender = DirectCoordination(peer: pad, outgoing: { requested in
-            CoordinationFrame(acceptsRequests: false, requestedByPeer: requested) {
-                sent += 1
-                return PeerQuietUpdate(origin: "initiator", revision: UInt64(sent), quiet: true,
-                                       validUntil: Int64(Date().timeIntervalSince1970) + PeerTiming.leaseSeconds, key: key)
-            }
-        }, incoming: { XCTAssertNil($0) }, state: { connected, permitted in
-            macOnline = connected
-            accepts = permitted
+            demand = update?.quiet == true
+            if demand { received += 1 }
         })
+        let sender = DirectCoordination(peer: pad, enabled: { true }, request: {
+            sent += 1
+            return PeerQuietUpdate(origin: "initiator", revision: UInt64(sent), quiet: true,
+                                   validUntil: Int64(Date().timeIntervalSince1970) + PeerTiming.leaseSeconds, key: key)
+        }, incoming: { XCTAssertNil($0) })
         defer { receiver.stop(); sender.stop() }
         receiver.start()
         sender.start()
@@ -190,18 +178,26 @@ final class DirectCoordinationTests: XCTestCase {
             }
             XCTFail("Timed out waiting for a direct connection transition")
         }
-        try await eventually { padOnline && macOnline }
+        try await eventually { receiver.status.connected && sender.status.connected }
         XCTAssertEqual(sent, 0)
-        XCTAssertFalse(accepts)
-        allow = true
-        try await eventually { accepts && received > 0 }
-        allow = false
-        try await eventually { !accepts }
+        XCTAssertFalse(sender.status.peerAccepts)
+        receiver.receiving = true
+        try await eventually { sender.status.peerAccepts && demand }
+        let accepted = received
+        receiver.receiving = false
+        XCTAssertFalse(demand)
+        try await eventually { !sender.status.peerAccepts }
+        XCTAssertEqual(received, accepted, "A frame already in flight must not renew a revoked grant")
+        enabled = false
+        receiver.receiving = true
         let before = sent
         try await Task.sleep(nanoseconds: 1_300_000_000)
-        XCTAssertTrue(macOnline && padOnline)
+        XCTAssertTrue(sender.status.connected && receiver.status.connected)
         XCTAssertEqual(sent, before)
+        enabled = true
+        try await eventually { demand }
         receiver.stop()
-        try await eventually { !macOnline && !padOnline }
+        XCTAssertFalse(demand)
+        try await eventually { !sender.status.connected && !receiver.status.connected }
     }
 }
