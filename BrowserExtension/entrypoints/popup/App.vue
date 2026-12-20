@@ -1,12 +1,29 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watchEffect } from 'vue';
 
-const t = key => chrome.i18n.getMessage(key);
-const choices = [
+import en from '../../public/_locales/en/messages.json';
+import zhHans from '../../public/_locales/zh_CN/messages.json';
+import zhHant from '../../public/_locales/zh_TW/messages.json';
+
+const catalogs = { en, 'zh-Hans': zhHans, 'zh-Hant': zhHant };
+const saved = localStorage.getItem('interfaceLanguage');
+const language = ref(Object.hasOwn(catalogs, saved) ? saved : 'system');
+const t = key => language.value === 'system'
+  ? chrome.i18n.getMessage(key) : catalogs[language.value][key].message;
+watchEffect(() => {
+  document.documentElement.lang = language.value === 'system' ? chrome.i18n.getUILanguage() : language.value;
+  document.title = t('extensionName');
+});
+function chooseLanguage(event) {
+  language.value = event.target.value;
+  localStorage.setItem('interfaceLanguage', language.value);
+}
+
+const choices = computed(() => [
   { command: 'release', label: t('release'), title: t('releaseTitle') },
   { command: 'conversation', label: t('call'), title: t('callTitle') },
   { command: 'background', label: t('background'), title: t('backgroundTitle') },
-];
+]);
 const tab = ref();
 const status = ref({});
 const busy = ref(false);
@@ -36,6 +53,7 @@ const error = computed(() => actionError.value || requestError.value || status.v
 const notice = computed(() => readableError(error.value || hint.value));
 
 function readableError(message = '') {
+  if (Object.hasOwn(en, message)) return t(message);
   if (message === 'appUnavailable' || message.startsWith('无法连接声邻 App')) return t('openMac');
   if (/native host has exited/i.test(message)) return t('restart');
   if (/specified native messaging host not found/i.test(message)) return t('install');
@@ -53,7 +71,7 @@ async function send(command, quiet = false) {
   if (!quiet) { busy.value = true; actionError.value = ''; }
   try {
     const result = await chrome.runtime.sendMessage({ target: 'worker', command, tabId: tab.value.id });
-    if (!result) throw Error(t('reload'));
+    if (!result) throw Error('reload');
     if (disposed) return;
     requestError.value = '';
     if (!quiet) actionError.value = result.error || '';
@@ -72,7 +90,7 @@ onMounted(async () => {
   try {
     const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (disposed) return;
-    if (!activeTab?.id) throw Error(t('noTab'));
+    if (!activeTab?.id) throw Error('noTab');
     tab.value = activeTab;
     await send('status', true);
     if (disposed) return;
@@ -107,5 +125,14 @@ onUnmounted(() => {
         :aria-pressed="role === choice.command" :title="choice.title" :disabled="disabled(choice.command)" @click="send(choice.command)">{{ choice.label }}</button>
     </div>
     <p v-if="notice" id="notice" role="status" aria-live="polite" :data-tone="error ? 'warning' : 'hint'">{{ notice }}</p>
+    <label class="language">
+      {{ t('language') }}
+      <select :value="language" @change="chooseLanguage">
+        <option value="system">{{ t('followBrowser') }}</option>
+        <option value="en" lang="en">English</option>
+        <option value="zh-Hans" lang="zh-Hans">简体中文</option>
+        <option value="zh-Hant" lang="zh-Hant">繁體中文</option>
+      </select>
+    </label>
   </main>
 </template>

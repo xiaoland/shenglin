@@ -90,6 +90,7 @@
     <string name="finish_mac_pairing">請先完成與 Mac 的配對</string>
     <string name="finish_pairing">請先完成配對</string>
     <string name="fixed_volume">此裝置使用固定音量，暫不調整音量</string>
+    <string name="follow_system">跟隨系統</string>
     <string name="home">首頁</string>
     <string name="idle">本機空閒</string>
     <string name="input_changed">輸入路由已變化，採集已中止</string>
@@ -107,6 +108,7 @@
     <string name="lan_pairing_canceled">區域網路已斷開，配對已取消</string>
     <string name="lan_register_failed">區域網路狀態服務註冊失敗：%1$s</string>
     <string name="lan_verified">區域網路已認證</string>
+    <string name="language">語言</string>
     <string name="last_event">最近事件 · %1$s</string>
     <string name="last_volume">最近一次音量操作</string>
     <string name="message_too_large">訊息過大</string>

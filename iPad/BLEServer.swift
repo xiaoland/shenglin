@@ -36,7 +36,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     static let pairInfoID = CBUUID(string: BLEIdentifiers.pairingInfo)
 
     @Published private(set) var microphoneEnabled = false
-    @Published private(set) var microphoneStatus = L("Sharing off")
+    @Published private(set) var microphoneStatus = LocalizedStatus("Sharing off")
     private lazy var remoteAudio = RemoteAudioSession(prepareCapture: { [weak self] in
         guard let self else { throw audioFailure(L("Sharing stopped")) }
         try self.prepareForSharedInput(at: Int64(Date().timeIntervalSince1970))
@@ -47,11 +47,11 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     private lazy var microphone = MicrophoneSharing(session: remoteAudio)
     private lazy var speaker = SpeakerSharing(session: remoteAudio)
     @Published private(set) var speakerEnabled = false
-    @Published private(set) var speakerStatus = L("Reception off")
+    @Published private(set) var speakerStatus = LocalizedStatus("Reception off")
 
-    @Published private(set) var status = L("Starting")
-    @Published private(set) var startupIssue: String?
-    @Published private(set) var bluetoothIssue: String?
+    @Published private(set) var status = LocalizedStatus("Starting")
+    @Published private(set) var startupIssue: LocalizedStatus?
+    @Published private(set) var bluetoothIssue: LocalizedStatus?
     @Published private(set) var isPaired = false
     @Published private(set) var pairedCount = 0
     @Published private(set) var peerRemovalError: String?
@@ -64,7 +64,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     @Published private(set) var shortCode: String?
     @Published private(set) var peerName = ""
     @Published private(set) var lastAction = L("No commands yet")
-    @Published private(set) var recordingStatus = L("Waiting for recording status")
+    @Published private(set) var recordingStatus = LocalizedStatus("Waiting for recording status")
     @Published private(set) var enabled = UserDefaults.standard.object(forKey: "listeningEnabled") as? Bool ?? true
     @Published private(set) var networkScope = NetworkScope(rawValue: UserDefaults.standard.string(forKey: "networkScope") ?? "") ?? .wifi
     @Published private(set) var spaceMode = SpaceMode(rawValue: UserDefaults.standard.string(forKey: "spaceMode") ?? "") ?? .nearbyOrWiFi
@@ -158,7 +158,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             isPaired = !pairedKeys.isEmpty
             volume = VolumeCoordinator()
             outputDemandActive = volume?.hasSnapshot == true
-            status = volume == nil ? L("Media volume control is incompatible with this system") : L("Waiting for Bluetooth")
+            status = volume == nil ? LocalizedStatus("Media volume control is incompatible with this system") : LocalizedStatus("Waiting for Bluetooth")
             if volume == nil { startupIssue = status }
             note("BLUETOOTH_AUTHORIZATION \(CBPeripheralManager.authorization.rawValue)")
             manager = CBPeripheralManager(delegate: self, queue: .main,
@@ -175,7 +175,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
                 }
             }
         } catch {
-            status = L("Could not read pairing key: %@", error.localizedDescription)
+            status = LocalizedStatus("Could not read pairing key: %@", error.localizedDescription)
             startupIssue = status
         }
     }
@@ -255,7 +255,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             let change = peerLedger.stopResponding(at: Int64(Date().timeIntervalSince1970))
             persistPeerLedger()
             _ = volume?.release(manual: change.manualAtEnd)
-            status = L("Listening stopped")
+            status = LocalizedStatus("Listening stopped")
         }
     }
 
@@ -572,12 +572,12 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     func peripheralManagerDidUpdateState(_ peripheral: CBPeripheralManager) {
         switch peripheral.state {
         case .poweredOn, .unknown, .resetting: bluetoothIssue = nil
-        case .poweredOff: bluetoothIssue = L("Bluetooth is off")
-        case .unauthorized: bluetoothIssue = L("Allow Shenglin to use Bluetooth in Settings")
-        case .unsupported: bluetoothIssue = L("This device does not support Bluetooth")
-        @unknown default: bluetoothIssue = L("Bluetooth temporarily unavailable")
+        case .poweredOff: bluetoothIssue = LocalizedStatus("Bluetooth is off")
+        case .unauthorized: bluetoothIssue = LocalizedStatus("Allow Shenglin to use Bluetooth in Settings")
+        case .unsupported: bluetoothIssue = LocalizedStatus("This device does not support Bluetooth")
+        @unknown default: bluetoothIssue = LocalizedStatus("Bluetooth temporarily unavailable")
         }
-        status = peripheral.state == .poweredOn ? L("Bluetooth is on") : L("Bluetooth unavailable (%@)", peripheral.state.rawValue)
+        status = peripheral.state == .poweredOn ? LocalizedStatus("Bluetooth is on") : LocalizedStatus("Bluetooth unavailable (%@)", peripheral.state.rawValue)
         note("BLUETOOTH_STATE \(peripheral.state.rawValue)")
         if peripheral.state == .poweredOn { publishService() }
         else {
@@ -627,7 +627,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         } else { return }
         note("SERVICE \(error.map(String.init(describing:)) ?? "ready")")
         if let error {
-            status = L("Could not publish service: %@", error.localizedDescription)
+            status = LocalizedStatus("Could not publish service: %@", error.localizedDescription)
             bluetoothIssue = status
             return
         }
@@ -638,8 +638,8 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         guard enabled, advertisingPending else { return }
         advertisingPending = false
         note("ADVERTISING \(error.map(String.init(describing:)) ?? "ready")")
-        status = error.map { L("Bluetooth advertising failed: %@", $0.localizedDescription) } ?? L("Bluetooth ready")
-        bluetoothIssue = error.map { L("Bluetooth advertising failed: %@", $0.localizedDescription) }
+        status = error.map { LocalizedStatus("Bluetooth advertising failed: %@", $0.localizedDescription) } ?? LocalizedStatus("Bluetooth ready")
+        bluetoothIssue = error.map { LocalizedStatus("Bluetooth advertising failed: %@", $0.localizedDescription) }
     }
 
     func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveRead request: CBATTRequest) {
@@ -873,7 +873,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
 
     private func sampleRecording() -> Bool? {
         let recording = RecordingActivity.current?.sample()
-        let next = recording.map { $0 ? L("Recording on this device") : L("Not recording on this device") } ?? L("Recording status unavailable")
+        let next = recording.map { $0 ? LocalizedStatus("Recording on this device") : LocalizedStatus("Not recording on this device") } ?? LocalizedStatus("Recording status unavailable")
         if next != recordingStatus {
             recordingStatus = next
             note("RECORDING_STATUS \(next) appState=\(UIApplication.shared.applicationState.rawValue)")
@@ -1028,7 +1028,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral, didSubscribeTo characteristic: CBCharacteristic) {
         if characteristic.uuid == Self.stateAckID { subscribed.insert(central.identifier) }
         if characteristic.uuid == Self.peerStateID { publishLocalState() }
-        status = L("Bluetooth device connected")
+        status = LocalizedStatus("Bluetooth device connected")
     }
 
     func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral, didUnsubscribeFrom characteristic: CBCharacteristic) {
@@ -1052,7 +1052,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             publishLocalState()
             publishWiFiState()
             expirePeerRequests()
-            status = L("Waiting for Bluetooth device to reconnect")
+            status = LocalizedStatus("Waiting for Bluetooth device to reconnect")
         }
     }
 }

@@ -19,7 +19,8 @@ import SwiftUI
         popover.contentViewController = NSHostingController(rootView:
             QuickPanel(model: model, showMainWindow: showMainWindow, close: { [weak self] in
                 self?.popover.performClose(nil)
-            }).frame(width: 346))
+            }).frame(width: 346)
+                .modifier(InterfaceLanguage { [weak self] in self?.refresh() }))
         observation = model.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] _ in
             self?.refresh()
         }

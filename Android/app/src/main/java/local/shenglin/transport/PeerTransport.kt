@@ -47,7 +47,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 /** Wi-Fi/Ethernet LAN pairing and authenticated peer state transport. Public methods are main-thread safe. */
-class PeerTransport(context: Context, private val listener: Listener, private val secureStore: SecureStore) {
+class PeerTransport(private val context: Context, private val listener: Listener, private val secureStore: SecureStore) {
     interface Listener {
         fun onDemand(quiet: Boolean, manualTakeover: Boolean): String
         fun onStatus(message: String, isError: Boolean)
@@ -91,12 +91,11 @@ class PeerTransport(context: Context, private val listener: Listener, private va
         private const val RENEW_SECONDS = 5L
     }
 
-    private val context = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private val io: ExecutorService = Executors.newCachedThreadPool()
     private val connectivity = this.context.getSystemService(ConnectivityManager::class.java)
     private val nsd = this.context.getSystemService(NsdManager::class.java)
-    private val wifi = this.context.getSystemService(WifiManager::class.java)
+    private val wifi = context.applicationContext.getSystemService(WifiManager::class.java)
     private val ledger = PeerState.Ledger()
     private val pairingEpoch = TransportLifecycle.Epoch()
     private val peers = HashMap<String, PeerRecord>()

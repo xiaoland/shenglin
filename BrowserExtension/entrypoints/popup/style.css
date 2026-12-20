@@ -4,8 +4,8 @@ body { width: 240px; margin: 0; padding: 12px 14px 14px; background: var(--bg); 
 [hidden] { display: none !important; }
 header { display: flex; align-items: center; gap: 7px; margin-bottom: 10px; }
 h1 { margin: 0; font-size: 14px; font-weight: 600; }
-button { font: inherit; cursor: pointer; }
-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+button, select { font: inherit; cursor: pointer; }
+button:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .connection { display: grid; place-items: center; width: 28px; height: 28px; margin-left: auto; padding: 0; border: 0; border-radius: 6px; background: none; }
 .connection span { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
 .connection[data-tone="good"] span { background: #269782; }
@@ -19,4 +19,6 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .roles button:enabled:hover { color: var(--accent); }
 #notice { margin: 10px 0 0; font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
 #notice[data-tone="warning"] { color: var(--warning); }
+.language { display: flex; align-items: center; justify-content: space-between; margin-top: 12px; gap: 6px; }
+.language select { min-width: 0; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px; }
 @media (prefers-color-scheme: dark) { :root { --bg: #172422; --ink: #e3eeea; --muted: #a3b9b1; --line: #374b45; --accent: #8fd4d5; --selected: #29443e; --warning: #e6be81; } }

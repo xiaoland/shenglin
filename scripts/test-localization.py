@@ -25,7 +25,7 @@ def compare(reference, translated, token):
 keys = set()
 for directory in ("Mac", "MacGUI", "Shared", "iPad"):
     for file in (root / directory).glob("*.swift"):
-        keys.update(json.loads(s) for s in re.findall(r'\bL\(("(?:[^"\\]|\\.)*")', file.read_text()))
+        keys.update(json.loads(s) for s in re.findall(r'\b(?:L|LocalizedStatus)\(("(?:[^"\\]|\\.)*")', file.read_text()))
 for language in ("zh-Hans", "zh-Hant"):
     table = strings(root / "Shared" / f"{language}.lproj/Localizable.strings")
     compare({key: key for key in keys}, table, r"%[@%]|%")
@@ -66,10 +66,10 @@ if len(sys.argv) == 2:
                           ("fr", "Unknown command: ")):
         # A user-supplied value must never become a format string.
         name = "Test%@裝置"
-        result = subprocess.run([sys.argv[1], name, "-AppleLanguages", f'("{tag}")'],
+        result = subprocess.run([sys.argv[1], name, "-interfaceLanguage", "system", "-AppleLanguages", f'("{tag}")'],
                                 capture_output=True, text=True)
         assert result.returncode != 0 and result.stdout.strip() == expected + name, (tag, result)
-        usage = subprocess.run([sys.argv[1], "mute", "?", "-AppleLanguages", f'("{tag}")'],
+        usage = subprocess.run([sys.argv[1], "mute", "?", "-interfaceLanguage", "system", "-AppleLanguages", f'("{tag}")'],
                                capture_output=True, text=True)
         label = "識別碼" if tag in ("zh-HK", "zh-TW") else "标识" if tag == "zh-Hans" else "ID"
         assert label in usage.stdout, (tag, usage)

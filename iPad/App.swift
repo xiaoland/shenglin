@@ -10,7 +10,10 @@ struct SystemVolumeView: UIViewRepresentable {
     @StateObject private var server = BLEServer()
 
     var body: some Scene {
-        WindowGroup { MainView(server: server).tint(.teal) }
+        WindowGroup {
+            MainView(server: server).tint(.teal)
+                .environment(\.locale, LanguageSettings.shared.selection.locale)
+        }
     }
 }
 
@@ -44,9 +47,9 @@ private struct MainView: View {
                     DeviceSwitch(L("Auto Coordination"), value: Binding(get: { server.enabled }, set: server.setEnabled))
                     Label(status.title, systemImage: status.symbol)
                         .foregroundStyle(.secondary)
-                    Label(server.recordingStatus, systemImage: "mic")
+                    Label(server.recordingStatus.description, systemImage: "mic")
                         .foregroundStyle(.secondary)
-                    if let issue = server.startupIssue ?? server.bluetoothIssue ?? (server.spaceAllowed ? nil : server.wifiIssue) {
+                    if let issue = server.startupIssue?.description ?? server.bluetoothIssue?.description ?? (server.spaceAllowed ? nil : server.wifiIssue) {
                         Label(issue, systemImage: "exclamationmark.triangle")
                             .foregroundStyle(.red)
                     }
@@ -54,12 +57,12 @@ private struct MainView: View {
 
                 Section {
                     DeviceSwitch(L("Share Built-in Microphone"), value: Binding(get: { server.microphoneEnabled }, set: server.setMicrophoneEnabled))
-                    Text(server.microphoneStatus).foregroundStyle(.secondary)
+                    Text(server.microphoneStatus.description).foregroundStyle(.secondary)
                 }
 
                 Section {
                     DeviceSwitch(L("Use as Remote Speaker"), value: Binding(get: { server.speakerEnabled }, set: server.setSpeakerEnabled))
-                    Text(server.speakerStatus).foregroundStyle(.secondary)
+                    Text(server.speakerStatus.description).foregroundStyle(.secondary)
                 }
 
                 Section {
@@ -160,6 +163,7 @@ private struct MainView: View {
 private struct SettingsView: View {
     @ObservedObject var server: BLEServer
     @Environment(\.dismiss) private var dismiss
+    @Bindable private var language = LanguageSettings.shared
     @State private var deviceNameInput = ""
 
     private var trimmedName: String { deviceNameInput.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -170,6 +174,11 @@ private struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    LabeledContent(L("Language")) {
+                        DeviceMenu(options: AppLanguage.allCases, selection: $language.selection, title: { $0.title })
+                    }
+                }
                 Section {
                     TextField(L("Device name"), text: $deviceNameInput)
                         .textInputAutocapitalization(.never)
@@ -301,8 +310,8 @@ private struct DiagnosticsView: View {
     var body: some View {
         Form {
             Section(L("Activity")) {
-                Text(server.status)
-                Text(server.recordingStatus)
+                Text(server.status.description)
+                Text(server.recordingStatus.description)
                 Text(server.spaceStatus)
             }
             Section(L("Last volume adjustment")) { Text(server.lastAction) }

@@ -6,7 +6,20 @@ if arguments.contains("--browser-native-host") { BrowserNativeHost.run() }
 if arguments.contains("--output-validation") { ApplicationOutputValidation.run() }
 guard let action = arguments.first else {
     print(L("Usage: shenglin control status|pair|enabled|exclude|mute|target ... | sources | exclude|mute ..."))
+    print(L("Usage: shenglin language [system|en|zh-Hans|zh-Hant]"))
     exit(2)
+}
+
+if action == "language" {
+    let settings = LanguageSettings.shared
+    if arguments.count == 2, let choice = AppLanguage(rawValue: arguments[1]) {
+        settings.selection = choice
+    } else if arguments.count != 1 {
+        print(L("Usage: shenglin language [system|en|zh-Hans|zh-Hant]"))
+        exit(2)
+    }
+    print(settings.selection.rawValue)
+    exit(0)
 }
 
 if action == "microphone" {

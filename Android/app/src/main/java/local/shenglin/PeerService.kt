@@ -4,6 +4,7 @@ import android.app.*
 import android.content.*
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
+import android.content.res.Resources
 import local.shenglin.microphone.MicrophoneSharing
 import android.media.AudioManager
 import android.os.*
@@ -44,7 +45,7 @@ class PeerService : Service() {
         private set
     private var recording: Boolean? = null
     private var statusIsError = false
-    private var status = ""
+    private var status: () -> String = { getString(R.string.connect_when_enabled) }
         set(value) { field = value; statusIsError = false }
     private var volumeStatus = UiMessage(R.string.volume_unchanged)
     private var demand = false
@@ -87,10 +88,24 @@ class PeerService : Service() {
             writer.println("peer[$index] platform=${peer.platform} lan=${peer.lanConnected} ble=${peer.bleConnected} spaceEligible=${peer.spaceEligible} microphoneShared=${peer.microphoneShared}")
         }
     }
+    // A foreground service survives activity recreation. Swap only its translated
+    // resources on older Android, leaving recording and transport sessions intact.
+    @Volatile private var languageResources: Resources? = null
+    override fun getResources(): Resources = languageResources ?: super.getResources()
+    private val languageChanged = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == AppLanguage.KEY) {
+            languageResources = AppLanguage.localized(baseContext).resources
+            refreshLanguage()
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
-        status = getString(R.string.connect_when_enabled)
         preferences = getSharedPreferences("preferences", MODE_PRIVATE)
+        if (Build.VERSION.SDK_INT < 33) {
+            languageResources = AppLanguage.localized(baseContext).resources
+            preferences.registerOnSharedPreferenceChangeListener(languageChanged)
+        }
         val audio = getSystemService(AudioManager::class.java)
         volume = VolumeController(this, audio)
         volumeStatus = volume.recover()
@@ -108,7 +123,7 @@ class PeerService : Service() {
                     return if (enabled) volume.result() else "paused"
                 }
                 override fun onStatus(message: String, isError: Boolean) {
-                    status = message
+                    status = { message }
                     statusIsError = isError
                     publish()
                 }
@@ -120,7 +135,7 @@ class PeerService : Service() {
                 setSpaceMode(preferences.getString("space", "nearbyOrWiFi")!!)
                 setNetworkScope(preferences.getString("networkScope", "wifi")!!)
             }
-        } catch (error: Exception) { startupFailed = true; status = getString(R.string.startup_failed, errorText(error)); statusIsError = true }
+        } catch (error: Exception) { startupFailed = true; status = { getString(R.string.startup_failed, errorText(error)) }; statusIsError = true }
         publish()
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -137,14 +152,14 @@ class PeerService : Service() {
                     if (startMicrophone) microphoneEnabled = true
                     else if (startSpeaker) speakerEnabled = true
                     else {
-                        enabled = true; status = getString(R.string.connecting_peers)
+                        enabled = true; status = { getString(R.string.connecting_peers) }
                         preferences.edit().putBoolean("enabled", true).apply()
                         transport?.setEnabled(true)
                     }
                     updateLifetime()
                     refreshAudio()
                 } catch (error: RuntimeException) {
-                    status = getString(R.string.service_failed, errorText(error))
+                    status = { getString(R.string.service_failed, errorText(error)) }
                     statusIsError = true
                     if (!running) { stopForeground(STOP_FOREGROUND_REMOVE); foreground = false; stopSelf() }
                 }
@@ -178,9 +193,12 @@ class PeerService : Service() {
         }
         return builder.build()
     }
-    private fun promote(sharing: Boolean, receiving: Boolean) {
+    private fun updateChannel() {
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel("peers", getString(R.string.channel_name), NotificationManager.IMPORTANCE_LOW))
+    }
+    private fun promote(sharing: Boolean, receiving: Boolean) {
+        updateChannel()
         if (Build.VERSION.SDK_INT >= 29) {
             val types = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
                 (if (sharing && Build.VERSION.SDK_INT >= 30) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0) or
@@ -191,7 +209,7 @@ class PeerService : Service() {
     }
     fun pause() {
         enabled = false
-        if (!startupFailed) status = getString(R.string.auto_paused)
+        if (!startupFailed) status = { getString(R.string.auto_paused) }
         preferences.edit().putBoolean("enabled", false).apply()
         transport?.setEnabled(false)
         demand = false; updateLifetime(); reconcile()
@@ -230,12 +248,16 @@ class PeerService : Service() {
     }
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        // The foreground service can outlive the activity when the app language changes.
+        refreshLanguage()
+    }
+    private fun refreshLanguage() {
+        notificationText = ""
+        if (foreground) updateChannel()
         publish()
     }
     private fun publish() {
         val pairing = transport?.pairingSnapshot()
-        mutableState.value = ServiceUiState(enabled, recording, status, volumeStatus.resolve(this),
+        mutableState.value = ServiceUiState(enabled, recording, status(), volumeStatus.resolve(this),
             transport?.peers()?.map { it.uiState() } ?: emptyList(), transport?.discovered()?.map { it.uiState() } ?: emptyList(),
             pairing?.status ?: "idle", pairing?.code, microphoneEnabled, microphone.status, microphone.capturing, speakerEnabled, speaker.status, statusIsError)
         val text = "$enabled|$microphoneEnabled|${microphone.status}|$speakerEnabled|${speaker.status}"
@@ -268,7 +290,11 @@ class PeerService : Service() {
         return checkNotNull(transport) { getString(R.string.connection_not_ready) }
     }
     override fun onBind(intent: Intent): IBinder = binder
-    override fun onDestroy() { microphoneEnabled = false; speakerEnabled = false; pause(); microphone.close(); speaker.close(); super.onDestroy() }
+    override fun onDestroy() {
+        preferences.unregisterOnSharedPreferenceChangeListener(languageChanged)
+        microphoneEnabled = false; speakerEnabled = false
+        pause(); microphone.close(); speaker.close(); super.onDestroy()
+    }
 }
 
 private fun PeerTransport.Peer.uiState() = PeerUiState(id, name, platform, lanConnected, bleConnected, spaceEligible, microphoneShared, pending, speakerShared, directAudioPort)

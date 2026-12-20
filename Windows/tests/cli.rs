@@ -68,3 +68,34 @@ fn language_changes_messages_but_preserves_commands_and_json() {
         assert!(json.is_array());
     }
 }
+
+#[test]
+fn saved_language_survives_relaunch_and_can_be_reset() {
+    let home = std::env::temp_dir().join(format!("shenglin-language-{}", std::process::id()));
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_shenglin"))
+            .env("LOCALAPPDATA", &home)
+            .env_remove("SHENGLIN_LANG")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let original = run(&["help"]).stdout;
+    assert!(!home.exists());
+    for (tag, title) in [
+        ("zh-Hant", "聲鄰 Windows"),
+        ("en", "Shenglin for Windows"),
+        ("zh-Hans", "声邻 Windows"),
+    ] {
+        assert!(run(&["language", tag]).status.success());
+        assert!(!run(&["language", "invalid"]).status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&run(&["language"]).stdout).trim(),
+            tag
+        );
+        assert!(String::from_utf8_lossy(&run(&["help"]).stdout).starts_with(title));
+    }
+    assert!(run(&["language", "system"]).status.success());
+    assert_eq!(run(&["help"]).stdout, original);
+    std::fs::remove_dir_all(home).unwrap();
+}

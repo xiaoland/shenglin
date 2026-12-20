@@ -90,6 +90,7 @@
     <string name="finish_mac_pairing">Finish pairing with the Mac first</string>
     <string name="finish_pairing">Finish pairing first</string>
     <string name="fixed_volume">Volume is fixed on this device. No adjustment made.</string>
+    <string name="follow_system">Follow System</string>
     <string name="home">Home</string>
     <string name="idle">This device is idle</string>
     <string name="input_changed">Audio input changed. Capture stopped.</string>
@@ -107,6 +108,7 @@
     <string name="lan_pairing_canceled">LAN disconnected. Pairing canceled.</string>
     <string name="lan_register_failed">LAN status service registration failed: %1$s</string>
     <string name="lan_verified">LAN verified</string>
+    <string name="language">Language</string>
     <string name="last_event">Last event · %1$s</string>
     <string name="last_volume">Last volume adjustment</string>
     <string name="message_too_large">Message too large</string>

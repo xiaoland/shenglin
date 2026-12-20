@@ -1,5 +1,5 @@
 export default defineBackground(() => {
-  const t = key => chrome.i18n.getMessage(key);
+  // Send message keys to the popup so an open notice can change language.
   const pages = new Map();
   let port, pendingReply = false, lastReply = 0, lastSent = 0, heartbeat, nativeError = '', gain;
   let connection = 'idle', idleTimer;
@@ -14,10 +14,10 @@ export default defineBackground(() => {
     if (!contexts.length) {
       if (message.command !== 'capture') return {active: false};
       await chrome.offscreen.createDocument({url: 'offscreen.html', reasons: ['USER_MEDIA'],
-        justification: t('justification')});
+        justification: chrome.i18n.getMessage('justification')});
     }
     const result = await chrome.runtime.sendMessage({...message, target: 'audio'});
-    if (result?.errorKey) throw Error(t(result.errorKey));
+    if (result?.errorKey) throw Error(result.errorKey);
     return result;
   }
   function connect() {
@@ -29,7 +29,7 @@ export default defineBackground(() => {
       pendingReply = false;
       if (!message.ok || !message.browser || message.browser.leaseSeconds !== 5 ||
           !Number.isFinite(message.browser.gain) || message.browser.gain < 0 || message.browser.gain > 1) {
-        nativeError = message.message || t('unavailable');
+        nativeError = message.message || 'unavailable';
         connection = 'unavailable'; gain = undefined;
         audio({command: 'release-all'}).catch(() => {}); return;
       }
@@ -38,7 +38,7 @@ export default defineBackground(() => {
     });
     current.onDisconnect.addListener(() => {
       if (port !== current) return;
-      nativeError = chrome.runtime.lastError?.message || t('disconnected');
+      nativeError = chrome.runtime.lastError?.message || 'disconnected';
       connection = 'unavailable'; gain = undefined;
       port = undefined; pendingReply = false;
       audio({command: 'release-all'}).catch(() => {});
@@ -76,7 +76,7 @@ export default defineBackground(() => {
     }
     connect();
     if (pendingReply && Date.now() - lastSent > 5000) {
-      disconnectNative(); nativeError = t('timeout');
+      disconnectNative(); nativeError = 'timeout';
       connection = 'unavailable'; await audio({command: 'release-all'}); return;
     }
     if (!pendingReply && port) {
@@ -89,7 +89,7 @@ export default defineBackground(() => {
     await audio({command: 'release', tabId});
   }
   async function execute(message) {
-    if (!Number.isInteger(message.tabId)) throw Error(t('invalidTab'));
+    if (!Number.isInteger(message.tabId)) throw Error('invalidTab');
     const tabId = message.tabId;
     if (['status', 'retry'].includes(message.command)) {
       if (message.command === 'retry') disconnectNative();
@@ -115,15 +115,15 @@ export default defineBackground(() => {
         await chrome.scripting.executeScript({target: {tabId}, world: 'MAIN',
           func: () => window.postMessage({type: 'shenglin-input-stop'}, location.origin)});
       } catch (_) {}
-      await update(); return {...status(tabId), message: t('removed')};
+      await update(); return {...status(tabId), messageKey: 'removed'};
     }
-    if (!['conversation', 'background'].includes(message.command)) throw Error(t('invalidAction'));
-    if (!pages.has(tabId) && pages.size >= 64) throw Error(t('limit'));
+    if (!['conversation', 'background'].includes(message.command)) throw Error('invalidAction');
+    if (!pages.has(tabId) && pages.size >= 64) throw Error('limit');
     const tab = await chrome.tabs.get(tabId), url = new URL(tab.url);
-    if (!['https:', 'http:'].includes(url.protocol)) throw Error(t('httpOnly'));
+    if (!['https:', 'http:'].includes(url.protocol)) throw Error('httpOnly');
     if (message.command === 'conversation' && !(url.protocol === 'https:' && url.hostname === 'chatgpt.com') &&
         !(url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname)))
-      throw Error(t('voiceOnly'));
+      throw Error('voiceOnly');
     const result = await chrome.scripting.executeScript({target: {tabId}, world: 'ISOLATED', func: () => true});
     const documentId = result[0].documentId;
     await remove(tabId);
@@ -135,14 +135,14 @@ export default defineBackground(() => {
         func: () => window.postMessage({type: 'shenglin-input-stop'}, location.origin)});
       const streamId = await chrome.tabCapture.getMediaStreamId({targetTabId: tabId});
       const capture = await audio({command: 'capture', tabId, streamId});
-      if (!capture.active) throw Error(capture.error || t('captureFailed'));
+      if (!capture.active) throw Error(capture.error || 'captureFailed');
     }
     clearTimeout(idleTimer);
     pages.set(tabId, {documentId, origin: url.origin, role: message.command, input: message.command === 'conversation' ? 'unknown' : 'idle'});
     if (!heartbeat) heartbeat = setInterval(() => { pending = pending.then(update).catch(e => { nativeError = e.message; connection = 'unavailable'; gain = undefined; }); }, 1000);
     await update();
-    return {...status(tabId), message: message.command === 'conversation' ?
-      t('callReady') : t('backgroundReady')};
+    return {...status(tabId), messageKey: message.command === 'conversation' ?
+      'callReady' : 'backgroundReady'};
   }
   function status(tabId) {
     const fresh = lastReply && Date.now() - lastReply < 5000;

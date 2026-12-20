@@ -331,6 +331,7 @@
 "Export failed: %@" = "导出失败：%@";
 "Exporting diagnostics…" = "正在导出本地诊断包…";
 "Find Devices and Enter Code" = "查找设备并输入验证码";
+"Follow System" = "跟随系统";
 "General" = "通用";
 "Grant this Mac access in Device Details" = "请在设备详情中授权 Mac";
 "Hide Others" = "隐藏其他应用";
@@ -395,6 +396,7 @@
 "LAN including Ethernet" = "局域网（含网线）";
 "LAN verified" = "局域网已认证";
 "LAN" = "局域网";
+"Language" = "语言";
 "Last volume adjustment" = "最近一次音量操作";
 "Last volume change" = "上次音量操作";
 "Let this Mac lower volume here remotely" = "允许这台 Mac 在异地调低本机音量";
@@ -697,6 +699,7 @@
 "Usage: shenglin control status | driver install | pair start|choose <UUID>|code|cancel | enabled on|off | exclude|mute|microphone add|remove <ID> | target <device ID> <0...0.5>" = "用法：shenglin control status | driver install | pair start|choose <UUID>|code|cancel | enabled on|off | exclude|mute|microphone add|remove <标识> | target <设备 ID> <0...0.5>";
 "Usage: shenglin control status|pair|enabled|exclude|mute|target ... | sources | exclude|mute ..." = "用法：shenglin control status|pair|enabled|exclude|mute|target ... | sources | exclude|mute ...";
 "Usage: shenglin exclude list|add|remove [ID]" = "用法：shenglin exclude list|add|remove [标识]";
+"Usage: shenglin language [system|en|zh-Hans|zh-Hant]" = "用法：shenglin language [system|en|zh-Hans|zh-Hant]";
 "Usage: shenglin mute list|add|remove [ID]" = "用法：shenglin mute list|add|remove [标识]";
 "Use as Remote Speaker" = "用作远程扬声器";
 "Use at least two modifiers and a letter or digit. Avoid system shortcuts." = "组合不可用：请用至少两个修饰键加字母或数字，避开系统保留键。";

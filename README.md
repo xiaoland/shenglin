@@ -22,7 +22,11 @@ Windows 版提供无 GUI 的命令行程序，可由 NSSM 作为服务管理。�
 
 ## 界面语言
 
-开发版支持英文、简体中文和繁体中文。Mac、iPad 和 Android 默认跟随系统语言，也可在支持单独设置 App 语言的系统中为声邻指定语言。浏览器扩展跟随浏览器界面语言，Windows 命令行跟随用户的显示语言。没有匹配的语言时使用英文。切换语言不会改动设备名称、配对记录或命令参数。
+开发版支持 English、简体中文、繁體中文。首次使用时跟随系统或浏览器，无法匹配时使用英文。每个客户端独立保存选择，切换语言不会改动设备名称、配对记录或命令参数。
+
+- Mac 在「设置 → 通用 → 语言」中切换，iPad 和 Android 在「设置 → 语言」中切换。选择「跟随系统」恢复自动匹配。
+- 浏览器扩展在弹窗底部选择语言，选择「跟随浏览器」恢复自动匹配。
+- Mac 和 Windows 命令行用 `shenglin language` 查看已保存的偏好，用 `shenglin language en`、`shenglin language zh-Hans` 或 `shenglin language zh-Hant` 切换，用 `shenglin language system` 恢复自动匹配。Mac 命令行和图形应用独立设置。
 
 ## 文档
 

@@ -9,7 +9,7 @@ import zhTW from '../public/_locales/zh_TW/messages.json';
 let wrapper, response, sendMessage;
 function mockBrowser(query, sendMessage, messages = zhCN) {
   vi.stubGlobal('chrome', {
-    i18n: { getMessage: key => messages[key].message },
+    i18n: { getUILanguage: () => 'zh-CN', getMessage: key => messages[key].message },
     tabs: { query: vi.fn(query) },
     runtime: { sendMessage },
   });
@@ -36,6 +36,7 @@ beforeEach(() => { vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] }
 afterEach(() => {
   wrapper?.unmount();
   wrapper = undefined;
+  localStorage.clear();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -184,4 +185,26 @@ it.each([
   expect(choice('conversation').text()).toBe(call);
   expect(wrapper.get('#notice').text()).toBe(error);
   expect(wrapper.get('[role=group]').attributes('aria-label')).toBe(messages.roleGroup.message);
+});
+
+it('切换语言会同时翻译状态、提示和标题，重开弹窗保留偏好，可恢复跟随浏览器', async () => {
+  const offline = { connection: 'unavailable', nativeError: 'disconnected' };
+  await popup('https://example.com/', offline);
+  for (const [tag, messages] of [['en', en], ['zh-Hans', zhCN], ['zh-Hant', zhTW]]) {
+    await wrapper.get('select').setValue(tag);
+    expect(document.documentElement.lang).toBe(tag);
+    expect(document.title).toBe(messages.extensionName.message);
+    expect(choice('background').text()).toBe(messages.background.message);
+    expect(wrapper.get('#notice').text()).toBe(messages.disconnected.message);
+    expect(wrapper.get('#retry').attributes('aria-label')).toBe(messages.retry.message);
+  }
+  expect(sendMessage).toHaveBeenCalledTimes(1);
+  wrapper.unmount();
+  await popup('https://example.com/', offline);
+  expect(wrapper.get('select').element.value).toBe('zh-Hant');
+  expect(wrapper.get('h1').text()).toBe('聲鄰');
+  await wrapper.get('select').setValue('system');
+  expect(document.documentElement.lang).toBe('zh-CN');
+  expect(wrapper.get('h1').text()).toBe('声邻');
+  expect(wrapper.get('#notice').text()).toBe(zhCN.disconnected.message);
 });

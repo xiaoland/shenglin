@@ -22,6 +22,12 @@ public final class RuntimeChecks extends Instrumentation {
     @Override public void onStart() {
         Bundle result = new Bundle();
         try {
+            if ("language-picker".equals(mode)) {
+                checkLanguagePicker();
+                result.putString("stream", "Compose language switching, persistence and reset passed");
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
             if ("localization".equals(mode)) {
                 checkLanguage("en-US", "Shenglin", "Settings", "Connected: 1 of 2 paired");
                 checkLanguage("zh-CN", "声邻", "设置", "已连接 1 台，共配对 2 台");
@@ -87,14 +93,14 @@ public final class RuntimeChecks extends Instrumentation {
             require(foreground, "connectedDevice foreground service running");
             android.content.SharedPreferences preferences = context.getSharedPreferences("preferences", Context.MODE_PRIVATE);
             String originalScope = preferences.getString("networkScope", null);
-            clickText(context.getString(R.string.settings));
-            if (!"lan".equals(preferences.getString("networkScope", null))) clickText(context.getString(R.string.same_lan));
+            clickText(activity.getString(R.string.settings));
+            if (!"lan".equals(preferences.getString("networkScope", null))) clickText(activity.getString(R.string.same_lan));
             require("lan".equals(preferences.getString("networkScope", null)), "LAN choice saved from Compose UI");
-            clickText(context.getString(R.string.same_wifi));
+            clickText(activity.getString(R.string.same_wifi));
             require("wifi".equals(preferences.getString("networkScope", null)), "Wi-Fi choice saved independently");
-            if ("lan".equals(originalScope)) clickText(context.getString(R.string.same_lan));
+            if ("lan".equals(originalScope)) clickText(activity.getString(R.string.same_lan));
             if (originalScope == null) preferences.edit().remove("networkScope").commit();
-            clickText(context.getString(R.string.home));
+            clickText(activity.getString(R.string.home));
             result.putString("stream", bluetooth + "\nKeystore、Rust SPAKE2、匿名录音查询、真实媒体降音量/恢复、Activity/前台服务、Compose 导航与网络条件保存通过\n");
             finish(Activity.RESULT_OK, result);
         } catch (Throwable error) {
@@ -102,6 +108,32 @@ public final class RuntimeChecks extends Instrumentation {
             finish(Activity.RESULT_CANCELED, result);
         }
     }
+    private void checkLanguagePicker() {
+        Context context = getTargetContext();
+        AppLanguage original = AppLanguage.current(context);
+        Activity activity = startActivitySync(new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        String initial = activity.getString(R.string.language);
+        clickText(activity.getString(R.string.settings));
+        try {
+            clickText(initial);
+            clickText("English");
+            clickText("Language");
+            require(AppLanguage.current(context) == AppLanguage.English, "English saved");
+            clickText("繁體中文");
+            clickText("語言");
+            require(AppLanguage.current(context) == AppLanguage.Traditional, "Traditional saved");
+            clickText("简体中文");
+            clickText("语言");
+            require(AppLanguage.current(context) == AppLanguage.Simplified, "Simplified saved");
+            clickText("跟随系统");
+            require(AppLanguage.current(context) == AppLanguage.System, "system reset");
+        } finally {
+            if (AppLanguage.current(context) != original) {
+                runOnMainSync(() -> original.select(activity));
+            }
+        }
+    }
+
     private void checkLanguage(String tag, String name, String settings, String summary) {
         Configuration config = new Configuration();
         config.setLocale(Locale.forLanguageTag(tag));

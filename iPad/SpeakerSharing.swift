@@ -10,7 +10,7 @@ import UIKit
     }
 
     private(set) var enabled = false
-    private(set) var status = L("Reception off")
+    private(set) var status = LocalizedStatus("Reception off")
     var changed: () -> Void = {}
     private let session: RemoteAudioSession
 
@@ -37,7 +37,7 @@ import UIKit
                     if event == .AVAudioEngineConfigurationChange && (note.object as? AVAudioEngine) !== player.engine { return }
                     self.stopPlayback()
                     self.reconcile()
-                    self.report(L("Playback interrupted. Start playback again from your Mac."))
+                    self.report(LocalizedStatus("Playback interrupted. Start playback again from your Mac."))
                 }
             })
         }
@@ -61,19 +61,19 @@ import UIKit
             clients.removeValue(forKey: id)?.wire.cancel()
         }
         if let playingID, let peerID = clients[playingID]?.binding.peerID, let name = peers[peerID]?.name {
-            report(L("Playing audio from %@", name))
+            report(LocalizedStatus("Playing audio from %@", name))
         } else {
-            report(!enabled ? L("Reception off") : peers.isEmpty ? L("Grant this Mac access in Device Details") :
-                foreground ? L("Waiting for audio from a Mac") : L("Return to Shenglin to start a new stream"))
+            report(!enabled ? LocalizedStatus("Reception off") : peers.isEmpty ? LocalizedStatus("Grant this Mac access in Device Details") :
+                foreground ? LocalizedStatus("Waiting for audio from a Mac") : LocalizedStatus("Return to Shenglin to start a new stream"))
         }
         listeners.update(enabled && foreground ? peers : [:], accept: { [weak self] connection, peer, binding in
             self?.accept(connection, peer: peer, binding: binding)
         }, failure: { [weak self] error in
-            self?.report(L("Could not start the speaker listener. %@", error.localizedDescription))
+            self?.report(LocalizedStatus("Could not start the speaker listener. %@", error.localizedDescription))
         })
     }
 
-    private func report(_ message: String) {
+    private func report(_ message: LocalizedStatus) {
         status = message
         changed()
     }
@@ -84,7 +84,7 @@ import UIKit
         let id = UUID(), wire = PeerAudioConnection(kind: .speaker)
         clients[id] = Client(binding: binding, wire: wire)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            var playbackError: String?
+            var playbackError: LocalizedStatus?
             defer {
                 wire.cancel()
                 let message = playbackError
@@ -118,7 +118,7 @@ import UIKit
                     while true {
                         let pcm = try SpeakerProtocol.pcm(from: wire.next())
                         guard slots.wait(timeout: .now() + 0.3) == .success else {
-                            playbackError = L("Playback is falling behind. Start streaming again from your Mac.")
+                            playbackError = LocalizedStatus("Playback is falling behind. Start streaming again from your Mac.")
                             throw audioFailure(L("Remote playback buffer full"))
                         }
                         try DispatchQueue.main.sync {

@@ -24,7 +24,7 @@ import java.util.UUID
 
 /** Already-paired BLE links. Public methods and listener callbacks run on the main thread. */
 @Suppress("DEPRECATION")
-class BlePeers(context: Context, private val listener: Listener) {
+class BlePeers(private val context: Context, private val listener: Listener) {
     interface Listener {
         fun localUpdate(peerId: String): PeerState.Update
         fun receiveUpdate(peerId: String, update: PeerState.Update): PeerState.Ack
@@ -58,7 +58,6 @@ class BlePeers(context: Context, private val listener: Listener) {
         private val CCCD = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
     }
 
-    private val context = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private val peers = LinkedHashMap<String, Peer>()
     private val centrals = HashMap<String, Central>()

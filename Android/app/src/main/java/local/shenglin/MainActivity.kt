@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.os.*
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -49,6 +50,7 @@ class MainActivity : ComponentActivity() {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) { service = (binder as PeerService.LocalBinder).service() }
         override fun onServiceDisconnected(name: ComponentName) { service = null }
     }
+    override fun attachBaseContext(base: Context) = super.attachBaseContext(AppLanguage.localized(base))
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -285,6 +287,8 @@ class MainActivity : ComponentActivity() {
     var savedName by remember { mutableStateOf(prefs.getString("name", Build.MODEL)!!) }
     val validName = name.trim().let { it.isNotEmpty() && it.codePointCount(0, it.length) <= 40 }
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        LanguagePicker()
+        HorizontalDivider()
         Text(context.getString(R.string.when_others_record), style = MaterialTheme.typography.titleMedium)
         Text(context.getString(R.string.volume_limit, target.toInt()))
         Slider(target, onValueChange = { target = it }, onValueChangeFinished = { service?.setTarget(target.toInt()) }, valueRange = 0f..50f, steps = 49,
@@ -308,6 +312,30 @@ class MainActivity : ComponentActivity() {
             trailingContent = { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null) }, modifier = Modifier.clickable(onClick = diagnostics))
     }
 }
+@Composable private fun LanguagePicker() {
+    val activity = checkNotNull(LocalActivity.current)
+    val context = LocalContext.current
+    var expanded by remember { mutableStateOf(false) }
+    var language by remember { mutableStateOf(AppLanguage.current(context)) }
+    Box {
+        OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
+            Text(context.getString(R.string.language))
+            Spacer(Modifier.weight(1f))
+            Text(language.title(context))
+            Icon(Icons.Outlined.ArrowDropDown, null)
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            AppLanguage.entries.forEach { option ->
+                DropdownMenuItem(text = { Text(option.title(context)) }, onClick = {
+                    expanded = false
+                    language = option
+                    option.select(activity)
+                }, trailingIcon = { if (language == option) Icon(Icons.Outlined.Check, null) })
+            }
+        }
+    }
+}
+
 @Composable private fun Choice(label: String, selected: Boolean, description: String? = null, action: () -> Unit) {
     Row(Modifier.fillMaxWidth().selectable(selected, onClick = action, role = Role.RadioButton).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         RadioButton(selected, null); Spacer(Modifier.width(12.dp)); Column { Text(label); description?.let { Text(it, style = MaterialTheme.typography.bodySmall) } }

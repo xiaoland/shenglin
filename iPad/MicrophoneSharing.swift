@@ -5,7 +5,7 @@ import UIKit
 
 @MainActor final class MicrophoneSharing {
     private(set) var enabled = false
-    private(set) var status = L("Sharing off")
+    private(set) var status = LocalizedStatus("Sharing off")
     var capturing: Bool { capture != nil }
     var changed: () -> Void = {}
     private let session: RemoteAudioSession
@@ -27,13 +27,13 @@ import UIKit
         }
         for name in [AVAudioSession.interruptionNotification, AVAudioSession.mediaServicesWereResetNotification] {
             notifications.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.stopCapture(message: L("Recording interrupted. Turn sharing back on.")); self?.disableAfterInterruption() }
+                Task { @MainActor in self?.stopCapture(message: LocalizedStatus("Recording interrupted. Turn sharing back on.")); self?.disableAfterInterruption() }
             })
         }
         notifications.append(NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 guard let self, let capture = self.capture, !capture.routeMatches else { return }
-                self.stopCapture(message: L("Audio input changed. Turn sharing back on."))
+                self.stopCapture(message: LocalizedStatus("Audio input changed. Turn sharing back on."))
                 self.disableAfterInterruption()
             }
         })
@@ -48,7 +48,7 @@ import UIKit
                 guard let self, self.permissionRequest == request else { return }
                 self.enabled = granted
                 self.reconcile()
-                if !granted { self.status = L("Allow microphone access in Settings"); self.changed() }
+                if !granted { self.status = LocalizedStatus("Allow microphone access in Settings"); self.changed() }
             }
         }
     }
@@ -73,13 +73,13 @@ import UIKit
             clients.removeValue(forKey: id)?.wire.cancel()
         }
         let available = enabled && (foreground || capturing)
-        status = !enabled ? L("Sharing off") : capturing ? L("Sharing built-in microphone") :
-            !available ? L("Return to the iPad to use it again") : peers.isEmpty ? L("Allow microphone access for the receiving device") : L("Waiting for a device to use the microphone")
+        status = !enabled ? LocalizedStatus("Sharing off") : capturing ? LocalizedStatus("Sharing built-in microphone") :
+            !available ? LocalizedStatus("Return to the iPad to use it again") : peers.isEmpty ? LocalizedStatus("Allow microphone access for the receiving device") : LocalizedStatus("Waiting for a device to use the microphone")
         changed()
         listeners.update(enabled && foreground ? peers : [:], accept: { [weak self] connection, peer, binding in
             self?.accept(connection, peer: peer, binding: binding)
         }, failure: { [weak self] error in
-            self?.status = L("Could not start the microphone listener. %@", error.localizedDescription)
+            self?.status = LocalizedStatus("Could not start the microphone listener. %@", error.localizedDescription)
             self?.changed()
         })
     }
@@ -126,7 +126,7 @@ import UIKit
         }
     }
 
-    private func stopCapture(message: String? = nil) {
+    private func stopCapture(message: LocalizedStatus? = nil) {
         if let id = captureID {
             clients[id]?.wire.cancel()
             session.stop(id)

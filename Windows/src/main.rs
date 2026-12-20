@@ -36,6 +36,7 @@ fn run() -> Result<()> {
             println!("{}", tr!(help, env!("CARGO_PKG_VERSION")));
             return Ok(());
         }
+        "language" => return i18n::language_command(&args[1..]),
         "version" | "--version" | "-V" => {
             println!("shenglin {}", env!("CARGO_PKG_VERSION"));
             return Ok(());

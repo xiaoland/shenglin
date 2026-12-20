@@ -24,7 +24,10 @@ import UniformTypeIdentifiers
             window.title = L("Shenglin")
             window.minSize = NSSize(width: 540, height: 500)
             window.setFrameAutosaveName("ShenglinMainWindow")
-            window.contentView = NSHostingView(rootView: MainPanel(model: model))
+            window.contentView = NSHostingView(rootView: MainPanel(model: model)
+                .modifier(InterfaceLanguage { [weak self] in
+                    self?.mainWindow?.title = L("Shenglin")
+                }))
             if !window.setFrameUsingName("ShenglinMainWindow") { window.center() }
             mainWindow = window
         }
@@ -34,6 +37,18 @@ import UniformTypeIdentifiers
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         showMainWindow()
         return true
+    }
+}
+
+// Each AppKit host has its own SwiftUI root. Observe the setting inside the
+// view hierarchy so native titles also update when a different window changes it.
+struct InterfaceLanguage: ViewModifier {
+    var didChange: () -> Void = {}
+
+    func body(content: Content) -> some View {
+        let language = LanguageSettings.shared.selection
+        content.environment(\.locale, language.locale)
+            .onChange(of: language) { _, _ in didChange() }
     }
 }
 
@@ -54,12 +69,14 @@ import UniformTypeIdentifiers
         Settings {
             SettingsPanel(model: delegate.model)
                 .frame(width: 724, height: 590)
-            .onAppear { delegate.model.refreshSources() }
+                .modifier(InterfaceLanguage())
+                .onAppear { delegate.model.refreshSources() }
         }
 
         Window(L("Diagnostics"), id: "diagnostics") {
             DiagnosticsPanel(model: delegate.model)
                 .frame(minWidth: 540, minHeight: 400)
+                .modifier(InterfaceLanguage())
         }
         .defaultSize(width: 600, height: 550)
     }

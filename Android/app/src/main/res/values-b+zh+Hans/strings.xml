@@ -90,6 +90,7 @@
     <string name="finish_mac_pairing">请先完成与 Mac 的配对</string>
     <string name="finish_pairing">请先完成配对</string>
     <string name="fixed_volume">此设备使用固定音量，暂不调整音量</string>
+    <string name="follow_system">跟随系统</string>
     <string name="home">首页</string>
     <string name="idle">本机空闲</string>
     <string name="input_changed">输入路由已变化，采集已中止</string>
@@ -107,6 +108,7 @@
     <string name="lan_pairing_canceled">局域网已断开，配对已取消</string>
     <string name="lan_register_failed">局域网状态服务注册失败：%1$s</string>
     <string name="lan_verified">局域网已认证</string>
+    <string name="language">语言</string>
     <string name="last_event">最近事件 · %1$s</string>
     <string name="last_volume">最近一次音量操作</string>
     <string name="message_too_large">消息过大</string>
