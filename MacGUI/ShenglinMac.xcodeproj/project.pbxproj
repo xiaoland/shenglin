@@ -32,7 +32,7 @@ B00000000000000000000306 = {isa = PBXFileReference; path = RemoteMicrophonePanel
 B00000000000000000000308 = {isa = PBXFileReference; path = AudioAddressSheet.swift; sourceTree = "<group>"; lastKnownFileType = sourcecode.swift;};
 B00000000000000000000307 = {isa = PBXBuildFile; fileRef = B00000000000000000000306;};
 B00000000000000000000309 = {isa = PBXBuildFile; fileRef = B00000000000000000000308;};
-B00000000000000000000304 = {isa = PBXFileReference; path = ../Mac/RemoteMicrophoneMount.swift; sourceTree = "<group>"; lastKnownFileType = sourcecode.swift;};
+B00000000000000000000304 = {isa = PBXFileReference; path = ../Mac/MicrophoneEdit.swift; sourceTree = "<group>"; lastKnownFileType = sourcecode.swift;};
 B00000000000000000000305 = {isa = PBXBuildFile; fileRef = B00000000000000000000304;};
 B00000000000000000000302 = {isa = PBXFileReference; path = ../Mac/RemoteMicrophoneCapture.swift; sourceTree = "<group>"; lastKnownFileType = sourcecode.swift;};
 B00000000000000000000303 = {isa = PBXBuildFile; fileRef = B00000000000000000000302;};

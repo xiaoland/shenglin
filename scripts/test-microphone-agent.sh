@@ -32,6 +32,10 @@ final class AudioForensics {
         return ForensicStatus(coverageSeconds: 123)
     }
 }
+final class RemoteSpeaker {
+    let status: String? = nil
+    func poll() {}
+}
 final class MicrophoneCapture {
     let error: String? = nil
     let captureDiagnostics = CaptureDiagnostics()
@@ -63,7 +67,7 @@ DispatchQueue.global().async {
     fputs("失败：诊断完成后未发布快照。\n", stderr)
     exit(1)
 }
-MicrophoneAgent.run()
+MainActor.assumeIsolated { MicrophoneAgent.run() }
 SWIFT
 swiftc "$work/stubs.swift" "${1:-$repo/Mac/MicrophoneAgent.swift}" "$work/main.swift" -o "$work/check"
 "$work/check" "$work/data"

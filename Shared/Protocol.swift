@@ -111,6 +111,7 @@ public enum InputMuteStore {
 
     public static func change(_ selector: String, add: Bool, at url: URL) throws {
         var muted = try load(at: url)
+        guard muted.contains(selector) != add else { return }
         if add { muted.insert(selector) } else { muted.remove(selector) }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try JSONEncoder().encode(Configuration(muted: muted.sorted())).write(to: url, options: .atomic)

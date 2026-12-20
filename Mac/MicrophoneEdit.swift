@@ -1,0 +1,98 @@
+import Foundation
+import CryptoKit
+#if canImport(ShenglinCore)
+import ShenglinCore
+#endif
+
+extension MicrophoneStore {
+    static func peer(_ id: String) throws -> PairedPeer {
+        guard let peer = try PairingStore.peers().first(where: { MicrophoneProtocol.peerID($0) == id }) else {
+            throw MicrophoneProtocol.failure(L("Paired device not found"))
+        }
+        return peer
+    }
+
+    static func mount(peerID: String, microphone: PeerMicrophone) throws -> DedicatedMicrophone {
+        let peer = try peer(peerID)
+        guard VirtualMicrophone.pluginID != nil else { throw MicrophoneProtocol.failure(L("Install the Shenglin microphone driver first")) }
+        let source = RemoteMicrophoneSource(peerID: peerID, sourceID: microphone.id)
+        guard source.valid, microphone.sampleRate == 48000, microphone.channels == 1 else { throw MicrophoneProtocol.failure(L("Invalid remote microphone configuration")) }
+        let digest = SHA256.hash(data: Data("\(peerID)\0\(microphone.id)".utf8)).map { String(format: "%02x", $0) }.joined()
+        let device = DedicatedMicrophone(bundle: "remote.\(digest)", name: String("\(peer.name) · \(microphone.name)".prefix(36)),
+            sampleRate: 48000, channels: 1, remoteSource: source)
+        var devices = try load()
+        if let existing = devices.first(where: { $0.remoteSource == source }) { return existing }
+        devices.append(device)
+        try save(devices)
+        return device
+    }
+
+    enum Removal { case any, remoteOnly }
+    enum Edit {
+        case addDefault(name: String)
+        case select(name: String, source: PhysicalInputSource)
+        case gain(Float)
+        case mute(Bool)
+        case remove(Removal)
+    }
+
+    static func apply(_ edit: Edit, to selector: String) throws {
+        let devices = try load()
+        let index = devices.firstIndex { $0.selector == selector }
+        let current = index.map { devices[$0] }
+        func requireIdle(_ message: String) throws {
+            if let current, let id = VirtualMicrophone.deviceID(uid: current.uid), activeInputPIDs(on: id)?.isEmpty != true {
+                throw MicrophoneProtocol.failure(message)
+            }
+        }
+        func local(_ name: String, _ source: PhysicalInputSource) -> DedicatedMicrophone {
+            DedicatedMicrophone(bundle: String(selector.dropFirst(7)), name: name, sourceUID: source.id,
+                                sampleRate: source.sampleRate, channels: source.channels)
+        }
+        var updated = devices
+        switch edit {
+        case .addDefault(let name):
+            try requireDriver(selector)
+            guard current == nil else { return }
+            guard let source = PhysicalInputSource.available().first(where: \.isDefault) else {
+                throw MicrophoneProtocol.failure(L("Connect and select a physical microphone first"))
+            }
+            updated.append(local(name, source))
+        case .select(let name, let source):
+            try requireDriver(selector)
+            guard current?.remoteSource == nil else { throw MicrophoneProtocol.failure(L("Invalid remote microphone configuration")) }
+            try requireIdle(L("Stop using this dedicated microphone before changing sources"))
+            if let index { updated[index] = local(name, source) } else { updated.append(local(name, source)) }
+        case .gain(let gain):
+            guard let index, current?.remoteSource != nil else { throw MicrophoneProtocol.failure(L("Remote microphone not found")) }
+            updated[index].gain = gain == 1 ? nil : gain
+        case .mute(let muted):
+            guard current != nil else { throw MicrophoneProtocol.failure(L("Add a dedicated microphone for this app first")) }
+            return try MuteStore.change(selector, add: muted)
+        case .remove(let scope):
+            switch scope {
+            case .any:
+                try requireDriver(selector)
+                try requireIdle(L("Stop using this dedicated microphone before removing it"))
+            case .remoteOnly:
+                guard current?.remoteSource != nil else { throw MicrophoneProtocol.failure(L("Remote microphone not found")) }
+                try requireIdle(L("Stop using the remote microphone before unmounting it"))
+            }
+            if let index { updated.remove(at: index) }
+            try save(updated)
+            do { try MuteStore.change(selector, add: false) }
+            catch {
+                try save(devices)
+                throw error
+            }
+            return
+        }
+        try save(updated)
+    }
+
+    private static func requireDriver(_ selector: String) throws {
+        guard selector.hasPrefix("bundle:"), VirtualMicrophone.pluginID != nil else {
+            throw MicrophoneProtocol.failure(L("A newer driver and a valid app bundle ID are required"))
+        }
+    }
+}

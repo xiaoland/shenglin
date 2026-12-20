@@ -221,9 +221,7 @@
 "Could not save device name: %@" = "无法保存设备名称：%@";
 "Could not save device settings. %@" = "无法保存设备设置。%@";
 "Could not save exclusions: %@" = "无法保存排除设置：%@";
-"Could not save input gain: %@" = "无法保存输入增益：%@";
 "Could not save microphone access: %@" = "麦克风授权保存失败：%@";
-"Could not save microphone mute settings: %@" = "无法保存麦克风静音设置：%@";
 "Could not save new pairing: %@" = "无法保存新配对：%@";
 "Could not save remote coordination. %@" = "无法保存异地协同设置。%@";
 "Could not save speaker access. %@" = "扬声器授权保存失败。%@";

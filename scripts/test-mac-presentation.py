@@ -38,7 +38,7 @@ volume = member(views, 'struct VolumeTargetControl:', 'private struct MainPanel:
 volume_range = member(volume, '    private var sliderRange:', '    var body:')
 output = member(model, '    @discardableResult private func updateOutputQuiet(', '    func installBrowserAdapter()')
 notice = member(output, '        let nextNotice:', '        let protectedNames')
-microphone_name = member(model, '    func microphoneSourceDescription(', '    @discardableResult func setMicrophoneGain(')
+microphone_name = member(model, '    func microphoneSourceDescription(', '    func mountMicrophone(')
 nearby_filter = member(model, '            let pairedIDs = Set(self.sessions', '        }, onStatus:')
 
 

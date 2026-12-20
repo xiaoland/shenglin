@@ -33,8 +33,7 @@ struct RemoteMicrophonePanel: View {
                         Spacer()
                         NativeButton(L("Mount")) {
                             do {
-                                let device = try RemoteMicrophoneMount.add(peerID: selected, microphone: microphone)
-                                model.refreshSources()
+                                let device = try model.mountMicrophone(peerID: selected, microphone: microphone)
                                 message = L("Mounted “%@”. Select this input in your recording app.", device.deviceName)
                             } catch { message = error.localizedDescription }
                         }

@@ -748,13 +748,9 @@ struct PeerDisplay: Identifiable, Equatable {
         }
     }
 
-    func toggleMute(_ source: SourceCandidate) {
-        _ = setMuted(source.selector, add: !source.isMuted)
-    }
-
     private func toggleMute(_ selector: String) {
         do {
-            if setMuted(selector, add: !(try MuteStore.load()).contains(selector)), !sharedShortcutEnabled {
+            if editMicrophone(selector, .mute(!(try MuteStore.load()).contains(selector))), !sharedShortcutEnabled {
                 muteFeedback?.stop()
                 muteFeedback?.currentTime = 0
                 muteFeedback?.play()
@@ -838,9 +834,9 @@ struct PeerDisplay: Identifiable, Equatable {
         shortcutMessage = ""
     }
 
-    private func setShortcut(_ shortcut: MicrophoneHotKey, for selector: String) {
-        guard !microphoneShortcuts.contains(where: { $0.key != selector &&
-            $0.value.keyCode == shortcut.keyCode && $0.value.modifiers == shortcut.modifiers }) else {
+    func setShortcut(_ shortcut: MicrophoneHotKey?, for selector: String) {
+        if let shortcut, microphoneShortcuts.contains(where: { $0.key != selector &&
+            $0.value.keyCode == shortcut.keyCode && $0.value.modifiers == shortcut.modifiers }) {
             shortcutMessage = L("Another dedicated microphone already uses this shortcut.")
             return
         }
@@ -849,43 +845,12 @@ struct PeerDisplay: Identifiable, Equatable {
             updated[selector] = shortcut
             try HotKeyStore.save(updated)
             microphoneShortcuts = updated
-            cancelShortcutRecording()
-            activateMicrophoneShortcuts()
-        } catch {
-            shortcutMessage = L("Could not set shortcut: %@", error.localizedDescription)
-        }
-    }
-
-    func clearShortcut(for selector: String) {
-        var updated = microphoneShortcuts
-        updated.removeValue(forKey: selector)
-        do {
-            try HotKeyStore.save(updated)
-            microphoneShortcuts = updated
             if recordingShortcutFor == selector { cancelShortcutRecording() }
             activateMicrophoneShortcuts()
-        } catch { shortcutMessage = L("Could not clear shortcut: %@", error.localizedDescription) }
-    }
-
-    private func setMuted(_ selector: String, add: Bool) -> Bool {
-        do {
-            guard try MicrophoneStore.load().contains(where: { $0.selector == selector }) else {
-                throw NSError(domain: "Shenglin", code: 1,
-                    userInfo: [NSLocalizedDescriptionKey: L("Add a dedicated microphone for this app first")])
-            }
-            try MuteStore.change(selector, add: add)
-            AudioForensics.shared.event(selector, "mute-changed", ["muted": add])
-            refreshSources()
-            input?.poll()
-            return true
         } catch {
-            errorMessage = L("Could not save microphone mute settings: %@", error.localizedDescription)
-            return false
+            shortcutMessage = shortcut == nil ? L("Could not clear shortcut: %@", error.localizedDescription)
+                : L("Could not set shortcut: %@", error.localizedDescription)
         }
-    }
-
-    func removeMicrophone(_ source: SourceCandidate) {
-        _ = setMicrophone(source.selector, name: source.name, add: false)
     }
 
     func microphoneSourceDescription(_ device: DedicatedMicrophone) -> String {
@@ -900,21 +865,11 @@ struct PeerDisplay: Identifiable, Equatable {
         return L("Source: %@ · %@ Hz / channels: %@", name, device.outputSampleRate, device.outputChannels)
     }
 
-    @discardableResult func setMicrophoneGain(_ selector: String, gain: Float) -> Bool {
-        do {
-            var devices = try MicrophoneStore.load()
-            guard let index = devices.firstIndex(where: { $0.selector == selector && $0.remoteSource != nil }) else {
-                throw MicrophoneProtocol.failure(L("Remote microphone not found"))
-            }
-            devices[index].gain = gain == 1 ? nil : gain
-            try MicrophoneStore.save(devices)
-            input?.poll()
-            refreshSources()
-            return true
-        } catch {
-            errorMessage = L("Could not save input gain: %@", error.localizedDescription)
-            return false
-        }
+    func mountMicrophone(peerID: String, microphone: PeerMicrophone) throws -> DedicatedMicrophone {
+        let device = try MicrophoneStore.mount(peerID: peerID, microphone: microphone)
+        input?.poll()
+        refreshSources()
+        return device
     }
 
     func changeMicrophoneSource(_ source: SourceCandidate) {
@@ -924,7 +879,7 @@ struct PeerDisplay: Identifiable, Equatable {
             return
         }
         guard let selected = choosePhysicalSource() else { return }
-        _ = setMicrophone(source.selector, name: source.name, add: true, selectedSource: selected)
+        editMicrophone(source.selector, .select(name: source.name, source: selected))
     }
 
     func forensicDescription(for selector: String) -> String {
@@ -1006,43 +961,13 @@ struct PeerDisplay: Identifiable, Equatable {
         return alert.runModal() == .alertFirstButtonReturn ? sources[picker.indexOfSelectedItem] : nil
     }
 
-    private func setMicrophone(_ selector: String, name: String, add: Bool,
-                               selectedSource: PhysicalInputSource? = nil) -> Bool {
+    @discardableResult func editMicrophone(_ selector: String, _ edit: MicrophoneStore.Edit) -> Bool {
         do {
-            guard selector.hasPrefix("bundle:"), VirtualMicrophone.pluginID != nil else {
-                throw NSError(domain: "Shenglin", code: 1,
-                    userInfo: [NSLocalizedDescriptionKey: L("A newer driver and a valid app bundle ID are required")])
+            try MicrophoneStore.apply(edit, to: selector)
+            if case .remove = edit, microphoneShortcuts[selector] != nil || recordingShortcutFor == selector {
+                setShortcut(nil, for: selector)
             }
-            var devices = try MicrophoneStore.load()
-            if add {
-                let previous = devices.firstIndex { $0.selector == selector }
-                if let source = selectedSource ?? (previous == nil ? PhysicalInputSource.available().first(where: \.isDefault) : nil) {
-                    let device = DedicatedMicrophone(bundle: String(selector.dropFirst(7)), name: name,
-                        sourceUID: source.id, sampleRate: source.sampleRate, channels: source.channels)
-                    if let previous {
-                        if let id = VirtualMicrophone.deviceID(uid: devices[previous].uid), activeInputPIDs(on: id)?.isEmpty != true {
-                            throw NSError(domain: "Shenglin", code: 2,
-                                userInfo: [NSLocalizedDescriptionKey: L("Stop using this dedicated microphone before changing sources")])
-                        }
-                        devices[previous] = device
-                    } else { devices.append(device) }
-                } else if previous == nil {
-                    throw NSError(domain: "Shenglin", code: 2,
-                        userInfo: [NSLocalizedDescriptionKey: L("Connect and select a physical microphone first")])
-                }
-            } else {
-                if let existing = devices.first(where: { $0.selector == selector }),
-                   let id = VirtualMicrophone.deviceID(uid: existing.uid) {
-                    guard let clients = activeInputPIDs(on: id), clients.isEmpty else {
-                        throw NSError(domain: "Shenglin", code: 2,
-                            userInfo: [NSLocalizedDescriptionKey: L("Stop using this dedicated microphone before removing it")])
-                    }
-                }
-                devices.removeAll { $0.selector == selector }
-                try MuteStore.change(selector, add: false)
-            }
-            try MicrophoneStore.save(devices)
-            if !add { clearShortcut(for: selector) }
+            if case .mute(let muted) = edit { AudioForensics.shared.event(selector, "mute-changed", ["muted": muted]) }
             input?.poll()
             refreshSources()
             if errorMessage == microphoneUpdateError { errorMessage = "" }
@@ -1112,8 +1037,7 @@ struct PeerDisplay: Identifiable, Equatable {
         }
         if microphone {
             guard let source = choosePhysicalSource() else { return }
-            _ = setMicrophone("bundle:\(bundle)", name: url.deletingPathExtension().lastPathComponent,
-                add: true, selectedSource: source)
+            editMicrophone("bundle:\(bundle)", .select(name: url.deletingPathExtension().lastPathComponent, source: source))
         }
         else { _ = setExcluded("bundle:\(bundle)", add: true) }
     }
@@ -1296,25 +1220,21 @@ struct PeerDisplay: Identifiable, Equatable {
                     guard let selector = request.value, let gain = request.gain else {
                         throw MicrophoneProtocol.failure(L("Missing mount ID or input gain"))
                     }
-                    guard setMicrophoneGain(selector, gain: gain) else {
-                        throw MicrophoneProtocol.failure(errorMessage)
-                    }
+                    guard editMicrophone(selector, .gain(gain)) else { throw MicrophoneProtocol.failure(errorMessage) }
                     return ControlResponse(ok: true, message: L("Input gain saved"), status: nil)
                 case "microphone.remote.sources", "microphone.remote.mount":
                     guard let id = request.value else { throw MicrophoneProtocol.failure(L("Missing peer ID")) }
-                    let peer = try RemoteMicrophoneMount.peer(id)
+                    let peer = try MicrophoneStore.peer(id)
                     let sources = try await Task.detached { try MicrophoneProtocol.sources(peer: peer) }.value
                     if request.command == "microphone.remote.sources" {
                         return ControlResponse(ok: true, message: nil, status: nil, microphones: sources)
                     }
                     guard let source = sources.first(where: { $0.id == request.sourceID }) else { throw MicrophoneProtocol.failure(L("The other device has not granted access to this input")) }
-                    let device = try RemoteMicrophoneMount.add(peerID: id, microphone: source)
-                    refreshSources()
+                    let device = try mountMicrophone(peerID: id, microphone: source)
                     return ControlResponse(ok: true, message: nil, status: nil, mounts: [device])
                 case "microphone.remote.unmount":
                     guard let selector = request.value else { throw MicrophoneProtocol.failure(L("Missing mount ID")) }
-                    try RemoteMicrophoneMount.remove(selector)
-                    clearShortcut(for: selector); input?.poll(); refreshSources()
+                    guard editMicrophone(selector, .remove(.remoteOnly)) else { throw MicrophoneProtocol.failure(errorMessage) }
                     return ControlResponse(ok: true, message: L("Remote microphone removed"), status: nil)
                 default: throw MicrophoneProtocol.failure(L("Unknown microphone operation"))
                 }
@@ -1354,13 +1274,15 @@ struct PeerDisplay: Identifiable, Equatable {
         case "enabled.off": setEnabled(false)
         case "exclude.add", "exclude.remove", "mute.add", "mute.remove":
             if let selector = request.value.flatMap(ExclusionStore.normalized) {
-                let change = request.command.hasPrefix("exclude.") ? setExcluded : setMuted
-                if !change(selector, request.command.hasSuffix(".add")) { problem = errorMessage }
+                let add = request.command.hasSuffix(".add")
+                let ok = request.command.hasPrefix("exclude.") ? setExcluded(selector, add: add) : editMicrophone(selector, .mute(add))
+                if !ok { problem = errorMessage }
             } else { problem = L("Invalid app ID") }
         case "microphone.add", "microphone.remove":
             if let value = request.value, let selector = ExclusionStore.normalized(value), selector.hasPrefix("bundle:") {
                 let name = sources.first(where: { $0.selector == selector })?.name ?? String(selector.dropFirst(7))
-                if !setMicrophone(selector, name: name, add: request.command == "microphone.add") { problem = errorMessage }
+                let edit: MicrophoneStore.Edit = request.command == "microphone.add" ? .addDefault(name: name) : .remove(.any)
+                if !editMicrophone(selector, edit) { problem = errorMessage }
             } else { problem = L("Enter the app bundle ID") }
         case "target.set":
             if let value = request.value, let split = value.lastIndex(of: ":"),

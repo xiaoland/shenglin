@@ -157,7 +157,7 @@ private struct MainPanel: View {
                                      source.microphoneInUse ? L("In use") : L("Idle"))
                                     .font(.callout).foregroundStyle(.secondary)
                                 NativeSwitch(L("Mute %@", source.name), isOn: Binding(
-                                    get: { source.isMuted }, set: { _ in model.toggleMute(source) })).fixedSize()
+                                    get: { source.isMuted }, set: { model.editMicrophone(source.selector, .mute($0)) })).fixedSize()
                                     .help(model.microphoneShortcuts[source.selector]?.title ?? L("Set a shortcut in Settings"))
                             }
                         }
@@ -297,7 +297,7 @@ struct MicrophoneConfiguration: View {
                     Text(L("Input gain"))
                     Spacer()
                     NativePicker(label: L("Input gain"), options: MicrophoneGain.values,
-                                 selection: Binding(get: { device.inputGain }, set: { model.setMicrophoneGain(source.selector, gain: $0) }),
+                                 selection: Binding(get: { device.inputGain }, set: { model.editMicrophone(source.selector, .gain($0)) }),
                                  title: { $0 == 1 ? L("Original (1×)") : L("%@×", Int($0)) }).frame(width: 120)
                 }
             }
@@ -318,13 +318,13 @@ struct MicrophoneConfiguration: View {
                     else { model.recordShortcut(for: source) }
                 }
                 if model.microphoneShortcuts[source.selector] != nil {
-                    NativeButton(L("Clear")) { model.clearShortcut(for: source.selector) }
+                    NativeButton(L("Clear")) { model.setShortcut(nil, for: source.selector) }
                 }
             }
             if let warning = model.microphoneShortcuts[source.selector]?.systemShortcutWarning {
                 Text(warning).font(.caption).foregroundStyle(.orange)
             }
-            NativeButton(L("Remove Dedicated Microphone"), destructive: true) { model.removeMicrophone(source) }
+            NativeButton(L("Remove Dedicated Microphone"), destructive: true) { model.editMicrophone(source.selector, .remove(.any)) }
                 .disabled(model.sourceActivityUnknown || source.microphoneInUse)
         } label: {
             ApplicationLabel(source: source)

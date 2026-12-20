@@ -113,7 +113,7 @@ struct QuickPanel: View {
                             Text(source.name).lineLimit(1).truncationMode(.middle).help(source.name)
                             Spacer(minLength: 4)
                             NativeSwitch(L("Mute %@", source.name), isOn: Binding(
-                                get: { source.isMuted }, set: { _ in model.toggleMute(source) })).fixedSize()
+                                get: { source.isMuted }, set: { model.editMicrophone(source.selector, .mute($0)) })).fixedSize()
                         }.frame(height: 21)
                     }
                 }
