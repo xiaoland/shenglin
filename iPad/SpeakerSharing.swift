@@ -149,6 +149,7 @@ import UIKit
                           let operation = request["operation"], operation == "probe" || operation == "play" else {
                         throw audioFailure(L("Unsupported speaker request"))
                     }
+                    let decoder = operation == "play" && request["codec"] == "opus" ? SpeakerOpusDecoder() : nil
                     let (slots, initial): (DispatchSemaphore?, SpeakerLevel?) = try DispatchQueue.main.sync {
                         guard let self, self.enabled, self.clients[id] != nil, binding.allowed(by: self.peers) else {
                             throw audioFailure(L("Sharing stopped"))
@@ -157,7 +158,8 @@ import UIKit
                             SpeakerInvitations.shared.listen(request, from: connection.endpoint, peer: peerID)
                         }
                         guard operation == "play" else { return (nil, self.level) }
-                        let player = try self.session.start(SpeakerPlayback { [weak self] in
+                        let timing: SpeakerProtocol.Timing = decoder != nil && binding.port != nil ? .directOpus : .standard
+                        let player = try self.session.start(SpeakerPlayback(timing: timing) { [weak self] in
                             guard let self, self.playingID == id else { return }
                             self.reconcile()
                         }, for: id)
@@ -168,14 +170,17 @@ import UIKit
                         try wire.respond(["available": true, "volume": initial != nil])
                         return
                     }
-                    if let initial { try wire.respond(["ready": true, "volume": initial.value]) }
-                    else { try wire.respond(["ready": true]) }
+                    var response: [String: Any] = ["ready": true]
+                    if let initial { response["volume"] = initial.value }
+                    if decoder != nil { response["codec"] = "opus" }
+                    try wire.respond(response)
                     var received = 0
                     while true {
                         let frame = try wire.next()
                         let boundary = received % SpeakerProtocol.acknowledgementInterval == 0
                         let edit = initial != nil && boundary ? try SpeakerProtocol.volumeCommand(from: frame) : nil
-                        let pcm = try SpeakerProtocol.pcm(from: edit == nil ? frame : wire.next())
+                        let audio = edit == nil ? frame : try wire.next()
+                        let pcm = try decoder?.decode(audio) ?? SpeakerPlayback.uncompressed(audio)
                         guard slots.wait(timeout: .now() + 0.3) == .success else {
                             playbackError = LocalizedStatus("Playback is falling behind. Start streaming again from your Mac.")
                             throw audioFailure(L("Remote playback buffer full"))
@@ -210,16 +215,18 @@ import UIKit
     static let kind = PeerAudioKind.speaker
     private var activated = false
     let engine = AVAudioEngine()
-    let slots = DispatchSemaphore(value: 8)
+    let slots: DispatchSemaphore
     private let session = AVAudioSession.sharedInstance()
     private let node = AVAudioPlayerNode()
-    private var packetsBeforeStart = 3
+    private var packetsBeforeStart: Int
     private(set) var hasPlayedAudio = false
     private var onFirstAudio: (@MainActor () -> Void)?
-    private let format = AVAudioFormat(standardFormatWithSampleRate: Double(SpeakerProtocol.sampleRate),
-                                       channels: AVAudioChannelCount(SpeakerProtocol.channels))!
+    private nonisolated static let format = AVAudioFormat(standardFormatWithSampleRate: Double(SpeakerProtocol.sampleRate),
+                                                         channels: AVAudioChannelCount(SpeakerProtocol.channels))!
 
-    init(onFirstAudio: @escaping @MainActor () -> Void) {
+    init(timing: SpeakerProtocol.Timing, onFirstAudio: @escaping @MainActor () -> Void) {
+        packetsBeforeStart = timing.prebuffer
+        slots = DispatchSemaphore(value: timing.prebuffer + SpeakerProtocol.acknowledgementInterval + 1)
         self.onFirstAudio = onFirstAudio
     }
 
@@ -228,28 +235,39 @@ import UIKit
         try session.setActive(true)
         activated = true
         engine.attach(node)
-        engine.connect(node, to: engine.mainMixerNode, format: format)
+        engine.connect(node, to: engine.mainMixerNode, format: Self.format)
         try engine.start()
     }
 
-    func enqueue(_ pcm: Data) throws {
+    nonisolated static func uncompressed(_ frame: Data) throws -> AVAudioPCMBuffer {
+        let pcm = try SpeakerProtocol.pcm(from: frame)
         guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(SpeakerProtocol.packetFrames)),
               let channels = buffer.floatChannelData else { throw audioFailure(L("Could not allocate playback buffer")) }
         buffer.frameLength = buffer.frameCapacity
-        // The sender fills idle time with silence. Confirm playback only after a signal reaches the output.
-        var containsSignal = false
         pcm.withUnsafeBytes { bytes in
             for frame in 0..<SpeakerProtocol.packetFrames {
                 channels[0][frame] = bytes.loadUnaligned(fromByteOffset: frame * 8, as: Float.self)
                 channels[1][frame] = bytes.loadUnaligned(fromByteOffset: frame * 8 + 4, as: Float.self)
-                if onFirstAudio != nil && (abs(channels[0][frame]) > 0.0001 || abs(channels[1][frame]) > 0.0001) {
-                    containsSignal = true
-                }
             }
         }
+        return buffer
+    }
+
+    func enqueue(_ buffer: AVAudioPCMBuffer) throws {
+        guard let channels = buffer.floatChannelData else { throw audioFailure(L("Invalid speaker audio packet format")) }
+        // Confirm playback only after a signal reaches the output.
+        let containsSignal = onFirstAudio != nil && (0..<Int(buffer.frameLength)).contains {
+            abs(channels[0][$0]) > 0.0001 || abs(channels[1][$0]) > 0.0001
+        }
+        // Idle packets keep control flowing before the Mac starts playing.
+        // Counting those toward pre-roll can leave an empty queue at the first note.
+        if onFirstAudio != nil && !containsSignal {
+            slots.signal()
+            return
+        }
         let slots = slots
-        let notify = containsSignal ? onFirstAudio : nil
-        if containsSignal { onFirstAudio = nil }
+        let notify = onFirstAudio
+        onFirstAudio = nil
         node.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
             slots.signal()
             guard let notify else { return }

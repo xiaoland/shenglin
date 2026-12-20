@@ -22,6 +22,21 @@ final class AudioPacketBufferTests: XCTestCase {
         XCTAssertEqual(try samples.read(until: .distantPast), packet)
     }
 
+    func testOnlyACompletePacketReleasesTheWaitingReaderAfterAnIdleTimeout() throws {
+        let samples = AudioPacketBuffer(packetBytes: 4, overflow: .dropOldest)
+        samples.append(Data([1]))
+        XCTAssertNil(try samples.read(until: Date().addingTimeInterval(0.01)))
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.01) {
+            samples.append(Data([2]))
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.01) {
+                samples.append(Data([3, 4, 5]))
+            }
+        }
+        XCTAssertEqual(try samples.read(until: Date().addingTimeInterval(1)), Data([1, 2, 3, 4]))
+        samples.append(Data([6, 7, 8]))
+        XCTAssertEqual(try samples.read(until: .distantPast), Data([5, 6, 7, 8]))
+    }
+
     func testStereoPacketUsesDistinctChannelsAndRejectsInvalidSamples() throws {
         var input = Data([2])
         let stereo: [Float] = [0.75, -0.25]

@@ -167,6 +167,15 @@ public enum SpeakerProtocol {
     public static let acknowledgementInterval = 4
     public static let acknowledgement = Data([3])
 
+    // On a direct route the return path can stall for several hundred milliseconds.
+    // Keep enough audio in flight to ride out a delayed receipt without starving the player.
+    public enum Timing {
+        case standard, directOpus
+        var window: Int { self == .directOpus ? 8 : 3 }
+        var prebuffer: Int { self == .directOpus ? window * acknowledgementInterval : 3 }
+        var timeout: Double { self == .directOpus ? 3 : 1 }
+    }
+
     public static func receipt(level: SpeakerLevel?) -> Data {
         level?.frame(3) ?? acknowledgement
     }
@@ -177,25 +186,40 @@ public enum SpeakerProtocol {
     }
 
     public static func play(over wire: PeerAudioConnection, packets: AudioPacketBuffer,
-                            volume: SpeakerVolumeSync? = nil, acknowledged: () -> Void) throws {
+                            volume: SpeakerVolumeSync? = nil, encoder: SpeakerOpusEncoder? = nil,
+                            timing: Timing = .standard,
+                            acknowledged: () -> Void) throws {
         let silence = Data(count: packetBytes)
+        let period = Double(packetFrames) / Double(sampleRate)
+        var capturing = false
+        var window = timing == .directOpus ? 1 : timing.window
         var batches = 0
+        var receipts = 0
         while true {
             if let edit = volume?.change(for: batches + 1) { try wire.send(edit.frame(4)) }
             for _ in 0..<acknowledgementInterval {
-                let packet = try packets.read(until: Date().addingTimeInterval(0.02)) ?? silence
-                try wire.send(Data([2]) + (volume?.muted == true ? silence : packet))
+                // Tap callbacks need not align with packet boundaries. Allow one
+                // extra period for a partial packet, but keep idle silence paced.
+                let deadline = Date().addingTimeInterval(capturing ? 2 * period : period)
+                let packet = try packets.read(until: deadline)
+                capturing = packet != nil
+                // An idle tap can take seconds to fill the direct window. Confirm
+                // the first idle group immediately, then pipeline from the first sample.
+                if capturing { window = timing.window }
+                let pcm = volume?.muted == true ? silence : packet ?? silence
+                let frame = try encoder?.encode(pcm) ?? Data([2]) + pcm
+                try wire.send(frame)
             }
-            // Keep the v1 acknowledgement cadence, with at most three unacknowledged batches (240 ms).
             batches += 1
-            if batches < 3 { continue }
-            let receipt = try wire.next(timeout: 1)
+            if batches - receipts < window { continue }
+            let receipt = try wire.next(timeout: timing.timeout)
+            receipts += 1
             if let volume, receipt.first == 3, receipt.count == 3 {
-                volume.receive(try SpeakerLevel(frame: receipt), for: batches - 2)
+                volume.receive(try SpeakerLevel(frame: receipt), for: receipts)
             } else if receipt != acknowledgement {
                 throw audioFailure(L("Invalid playback acknowledgment"))
             }
-            if batches == 3 { acknowledged() }
+            if receipts == 1 { acknowledged() }
         }
     }
 
@@ -242,7 +266,7 @@ public final class PeerAudioConnection: @unchecked Sendable {
         return .service(name: name, type: type, domain: domain, interface: interface)
     }
 
-    public func connect(peer: PairedPeer, discoveredEndpoint: NWEndpoint? = nil) throws {
+    public func connect(peer: PairedPeer, discoveredEndpoint: NWEndpoint? = nil, waitingForWake: Bool = false) throws {
         if discoveredEndpoint == nil, let address = peer.effectiveAudioAddress {
             do { try startDirect(address) }
             catch {
@@ -254,7 +278,7 @@ public final class PeerAudioConnection: @unchecked Sendable {
         } else {
             try startLAN(peer, endpoint: discoveredEndpoint)
         }
-        try authenticate(peer)
+        try authenticate(peer, waitingForWake: waitingForWake)
     }
 
     private var tcp: NWParameters {
@@ -302,9 +326,9 @@ public final class PeerAudioConnection: @unchecked Sendable {
         return candidate.currentPath?.remoteEndpoint
     }
 
-    private func authenticate(_ peer: PairedPeer, service: String? = nil) throws {
+    private func authenticate(_ peer: PairedPeer, service: String? = nil, waitingForWake: Bool = false) throws {
         let domain = service ?? kind.rawValue
-        let hello = try readJSONLine()
+        let hello = try readJSONLine(timeout: waitingForWake ? 8 : 3)
         guard hello["version"] as? Int == 1, let raw = hello["nonce"] as? String,
               let server = Data(base64Encoded: raw), server.count == 32 else { throw audioFailure(L("Invalid audio protocol version or challenge")) }
         let client = Data((0..<32).map { _ in UInt8.random(in: .min ... .max) })
@@ -434,7 +458,7 @@ public final class PeerAudioConnection: @unchecked Sendable {
         guard (1...16384).contains(frame.count) else { throw audioFailure(L("Invalid audio frame length")) }
         let record = try audioSeal(key: tx, sequence: sent, plaintext: frame); sent += 1
         var size = UInt32(record.count).bigEndian
-        try write(withUnsafeBytes(of: &size) { Data($0) } + record, timeout: frame.first == 2 ? 0.3 : 2)
+        try write(withUnsafeBytes(of: &size) { Data($0) } + record, timeout: frame.first == 2 || frame.first == 5 ? 0.3 : 2)
     }
     public func respond(_ value: [String: Any]) throws {
         try send(Data([1]) + JSONSerialization.data(withJSONObject: value))
@@ -464,9 +488,9 @@ public final class PeerAudioConnection: @unchecked Sendable {
             return output
         }
     }
-    private func readJSONLine() throws -> [String: Any] {
+    private func readJSONLine(timeout: Double = 3) throws -> [String: Any] {
         var data = Data()
-        let deadline = ProcessInfo.processInfo.systemUptime + 3
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
         while data.count <= 1024 {
             let remaining = deadline - ProcessInfo.processInfo.systemUptime
             guard remaining > 0 else { throw audioFailure(L("Audio authentication timed out")) }

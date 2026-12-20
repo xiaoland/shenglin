@@ -284,7 +284,8 @@ final class RemoteSpeaker {
             guard let self, self.wire === wire else { return }
             self.invitations.invite(id)
         }
-        if invitations.isWaiting(id) {
+        let wakingReceiver = invitations.isWaiting(id)
+        if wakingReceiver {
             if directOnline.contains(id) {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: wake)
             } else {
@@ -294,17 +295,25 @@ final class RemoteSpeaker {
         }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             do {
-                try wire.connect(peer: peer, discoveredEndpoint: endpoint)
+                // Give iPadOS time to deliver the background invitation before
+                // the first challenge. Keep subsequent authentication deadlines short.
+                try wire.connect(peer: peer, discoveredEndpoint: endpoint, waitingForWake: wakingReceiver)
+                let encoder = peer.platform == .ipad ? SpeakerOpusEncoder() : nil
                 let request: [String: String] = try DispatchQueue.main.sync {
                     wake.cancel()
                     guard let self, self.wire === wire else { throw audioFailure(L("System audio output changed")) }
                     var fields = SpeakerInvitation.fields(self.invitations.invitations(for: id))
                     fields["operation"] = "play"
                     if controls != nil { fields["volume"] = "1" }
+                    if encoder != nil { fields["codec"] = "opus" }
                     return fields
                 }
                 try wire.request(request)
-                struct Ready: Decodable { let ready: Bool; let volume: Int? }
+                struct Ready: Decodable {
+                    let ready: Bool
+                    let volume: Int?
+                    let codec: String?
+                }
                 let response = try JSONDecoder().decode(Ready.self, from: wire.response())
                 guard response.ready else { throw audioFailure(L("The other device did not confirm playback")) }
                 var volume: SpeakerVolumeSync?
@@ -320,7 +329,9 @@ final class RemoteSpeaker {
                     self.capture = tap
                     return tap.packets
                 }
-                try SpeakerProtocol.play(over: wire, packets: packets, volume: volume) {
+                let negotiated = response.codec == "opus" ? encoder : nil
+                try SpeakerProtocol.play(over: wire, packets: packets, volume: volume, encoder: negotiated,
+                                         timing: negotiated != nil && endpoint == nil ? .directOpus : .standard) {
                     DispatchQueue.main.async { [weak self] in
                         guard let self, self.wire === wire else { return }
                         self.status = L("Playing on %@", peer.name)

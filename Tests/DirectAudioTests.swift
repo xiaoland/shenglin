@@ -226,4 +226,61 @@ final class DirectAudioTests: XCTestCase {
             XCTAssertTrue(acknowledged)
         }
     }
+
+    func testDirectOpusConfirmsIdleOutputBeforeFillingTheMediaWindow() throws {
+        try exchange(kind: .speaker) { wire in
+            for _ in 0..<SpeakerProtocol.acknowledgementInterval { XCTAssertEqual(try wire.next().first, 5) }
+            try wire.send(SpeakerProtocol.acknowledgement)
+        } client: { peer in
+            let wire = PeerAudioConnection(kind: .speaker)
+            defer { wire.cancel() }
+            try wire.connect(peer: peer)
+            let encoder = try XCTUnwrap(SpeakerOpusEncoder())
+            let buffer = AudioPacketBuffer(packetBytes: SpeakerProtocol.packetBytes)
+            var acknowledged = false
+            XCTAssertThrowsError(try SpeakerProtocol.play(over: wire, packets: buffer,
+                                                          encoder: encoder, timing: .directOpus) {
+                acknowledged = true
+                buffer.close()
+            })
+            XCTAssertTrue(acknowledged)
+        }
+    }
+
+    func testDirectOpusKeepsSendingThroughLateReceiptsAndPreservesVolumeEdits() throws {
+        let initial = try XCTUnwrap(SpeakerLevel(0.25))
+        let edit = try XCTUnwrap(SpeakerLevel(0.125))
+        let window = SpeakerProtocol.Timing.directOpus.window
+        try exchange(kind: .speaker) { wire in
+            let decoder = try XCTUnwrap(SpeakerOpusDecoder())
+            // Hold every receipt until the full direct window has arrived.
+            for batch in 1...(2 * window) {
+                if batch == window + 1 {
+                    XCTAssertEqual(try SpeakerProtocol.volumeCommand(from: wire.next()), edit)
+                }
+                for _ in 0..<SpeakerProtocol.acknowledgementInterval {
+                    let decoded = try decoder.decode(wire.next())
+                    XCTAssertGreaterThan(decoded.frameLength, 0)
+                }
+                if batch >= window && batch < 2 * window {
+                    try wire.send(SpeakerProtocol.receipt(level: initial))
+                }
+            }
+            try wire.respond(["error": "结束"])
+        } client: { peer in
+            let wire = PeerAudioConnection(kind: .speaker)
+            defer { wire.cancel() }
+            try wire.connect(peer: peer)
+            let encoder = try XCTUnwrap(SpeakerOpusEncoder())
+            let buffer = AudioPacketBuffer(packetBytes: SpeakerProtocol.packetBytes)
+            buffer.append(Data(count: SpeakerProtocol.packetBytes))
+            var hardware: SpeakerVolumeSync.Controls?
+            let sync = SpeakerVolumeSync(initial: initial, read: { hardware }, write: { hardware = $0; return hardware })
+            XCTAssertThrowsError(try SpeakerProtocol.play(over: wire, packets: buffer, volume: sync,
+                                                          encoder: encoder, timing: .directOpus) {
+                hardware = .init(level: edit, muted: false)
+            }) { XCTAssertTrue($0.localizedDescription.contains("结束"), $0.localizedDescription) }
+            XCTAssertEqual(hardware?.level, edit)
+        }
+    }
 }
