@@ -9,7 +9,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     let space: String
     let ble: Bool
     let lan: Bool
-    var connected: Bool { ble || lan }
+    var connected: Bool { ble || lan || direct }
     let allowsCoordination: Bool
     let microphoneShared: Bool
     let speakerShared: Bool
@@ -301,7 +301,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             else { activity = L("Waiting for proximity") }
             return PairedPeerDisplay(id: source, name: peer.name,
                 link: "\(peer.platform.displayName) · \(route)", space: activity,
-                connected: connected, allowsCoordination: nearby || (enabled && direct && (receives || sends)),
+                ble: ble, lan: wifi, allowsCoordination: nearby || (enabled && direct && (receives || sends)),
                 microphoneShared: peer.microphoneShared == true, speakerShared: peer.speakerShared == true,
                 canSendToSpeaker: peer.platform == .mac, directAudioPort: peer.directAudioPort,
                 directControlPort: peer.directControlPort, remoteDucking: peer.remoteDucking == true, direct: direct && !ble && !wifi)
