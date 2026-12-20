@@ -38,7 +38,6 @@ import java.net.Socket
 import java.nio.charset.StandardCharsets
 import java.util.ArrayDeque
 import java.util.Base64
-import java.util.Collections
 import java.util.Comparator
 import java.util.HashMap
 import java.util.HashSet
@@ -66,7 +65,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
     companion object {
         private val platforms = setOf("mac", "ipad", "android", "windows")
         private const val LOG_TAG = "ShenglinPeer"
-        private const val PAIR_TYPE = "_shenglin-pair4._tcp."
+        internal const val PAIR_TYPE = "_shenglin-pair4._tcp."
         private const val STATE_TYPE = "_shenglin._tcp."
         private const val MAX_LINE = 1024
         private const val PAIR_WINDOW_MS = 120_000L
@@ -83,7 +82,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
     private val ledger = DemandLedger()
     private val peers = HashMap<String, PeerRecord>()
     private val links get() = peers.values.mapNotNull { it.link }
-    private val pairCandidates = HashMap<String, NsdServiceInfo>()
+    private val pairCandidates = HashMap<String, ResolveRequest.Discovery>()
     private val recentLocalPairServices = HashMap<String, LocalPairEndpoint>()
     private val resolveQueue = ArrayDeque<ResolveRequest>()
     private val blePeers: BlePeers
@@ -93,11 +92,11 @@ class PeerTransport(private val context: Context, private val listener: Listener
     @Volatile private var lanMedium: String? = null
     @Volatile private var lanAddress: InetAddress? = null
     private var multicastLock: WifiManager.MulticastLock? = null
-    private var pairDiscovery: NsdManager.DiscoveryListener? = null
+    internal var pairDiscovery: NsdManager.DiscoveryListener? = null
+        private set
     private var activeResolve: ResolveRequest? = null
     private var resolveTimeout: Runnable? = null
-    private var pairRegistration: NsdManager.RegistrationListener? = null
-    private var pairServer: ServerSocket? = null
+    private var pairAdvertisement: PairAdvertisement? = null
     private var pairInitiator: RustPairingInitiator? = null
     private var pairSocket: Socket? = null
     @Volatile private var pairing: PairingState = PairingState.Idle
@@ -242,33 +241,47 @@ class PeerTransport(private val context: Context, private val listener: Listener
         val deadline = SystemClock.elapsedRealtime() + PAIR_WINDOW_MS
         pairing = PairingState.Waiting(pairingCode(), deadline)
         pairAttempts = 0
-        pairServer = server
-        val requestedServiceName = cleanName(deviceName, "Android", 63)
-        val ownAddresses = localAddressesForNetwork()
-        rememberLocalPairService(requestedServiceName, ownAddresses, server.localPort, deadline)
-        pairRegistration = object : NsdManager.RegistrationListener {
-            override fun onServiceRegistered(serviceInfo: NsdServiceInfo) { main.post {
-                if (pairServer !== server) return@post
-                rememberLocalPairService(serviceInfo.serviceName, ownAddresses, server.localPort, deadline)
-                postStatus(context.getString(R.string.awaiting_code))
-            } }
-            override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) { main.post {
-                if (pairServer !== server) return@post
-                pairing = PairingState.Failed
-                stopPairing(context.getString(R.string.pair_registration_failed, errorCode))
-            } }
-            override fun onServiceUnregistered(serviceInfo: NsdServiceInfo) = Unit
-            override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) = Unit
-        }
+        val advertisement = PairAdvertisement(server, deadline)
+        pairAdvertisement = advertisement
+        nsd.registerService(advertisement.service, NsdManager.PROTOCOL_DNS_SD, advertisement)
+        io.execute { acceptPair(server) }
+        main.postDelayed(pairTimeout, PAIR_WINDOW_MS)
+    }
+
+    private inner class PairAdvertisement(val server: ServerSocket, deadline: Long) : NsdManager.RegistrationListener {
+        private val initial = LocalPairEndpoint(localAddressesForNetwork() + server.inetAddress, server.localPort, deadline)
+        private val requestedName = cleanName(deviceName, "Android", 63)
+        private val names = mutableSetOf(requestedName)
         val service = NsdServiceInfo().apply {
-            serviceName = requestedServiceName
+            serviceName = requestedName
             serviceType = PAIR_TYPE
             port = server.localPort
             setAttribute("platform", "android")
         }
-        nsd.registerService(service, NsdManager.PROTOCOL_DNS_SD, pairRegistration)
-        io.execute { acceptPair(server) }
-        main.postDelayed(pairTimeout, PAIR_WINDOW_MS)
+
+        fun snapshot() = initial.copy(addresses = initial.addresses + localAddressesForNetwork())
+
+        override fun onServiceRegistered(serviceInfo: NsdServiceInfo) { main.post {
+            if (pairAdvertisement !== this) return@post
+            serviceInfo.serviceName?.let(names::add)
+            postStatus(context.getString(R.string.awaiting_code))
+        } }
+        override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) { main.post {
+            if (pairAdvertisement !== this) return@post
+            pairing = PairingState.Failed
+            stopPairing(context.getString(R.string.pair_registration_failed, errorCode))
+        } }
+        override fun onServiceUnregistered(serviceInfo: NsdServiceInfo) = Unit
+        override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) = Unit
+
+        fun stop() {
+            // NSD can still report either the requested or the registered name after unregistering.
+            val local = snapshot().copy(expiresAt = SystemClock.elapsedRealtime() + 10_000)
+            names.forEach { recentLocalPairServices[it.lowercase(Locale.ROOT)] = local }
+            try { nsd.unregisterService(this) } catch (_: RuntimeException) { }
+            close(server)
+            if (pairCandidates.values.removeIf { local.matches(it.resolved) }) publishPeers()
+        }
     }
 
     fun pairingSnapshot() = pairing.at(SystemClock.elapsedRealtime())
@@ -276,15 +289,14 @@ class PeerTransport(private val context: Context, private val listener: Listener
     fun cancelPairing() = runMain { pairing = PairingState.Cancelled; stopPairing(context.getString(R.string.pairing_canceled)) }
 
     fun pair(discoveredId: String, code: String?) = runMain {
-        val service = pairCandidates[discoveredId]
-        if (service == null || lanNetwork == null) { postStatus(context.getString(R.string.search_again), isError = true); return@runMain }
+        val network = lanNetwork
+        if (pairCandidates[discoveredId]?.resolved == null || network == null) { postStatus(context.getString(R.string.search_again), isError = true); return@runMain }
         if (code == null || !Regex("[0-9]{6}").matches(code)) { postStatus(context.getString(R.string.enter_code), isError = true); return@runMain }
         if (pairing is PairingState.Active) stopPairing(context.getString(R.string.switching_device))
         try {
             val handshake = RustPairingInitiator(code, deviceName, "android", pairingTime())
             pairInitiator = handshake
             pairing = PairingState.Verifying(SystemClock.elapsedRealtime() + HANDSHAKE_MS)
-            val network = checkNotNull(lanNetwork)
             postStatus(context.getString(R.string.verifying))
             val query = NsdServiceInfo().apply { serviceName = discoveredId; serviceType = PAIR_TYPE }
             enqueueResolve(ResolveRequest.Pair(query, network, handshake))
@@ -436,7 +448,8 @@ class PeerTransport(private val context: Context, private val listener: Listener
 
     fun discovered(): List<Peer> {
         check(Looper.myLooper() == Looper.getMainLooper()) { "Must read on the main thread" }
-        return pairCandidates.map { (id, service) ->
+        return pairCandidates.mapNotNull { (id, offer) ->
+            val service = offer.resolved ?: return@mapNotNull null
             Peer(id, service.serviceName ?: context.getString(R.string.nearby_device), discoveredPlatform(service))
         }.sortedBy { it.name.lowercase(Locale.ROOT) }
     }
@@ -453,7 +466,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
                 peers.values.forEach { it.observeSpace() }
             }
             var removedPending = false
-            peers.values.toList().filter { it.pending && TransportLifecycle.pendingExpired(it.pendingExpiresAtMillis, System.currentTimeMillis()) }.forEach { peer ->
+            peers.values.toList().filter { it.pending && pendingExpired(it.pendingExpiresAtMillis, System.currentTimeMillis()) }.forEach { peer ->
                 peer.link?.stop()
                 peers.remove(peer.id); removedPending = true
             }
@@ -560,20 +573,18 @@ class PeerTransport(private val context: Context, private val listener: Listener
 
     private fun startPairDiscovery() {
         if (pairDiscovery != null || lanNetwork == null) return
-        pairCandidates.clear()
         val discovery = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(serviceType: String) = Unit
             override fun onServiceFound(serviceInfo: NsdServiceInfo) { main.post {
                 if (pairDiscovery !== this || serviceInfo.serviceType != PAIR_TYPE) return@post
-                val query = NsdServiceInfo().apply { serviceName = serviceInfo.serviceName; serviceType = PAIR_TYPE }
-                val ownServer = pairServer
-                var ownAddresses: Set<InetAddress> = if (ownServer == null || ownServer.isClosed) emptySet() else localAddressesForNetwork()
-                var ownPort = if (ownAddresses.isEmpty()) 0 else ownServer?.localPort ?: 0
-                if (ownAddresses.isEmpty()) recentLocalPairEndpoint(serviceInfo.serviceName)?.let { ownAddresses = it.addresses; ownPort = it.port }
-                enqueueResolve(ResolveRequest.Discovery(query, this, ownAddresses.toSet(), ownPort))
+                val name = serviceInfo.serviceName ?: return@post
+                val query = NsdServiceInfo().apply { serviceName = name; serviceType = PAIR_TYPE }
+                val offer = ResolveRequest.Discovery(query, localPairEndpoint(name), pairCandidates[name]?.resolved)
+                pairCandidates[name] = offer
+                enqueueResolve(offer)
             } }
             override fun onServiceLost(serviceInfo: NsdServiceInfo) { main.post {
-                if (pairDiscovery === this && pairCandidates.remove(serviceInfo.serviceName) != null) publishPeers()
+                if (pairDiscovery === this && pairCandidates.remove(serviceInfo.serviceName)?.resolved != null) publishPeers()
             } }
             override fun onDiscoveryStopped(serviceType: String) = Unit
             override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) { main.post {
@@ -620,9 +631,8 @@ class PeerTransport(private val context: Context, private val listener: Listener
                     request.failed(context.getString(R.string.search_address_changed))
                 else -> connect(request, resolved)
             }
-            is ResolveRequest.Discovery -> if (resolved?.host != null && resolved.port > 0 &&
-                !TransportLifecycle.sameServiceEndpointOnAddresses(request.addresses, request.port, resolved.host, resolved.port)) {
-                pairCandidates[resolved.serviceName] = resolved
+            is ResolveRequest.Discovery -> if (resolved?.host != null && resolved.port > 0) {
+                request.resolved = resolved.takeUnless { request.local?.matches(it) == true }
                 publishPeers()
             }
         }
@@ -634,7 +644,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
         if (old != null) try { nsd.stopServiceDiscovery(old) } catch (_: RuntimeException) { }
         pairDiscovery = null
         pairCandidates.clear()
-        resolveQueue.removeIf { it is ResolveRequest.Discovery && it.listener === old }
+        resolveQueue.removeIf { it is ResolveRequest.Discovery }
     }
 
     private fun acceptPair(server: ServerSocket) {
@@ -642,7 +652,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
             val socket = try { server.accept() } catch (_: IOException) { break }
             main.post {
                 val window = pairingSnapshot() as? PairingState.Waiting
-                if (pairServer !== server || pairSocket != null || pairAttempts >= 3 || window == null) {
+                if (pairAdvertisement?.server !== server || pairSocket != null || pairAttempts >= 3 || window == null) {
                     close(socket)
                     return@post
                 }
@@ -719,25 +729,8 @@ class PeerTransport(private val context: Context, private val listener: Listener
         if (pairing is PairingState.Active) pairing = PairingState.Cancelled
         resolveQueue.removeIf { it is ResolveRequest.Pair }
         main.removeCallbacks(pairTimeout)
-        val stoppingServer = pairServer
-        if (stoppingServer != null && !stoppingServer.isClosed) {
-            val address = stoppingServer.inetAddress
-            val port = stoppingServer.localPort
-            val rejectUntil = SystemClock.elapsedRealtime() + 10_000
-            recentLocalPairServices.replaceAll { _, endpoint ->
-                if (address in endpoint.addresses && endpoint.port == port) LocalPairEndpoint(endpoint.addresses, port, rejectUntil) else endpoint
-            }
-            val localEndpoints = localAddressesForNetwork().toMutableSet()
-            localEndpoints.add(address)
-            recentLocalPairServices.values.filter { it.port == port && address in it.addresses }.forEach { localEndpoints.addAll(it.addresses) }
-            val removedSelf = pairCandidates.entries.removeIf { (_, endpoint) ->
-                TransportLifecycle.sameServiceEndpointOnAddresses(localEndpoints, port, endpoint.host, endpoint.port)
-            }
-            if (removedSelf) publishPeers()
-        }
-        pairRegistration?.let { try { nsd.unregisterService(it) } catch (_: RuntimeException) { } }
-        pairRegistration = null
-        close(pairServer); pairServer = null
+        pairAdvertisement?.stop()
+        pairAdvertisement = null
         close(pairSocket); pairSocket = null
         pairInitiator?.close(); pairInitiator = null
         if (message != null) postStatus(message, isError = pairing == PairingState.Failed)
@@ -749,20 +742,11 @@ class PeerTransport(private val context: Context, private val listener: Listener
         return if (platform in platforms) platform else ""
     }
 
-    private fun rememberLocalPairService(name: String?, address: InetAddress?, port: Int, expiresAt: Long) {
-        if (address != null) rememberLocalPairService(name, setOf(address), port, expiresAt)
-    }
-
-    private fun rememberLocalPairService(name: String?, addresses: Set<InetAddress>, port: Int, expiresAt: Long) {
-        if (name.isNullOrEmpty() || addresses.isEmpty() || port <= 0) return
-        recentLocalPairServices[name.lowercase(Locale.ROOT)] = LocalPairEndpoint(addresses, port, expiresAt)
-    }
-
-    private fun recentLocalPairEndpoint(name: String?): LocalPairEndpoint? {
+    private fun localPairEndpoint(name: String): LocalPairEndpoint? {
+        pairAdvertisement?.let { return it.snapshot() }
         val now = SystemClock.elapsedRealtime()
         recentLocalPairServices.values.removeIf { it.expiresAt <= now }
-        val endpoint = name?.let { recentLocalPairServices[it.lowercase(Locale.ROOT)] }
-        return endpoint?.takeIf { it.expiresAt > now }
+        return recentLocalPairServices[name.lowercase(Locale.ROOT)]
     }
 
     private fun localAddressesForNetwork(): Set<InetAddress> {
@@ -881,7 +865,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
             if (key.size != 32 || role !in setOf("initiator", "responder") || platform !in platforms) throw JSONException(context.getString(R.string.invalid_record))
             val pending = item.optBoolean("pending", false)
             val expiresAt = item.optLong("pendingExpiresAtMillis", 0)
-            if (pending && TransportLifecycle.pendingExpired(expiresAt, System.currentTimeMillis())) { expiredPending = true; continue }
+            if (pending && pendingExpired(expiresAt, System.currentTimeMillis())) { expiredPending = true; continue }
             val peer = PeerRecord(key, item.getString("name"), platform, role).apply {
                 pendingExpiresAtMillis = if (pending) expiresAt else 0
                 if (!pending) {
@@ -1002,22 +986,20 @@ class PeerTransport(private val context: Context, private val listener: Listener
     }
 
     private sealed class ResolveRequest(val query: NsdServiceInfo) {
-        class Discovery(query: NsdServiceInfo, val listener: NsdManager.DiscoveryListener,
-                        val addresses: Set<InetAddress>, val port: Int) : ResolveRequest(query)
+        class Discovery(query: NsdServiceInfo, val local: LocalPairEndpoint?, var resolved: NsdServiceInfo?) : ResolveRequest(query)
         sealed class Dial(query: NsdServiceInfo, val network: Network) : ResolveRequest(query)
         class Pair(query: NsdServiceInfo, network: Network, val initiator: RustPairingInitiator) : Dial(query, network)
         class Link(query: NsdServiceInfo, val link: StateLink) : Dial(query, link.network)
     }
 
     private fun ResolveRequest.isCurrent() = when (this) {
-        is ResolveRequest.Discovery -> listener === pairDiscovery
+        // A lost or re-advertised name invalidates even a lookup already in flight.
+        is ResolveRequest.Discovery -> pairCandidates[query.serviceName] === this
         is ResolveRequest.Pair -> initiator === pairInitiator
         is ResolveRequest.Link -> link.connecting
     }
 
-    private class LocalPairEndpoint(addresses: Set<InetAddress>, val port: Int, val expiresAt: Long) {
-        val addresses: Set<InetAddress> = Collections.unmodifiableSet(HashSet(addresses))
-    }
+    private fun LocalPairEndpoint.matches(service: NsdServiceInfo?) = service != null && matches(service.host, service.port)
 
     // Only the main thread changes phases. Workers post results with the original socket.
     private inner class StateLink(val peer: PeerRecord, val network: Network, val address: InetAddress) {

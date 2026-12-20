@@ -23,15 +23,10 @@ sealed class PairingState {
     fun activate(peer: String) = if (this is Verified && id == peer) Activated(id) else this
 }
 
-/** Android lifecycle edges and thin access to shared Rust space/state decisions. */
-object TransportLifecycle {
-    fun pendingExpired(expiresAtMillis: Long, nowMillis: Long): Boolean = expiresAtMillis <= nowMillis
+internal fun pendingExpired(expiresAtMillis: Long, nowMillis: Long) = expiresAtMillis <= nowMillis
 
-    fun sameServiceEndpointOnAddresses(
-        localAddresses: Collection<InetAddress>?, localPort: Int,
-        discoveredAddress: InetAddress?, discoveredPort: Int,
-    ): Boolean = !localAddresses.isNullOrEmpty() && discoveredAddress != null && localPort > 0 &&
-        localPort == discoveredPort && discoveredAddress in localAddresses
+internal data class LocalPairEndpoint(val addresses: Set<InetAddress>, val port: Int, val expiresAt: Long) {
+    fun matches(address: InetAddress?, port: Int) = port == this.port && address in addresses
 }
 
 internal sealed class LinkPhase(open val socket: Socket? = null) {

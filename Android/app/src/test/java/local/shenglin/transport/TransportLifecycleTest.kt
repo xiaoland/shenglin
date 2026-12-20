@@ -26,9 +26,9 @@ class TransportLifecycleTest {
 
     @Test fun pendingPairExpiresAtItsOriginalDeadline() {
         val deadline = 1_000_000L
-        assertFalse(TransportLifecycle.pendingExpired(deadline, deadline - 1))
-        assertTrue(TransportLifecycle.pendingExpired(deadline, deadline))
-        assertTrue(TransportLifecycle.pendingExpired(deadline, deadline + 1))
+        assertFalse(pendingExpired(deadline, deadline - 1))
+        assertTrue(pendingExpired(deadline, deadline))
+        assertTrue(pendingExpired(deadline, deadline + 1))
     }
 
     @Test fun pausingPublishesKnownClearState() {
@@ -81,11 +81,13 @@ class TransportLifecycleTest {
         val local = InetAddress.getByAddress(byteArrayOf(10, 0, 0, 8))
         val other = InetAddress.getByAddress(byteArrayOf(10, 0, 0, 9))
         val localV6 = InetAddress.getByAddress(byteArrayOf(0x20, 1, 0x0d, 0xb8.toByte(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8))
-        assertTrue(TransportLifecycle.sameServiceEndpointOnAddresses(listOf(local), 43000, local, 43000))
-        assertTrue(TransportLifecycle.sameServiceEndpointOnAddresses(listOf(local, localV6), 43000, localV6, 43000))
-        assertFalse(TransportLifecycle.sameServiceEndpointOnAddresses(listOf(local), 43000, local, 43001))
-        assertFalse(TransportLifecycle.sameServiceEndpointOnAddresses(listOf(local), 43000, other, 43000))
-        assertFalse(TransportLifecycle.sameServiceEndpointOnAddresses(null, 43000, local, 43000))
+        val endpoint = LocalPairEndpoint(setOf(local, localV6), 43000, 10_000)
+        assertTrue(endpoint.matches(local, 43000))
+        assertTrue(endpoint.matches(localV6, 43000))
+        assertFalse(endpoint.matches(local, 43001))
+        assertFalse(endpoint.matches(other, 43000))
+        assertFalse(endpoint.matches(null, 43000))
+        assertFalse(endpoint.copy(addresses = emptySet()).matches(local, 43000))
     }
 
     @Test fun restoresCurrentAndBothLegacyLedgerLayouts() {
