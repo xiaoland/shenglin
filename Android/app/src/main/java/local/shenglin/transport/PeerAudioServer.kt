@@ -4,7 +4,6 @@ import local.shenglin.R
 import local.shenglin.errorText
 import android.content.Context
 import android.net.nsd.NsdManager
-import android.net.nsd.NsdServiceInfo
 import android.os.Handler
 import android.os.Looper
 import org.json.JSONObject
@@ -107,21 +106,14 @@ internal class PeerAudioServer(
         }
         private val clients = ConcurrentHashMap.newKeySet<SocketChannel>()
         @Volatile private var closed = false
-        private var registered = false
-        private val name = "${serviceName(peer.key)}-${peer.role}"
-        private val registration = object : NsdManager.RegistrationListener {
-            override fun onServiceRegistered(info: NsdServiceInfo) {
-                main.post { if (!closed && info.serviceName != name) fail(context.getString(R.string.audio_name_conflict, context.getString(kind.label))) }
-            }
-            override fun onRegistrationFailed(info: NsdServiceInfo, code: Int) { main.post { registered = false; if (!closed) fail(context.getString(R.string.audio_discovery_failed, context.getString(kind.label), code)) } }
-            override fun onServiceUnregistered(info: NsdServiceInfo) = Unit
-            override fun onUnregistrationFailed(info: NsdServiceInfo, code: Int) = Unit
-        }
+        private var registration: Closeable? = null
         fun start() {
             try {
                 if (binding.address != null) {
-                    nsd.registerService(NsdServiceInfo().apply { serviceName = name; serviceType = kind.serviceType; port = server.socket().localPort }, NsdManager.PROTOCOL_DNS_SD, registration)
-                    registered = true
+                    val name = "${serviceName(peer.key)}-${peer.role}"
+                    registration = nsd.advertise(name, kind.serviceType, server.socket().localPort, registered = {
+                        if (it != name) fail(context.getString(R.string.audio_name_conflict, context.getString(kind.label)))
+                    }) { code -> fail(context.getString(R.string.audio_discovery_failed, context.getString(kind.label), code)) }
                 }
                 Thread({ accept() }, "Shenglin-${kind.name.lowercase()}-listener").start()
             } catch (error: Exception) { close(); throw error }
@@ -148,7 +140,7 @@ internal class PeerAudioServer(
         }
         override fun close() {
             closed = true; server.close(); clients.forEach { it.close() }
-            if (registered) { registered = false; try { nsd.unregisterService(registration) } catch (_: IllegalArgumentException) { } }
+            registration?.close()
         }
     }
     override fun close() { endpoints.values.forEach { it.close() }; endpoints.clear(); workers.shutdownNow() }

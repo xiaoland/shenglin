@@ -42,7 +42,7 @@ public final class RuntimeChecks extends Instrumentation {
             }
             if ("links".equals(mode)) {
                 LinkChecksKt.checkLinks(this);
-                result.putString("stream", "设备配对、授权撤销、暂停释放、重连与取消配对通过\n");
+                result.putString("stream", "搜索恢复、配对、授权撤销、暂停释放、重连、多设备共用搜索和逐台移除通过\n");
                 finish(Activity.RESULT_OK, result);
                 return;
             }

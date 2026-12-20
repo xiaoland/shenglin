@@ -46,11 +46,16 @@ internal fun Instrumentation.checkLinks() {
     fun PeerTransport.ready() = peers().singleOrNull()?.let { it.lanConnected && it.spaceEligible && !it.pending } == true
     try {
         await("network") { listOf(a, b, marker).all { JSONObject(it.diagnostics()).getBoolean("lanNetworkAvailable") } }
+        val failed = main { checkNotNull(b.pairDiscovery) }
+        main { failed.onStartDiscoveryFailed(PeerTransport.Service.PAIR.type, 3) }
+        await("pair search restarted") { b.pairDiscovery != null && b.pairDiscovery !== failed }
         main { a.beginPairing() }
         await("discovery") { b.discovered().any { it.name == "CheckA" } }
         // Withdraw a real, resolvable service in the same main-loop turn as its lookup.
         val browser = main { checkNotNull(b.pairDiscovery) }
-        val offer = NsdServiceInfo().apply { serviceName = "CheckA"; serviceType = PeerTransport.PAIR_TYPE }
+        val offer = NsdServiceInfo().apply { serviceName = "CheckA"; serviceType = PeerTransport.Service.PAIR.type }
+        main { failed.onServiceLost(offer) }
+        main { check(b.discovered().any { it.id == "CheckA" }) }
         main { browser.onServiceFound(offer); browser.onServiceLost(offer) }
         await("withdrawn") { b.discovered().none { it.id == "CheckA" } }
         // B resolves one service at a time. Seeing C means A's lookup is finished.
@@ -85,8 +90,38 @@ internal fun Instrumentation.checkLinks() {
         await("drain") { !b.peers().single().lanConnected && JSONObject(b.diagnostics()).getInt("activeLeaseCount") == 0 }
         main { a.setEnabled(true); a.start() }
         await("reconnect") { a.ready() && b.ready() }
+        // Restart the advertising side without waiting for its old writer to drain.
+        main {
+            b.stop()
+            b.start()
+            check(b.pairDiscovery == null && b.audioAddress() == null)
+        }
+        await("immediate restart") { b.pairDiscovery != null && b.ready() && a.ready() }
+        // A dials B and C. The two authenticated sockets have one browsing lifetime.
+        val search = main { checkNotNull(a.stateDiscovery) }
+        val first = main { a.peers().single().id }
+        main { a.beginPairing() }
+        await("second offer") { marker.discovered().any { it.name == "CheckA" } }
+        main { marker.pair("CheckA", (a.pairingSnapshot() as PairingState.Waiting).code) }
+        await("two distinct links") {
+            marker.ready() && b.ready() && a.peers().size == 2 && a.peers().all { it.lanConnected && !it.pending }
+        }
+        main {
+            check(a.stateDiscovery === search && b.stateDiscovery == null && marker.stateDiscovery == null)
+            search.onStartDiscoveryFailed(PeerTransport.Service.STATE.type, 3)
+        }
+        await("state search restarted") {
+            check(marker.ready() && b.ready() && a.peers().all { it.lanConnected })
+            a.stateDiscovery != null && a.stateDiscovery !== search
+        }
+        main {
+            val replacement = checkNotNull(a.stateDiscovery)
+            a.forget(first)
+            check(a.stateDiscovery === replacement)
+        }
+        await("forget one") { !b.peers().single().lanConnected && a.ready() && marker.ready() }
         main { a.forget(a.peers().single().id) }
-        await("forget") { a.peers().isEmpty() && !b.peers().single().lanConnected }
+        await("last subscriber") { a.stateDiscovery == null && a.peers().isEmpty() && !marker.peers().single().lanConnected }
     } finally {
         main { a.stop(); b.stop(); marker.stop() }
         root.deleteRecursively()

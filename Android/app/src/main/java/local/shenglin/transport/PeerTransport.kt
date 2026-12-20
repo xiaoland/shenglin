@@ -45,6 +45,34 @@ import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
+/** A registration owns its callbacks until the server closes, including while NSD is starting. */
+internal fun NsdManager.advertise(
+    name: String, type: String, port: Int, platform: String? = null,
+    registered: (String) -> Unit = {}, failed: (Int) -> Unit,
+): Closeable {
+    val main = Handler(Looper.getMainLooper())
+    val service = NsdServiceInfo().apply {
+        serviceName = name
+        serviceType = type
+        this.port = port
+        if (platform != null) setAttribute("platform", platform)
+    }
+    val listener = object : NsdManager.RegistrationListener, Closeable {
+        var active = true
+        override fun onServiceRegistered(info: NsdServiceInfo) { main.post { if (active) registered(info.serviceName) } }
+        override fun onRegistrationFailed(info: NsdServiceInfo, code: Int) { main.post { if (active) failed(code) } }
+        override fun onServiceUnregistered(info: NsdServiceInfo) = Unit
+        override fun onUnregistrationFailed(info: NsdServiceInfo, code: Int) = Unit
+        override fun close() {
+            active = false
+            try { unregisterService(this) } catch (_: RuntimeException) { }
+        }
+    }
+    try { registerService(service, NsdManager.PROTOCOL_DNS_SD, listener) }
+    catch (_: RuntimeException) { listener.onRegistrationFailed(service, -1) }
+    return listener
+}
+
 /** Wi-Fi/Ethernet LAN pairing and authenticated peer state transport. Public methods are main-thread safe. */
 class PeerTransport(private val context: Context, private val listener: Listener, private val secureStore: SecureStore) {
     interface Listener {
@@ -65,8 +93,6 @@ class PeerTransport(private val context: Context, private val listener: Listener
     companion object {
         private val platforms = setOf("mac", "ipad", "android", "windows")
         private const val LOG_TAG = "ShenglinPeer"
-        internal const val PAIR_TYPE = "_shenglin-pair4._tcp."
-        private const val STATE_TYPE = "_shenglin._tcp."
         private const val MAX_LINE = 1024
         private const val PAIR_WINDOW_MS = 120_000L
         private const val HANDSHAKE_MS = 90_000L
@@ -87,13 +113,16 @@ class PeerTransport(private val context: Context, private val listener: Listener
     private val resolveQueue = ArrayDeque<ResolveRequest>()
     private val blePeers: BlePeers
 
-    private var networkCallback: ConnectivityManager.NetworkCallback? = null
-    @Volatile private var lanNetwork: Network? = null
-    @Volatile private var lanMedium: String? = null
-    @Volatile private var lanAddress: InetAddress? = null
+    @Volatile private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private val started get() = networkCallback != null
+    private data class Lan(val network: Network, val medium: String?, val address: InetAddress?)
+    @Volatile private var lan: Lan? = null
     private var multicastLock: WifiManager.MulticastLock? = null
-    internal var pairDiscovery: NsdManager.DiscoveryListener? = null
-        private set
+    internal enum class Service(val type: String) { PAIR("_shenglin-pair4._tcp."), STATE("_shenglin._tcp.") }
+    private val searches = mutableMapOf<Service, Discovery>()
+    internal val pairDiscovery: NsdManager.DiscoveryListener? get() = searches[Service.PAIR]
+    internal val stateDiscovery: NsdManager.DiscoveryListener? get() = searches[Service.STATE]
+    private val advertised = mutableMapOf<String, NsdServiceInfo>()
     private var activeResolve: ResolveRequest? = null
     private var resolveTimeout: Runnable? = null
     private var pairAdvertisement: PairAdvertisement? = null
@@ -102,14 +131,12 @@ class PeerTransport(private val context: Context, private val listener: Listener
     @Volatile private var pairing: PairingState = PairingState.Idle
     private var pairAttempts = 0
     private var enabled = false
-    @Volatile private var started = false
     private var localRecording: Boolean? = null
     private var spaceMode = "nearbyOrWiFi"
     private var networkScope = "wifi"
     private var deviceName = "Android"
     private var localRevision = 0uL
     private var lastDemand: Pair<Boolean, Boolean>? = null
-    private var stopGeneration = 0L
 
     private data class InboundUpdate(
         val path: String, val revision: Long, val known: Boolean, val quiet: Boolean,
@@ -129,16 +156,10 @@ class PeerTransport(private val context: Context, private val listener: Listener
 
     fun start() = runMain {
         if (started) return@runMain
-        stopGeneration++
-        started = true
-        acquireMulticast()
         requestWifi()
+        multicastLock = wifi?.createMulticastLock("shenglin-nsd")?.apply { setReferenceCounted(false); acquire() }
         syncBlePeers()
         blePeers.start()
-        if (lanNetwork != null && lanAddress != null) {
-            startPairDiscovery()
-            peers.values.forEach(::startLink)
-        }
         lastDemand = null
         recomputeDemand()
         main.removeCallbacks(tick)
@@ -146,20 +167,20 @@ class PeerTransport(private val context: Context, private val listener: Listener
     }
 
     fun stop() = runMain {
-        if (!started) return@runMain
-        started = false
-        val token = ++stopGeneration
+        val request = networkCallback ?: return@runMain
+        networkCallback = null
+        lan = null
         main.removeCallbacks(tick)
         stopPairing(context.getString(R.string.pairing_canceled))
-        stopPairDiscovery()
+        stopDiscovery()
+        multicastLock?.release()
+        multicastLock = null
         blePeers.stop()
         val pending = links.toMutableSet()
         recomputeDemand()
+        // Keep only this request alive until the last unicast write drains.
         fun finish() {
-            if (token != stopGeneration) return
-            unregisterWifi()
-            multicastLock?.let { if (it.isHeld) it.release() }
-            multicastLock = null
+            try { connectivity.unregisterNetworkCallback(request) } catch (_: RuntimeException) { }
         }
         if (pending.isEmpty()) return@runMain finish()
         val timeout = Runnable {
@@ -232,53 +253,39 @@ class PeerTransport(private val context: Context, private val listener: Listener
     @Throws(Exception::class)
     fun beginPairing() {
         check(Looper.myLooper() == Looper.getMainLooper()) { "Must run on the main thread" }
-        check(lanNetwork != null && started) { context.getString(R.string.network_required) }
+        val address = checkNotNull(audioAddress()) { context.getString(R.string.network_required) }
         if (pairing is PairingState.Active) stopPairing(context.getString(R.string.restart_pairing))
         val server = ServerSocket().apply {
             reuseAddress = true
-            bind(java.net.InetSocketAddress(lanAddress, 0))
+            bind(java.net.InetSocketAddress(address, 0))
         }
         val deadline = SystemClock.elapsedRealtime() + PAIR_WINDOW_MS
         pairing = PairingState.Waiting(pairingCode(), deadline)
         pairAttempts = 0
-        val advertisement = PairAdvertisement(server, deadline)
-        pairAdvertisement = advertisement
-        nsd.registerService(advertisement.service, NsdManager.PROTOCOL_DNS_SD, advertisement)
+        pairAdvertisement = PairAdvertisement(server, deadline)
         io.execute { acceptPair(server) }
         main.postDelayed(pairTimeout, PAIR_WINDOW_MS)
     }
 
-    private inner class PairAdvertisement(val server: ServerSocket, deadline: Long) : NsdManager.RegistrationListener {
+    private inner class PairAdvertisement(val server: ServerSocket, deadline: Long) {
         private val initial = LocalPairEndpoint(localAddressesForNetwork() + server.inetAddress, server.localPort, deadline)
         private val requestedName = cleanName(deviceName, "Android", 63)
         private val names = mutableSetOf(requestedName)
-        val service = NsdServiceInfo().apply {
-            serviceName = requestedName
-            serviceType = PAIR_TYPE
-            port = server.localPort
-            setAttribute("platform", "android")
+        private val registration = nsd.advertise(requestedName, Service.PAIR.type, server.localPort, "android", registered = {
+            names.add(it)
+            postStatus(context.getString(R.string.awaiting_code))
+        }) { code ->
+            pairing = PairingState.Failed
+            stopPairing(context.getString(R.string.pair_registration_failed, code))
         }
 
         fun snapshot() = initial.copy(addresses = initial.addresses + localAddressesForNetwork())
-
-        override fun onServiceRegistered(serviceInfo: NsdServiceInfo) { main.post {
-            if (pairAdvertisement !== this) return@post
-            serviceInfo.serviceName?.let(names::add)
-            postStatus(context.getString(R.string.awaiting_code))
-        } }
-        override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) { main.post {
-            if (pairAdvertisement !== this) return@post
-            pairing = PairingState.Failed
-            stopPairing(context.getString(R.string.pair_registration_failed, errorCode))
-        } }
-        override fun onServiceUnregistered(serviceInfo: NsdServiceInfo) = Unit
-        override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) = Unit
 
         fun stop() {
             // NSD can still report either the requested or the registered name after unregistering.
             val local = snapshot().copy(expiresAt = SystemClock.elapsedRealtime() + 10_000)
             names.forEach { recentLocalPairServices[it.lowercase(Locale.ROOT)] = local }
-            try { nsd.unregisterService(this) } catch (_: RuntimeException) { }
+            registration.close()
             close(server)
             if (pairCandidates.values.removeIf { local.matches(it.resolved) }) publishPeers()
         }
@@ -289,8 +296,9 @@ class PeerTransport(private val context: Context, private val listener: Listener
     fun cancelPairing() = runMain { pairing = PairingState.Cancelled; stopPairing(context.getString(R.string.pairing_canceled)) }
 
     fun pair(discoveredId: String, code: String?) = runMain {
-        val network = lanNetwork
-        if (pairCandidates[discoveredId]?.resolved == null || network == null) { postStatus(context.getString(R.string.search_again), isError = true); return@runMain }
+        val network = lan?.network
+        val offer = pairCandidates[discoveredId]
+        if (offer?.resolved == null || network == null) { postStatus(context.getString(R.string.search_again), isError = true); return@runMain }
         if (code == null || !Regex("[0-9]{6}").matches(code)) { postStatus(context.getString(R.string.enter_code), isError = true); return@runMain }
         if (pairing is PairingState.Active) stopPairing(context.getString(R.string.switching_device))
         try {
@@ -298,8 +306,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
             pairInitiator = handshake
             pairing = PairingState.Verifying(SystemClock.elapsedRealtime() + HANDSHAKE_MS)
             postStatus(context.getString(R.string.verifying))
-            val query = NsdServiceInfo().apply { serviceName = discoveredId; serviceType = PAIR_TYPE }
-            enqueueResolve(ResolveRequest.Pair(query, network, handshake))
+            enqueueResolve(ResolveRequest.Pair(offer.query, network, handshake))
             main.postDelayed(pairTimeout, HANDSHAKE_MS)
         } catch (error: Exception) {
             pairing = PairingState.Failed; stopPairing(context.getString(R.string.pair_connection_failed, context.errorText(error)))
@@ -348,6 +355,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
         }
         listener.onAudioChanged()
         record.link?.stop()
+        syncDiscovery()
         pairing = pairing.forget(id)
         syncBlePeers(); publishPeers(); recomputeDemand()
         postStatus(context.getString(R.string.unpaired_name, record.name))
@@ -362,7 +370,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
         }.sortedBy { it.name.lowercase(Locale.ROOT) }
     }
 
-    internal fun audioAddress(): InetAddress? = if (started) lanAddress else null
+    internal fun audioAddress(): InetAddress? = lan?.address
     internal fun audioPeers(kind: AudioKind) = peers.values.filter { kind in it.shared }
         .map { AudioPeer(it.id, it.name, it.key.clone(), it.localRole, it.directAudioPort) }
 
@@ -438,8 +446,8 @@ class PeerTransport(private val context: Context, private val listener: Listener
             .put("enabled", enabled)
             .put("networkScope", networkScope)
             .put("spaceMode", spaceMode)
-            .put("lanNetworkAvailable", lanNetwork != null)
-            .put("lanMedium", lanMedium)
+            .put("lanNetworkAvailable", lan != null)
+            .put("lanMedium", lan?.medium)
             .put("activeLeaseCount", ledger.activeCount(now).toInt())
             .put("manualTakeover", snapshot.manualTakeover)
             .put("peers", rows)
@@ -470,7 +478,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
                 peer.link?.stop()
                 peers.remove(peer.id); removedPending = true
             }
-            if (removedPending) { persist(); syncBlePeers(); publishPeers() }
+            if (removedPending) { persist(); syncBlePeers(); syncDiscovery(); publishPeers() }
             pairTimeout.run()
             main.postDelayed(this, 1000)
         }
@@ -484,68 +492,51 @@ class PeerTransport(private val context: Context, private val listener: Listener
     }
 
     private fun requestWifi() {
-        if (networkCallback != null) return
         val request = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
             .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
             .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             .build()
         val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) { main.post { lanAvailable(network, medium(connectivity.getNetworkCapabilities(network))) } }
-            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) { main.post { lanAvailable(network, medium(capabilities)) } }
-            override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) { main.post {
-                if (network == lanNetwork) updateLanAddress(properties)
+            override fun onAvailable(network: Network) = changed(network)
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = changed(network)
+            override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) = changed(network)
+            override fun onLost(network: Network) { main.post {
+                if (networkCallback === this && lan?.network == network) setLan(null)
             } }
-            override fun onLost(network: Network) { main.post { if (network == lanNetwork) lanLost() } }
+            private fun changed(network: Network) { main.post {
+                if (networkCallback !== this) return@post
+                val capabilities = connectivity.getNetworkCapabilities(network) ?: return@post
+                val address = connectivity.getLinkProperties(network)?.linkAddresses?.asSequence()?.map(LinkAddress::getAddress)
+                    ?.firstOrNull { it is Inet4Address && !it.isLoopbackAddress && !it.isLinkLocalAddress }
+                setLan(Lan(network, medium(capabilities), address))
+            } }
         }
         networkCallback = callback
         connectivity.requestNetwork(request, callback)
     }
 
-    private fun unregisterWifi() {
-        networkCallback?.let { try { connectivity.unregisterNetworkCallback(it) } catch (_: RuntimeException) { } }
-        networkCallback = null
-        lanNetwork = null; lanAddress = null; lanMedium = null
-    }
-
-    private fun lanAvailable(network: Network, medium: String?) {
-        if (!started) return
-        val old = lanNetwork
-        val pathChanged = old != null && (old != network || lanMedium != medium)
-        if (pathChanged) resetLanPath(context.getString(R.string.route_changed))
-        lanNetwork = network
-        lanMedium = medium
-        updateLanAddress(connectivity.getLinkProperties(network))
-        if (lanAddress == null) { postStatus(context.getString(R.string.awaiting_address)); return }
-        startPairDiscovery()
-        peers.values.forEach(::startLink)
-        postStatus(context.getString(R.string.searching_paired))
-    }
-
-    private fun updateLanAddress(properties: LinkProperties?) {
-        if (properties == null) return
-        val previous = lanAddress
-        val chosen = properties.linkAddresses.asSequence().map(LinkAddress::getAddress)
-            .firstOrNull { it is Inet4Address && !it.isLoopbackAddress && !it.isLinkLocalAddress }
-        lanAddress = chosen
-        if (previous != chosen && started) {
-            resetLanPath(context.getString(R.string.address_changed))
-            if (chosen != null) { startPairDiscovery(); peers.values.forEach(::startLink) }
+    private fun setLan(next: Lan?) {
+        val old = lan
+        if (old == next) return
+        lan = next
+        stopDiscovery()
+        if (pairing is PairingState.Active) {
+            val reason = when {
+                next == null -> R.string.lan_disconnected
+                old?.network == next.network && old.medium == next.medium -> R.string.address_changed
+                else -> R.string.route_changed
+            }
+            stopPairing(context.getString(R.string.pairing_canceled_reason, context.getString(reason)))
         }
-    }
-
-    private fun lanLost() {
-        lanNetwork = null; lanAddress = null; lanMedium = null
-        resetLanPath(context.getString(R.string.lan_disconnected))
-        postStatus(context.getString(R.string.lan_disconnected))
-    }
-
-    private fun resetLanPath(reason: String) {
-        stopPairDiscovery()
-        if (pairing is PairingState.Active) stopPairing(context.getString(R.string.pairing_canceled_reason, reason))
         links.forEach(StateLink::stop)
         listener.onAudioChanged()
         refreshSpaceAfterProofChange()
+        if (next == null) { postStatus(context.getString(R.string.lan_disconnected)); return }
+        if (next.address == null) { postStatus(context.getString(R.string.awaiting_address)); return }
+        syncDiscovery()
+        peers.values.forEach(::startLink)
+        postStatus(context.getString(R.string.searching_paired))
     }
 
     private fun refreshSpaceAfterProofChange() {
@@ -559,41 +550,69 @@ class PeerTransport(private val context: Context, private val listener: Listener
         blePeers.publish(); publishPeers(); recomputeDemand()
     }
 
-    private fun medium(capabilities: NetworkCapabilities?): String? = when {
-        capabilities == null -> null
+    private fun medium(capabilities: NetworkCapabilities): String? = when {
         capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
         capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
         else -> null
     }
 
-    private fun acquireMulticast() {
-        if (wifi == null || multicastLock != null) return
-        multicastLock = wifi.createMulticastLock("shenglin-nsd").apply { setReferenceCounted(false); acquire() }
+    // One browse per service on this network. A DNS-SD name is only a hint for dialing.
+    private fun syncDiscovery() {
+        if (audioAddress() == null) return
+        if (pairDiscovery == null) Discovery(Service.PAIR).start()
+        if (peers.values.any { !it.listens }) {
+            if (stateDiscovery == null) Discovery(Service.STATE).start()
+        } else searches[Service.STATE]?.stop()
     }
 
-    private fun startPairDiscovery() {
-        if (pairDiscovery != null || lanNetwork == null) return
-        val discovery = object : NsdManager.DiscoveryListener {
-            override fun onDiscoveryStarted(serviceType: String) = Unit
-            override fun onServiceFound(serviceInfo: NsdServiceInfo) { main.post {
-                if (pairDiscovery !== this || serviceInfo.serviceType != PAIR_TYPE) return@post
-                val name = serviceInfo.serviceName ?: return@post
-                val query = NsdServiceInfo().apply { serviceName = name; serviceType = PAIR_TYPE }
-                val offer = ResolveRequest.Discovery(query, localPairEndpoint(name), pairCandidates[name]?.resolved)
+    private fun stopDiscovery() {
+        searches.values.toList().forEach(Discovery::stop)
+        resolveQueue.clear()
+    }
+
+    private inner class Discovery(val service: Service) : NsdManager.DiscoveryListener {
+        fun start() {
+            searches[service] = this
+            try { nsd.discoverServices(service.type, NsdManager.PROTOCOL_DNS_SD, this) }
+            catch (_: RuntimeException) { onStartDiscoveryFailed(service.type, -1) }
+        }
+        fun stop() {
+            if (!searches.remove(service, this)) return
+            try { nsd.stopServiceDiscovery(this) } catch (_: RuntimeException) { }
+            if (service == Service.PAIR) { pairCandidates.clear(); publishPeers() } else advertised.clear()
+        }
+        override fun onDiscoveryStarted(serviceType: String) = Unit
+        override fun onDiscoveryStopped(serviceType: String) = Unit
+        override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
+        override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) { main.post {
+            if (searches[service] !== this) return@post
+            stop()
+            if (service == Service.PAIR) postStatus(context.getString(R.string.discovery_failed, errorCode), isError = true)
+            else links.filter { it.connecting }.forEach(StateLink::retry)
+            main.postDelayed(::syncDiscovery, 2000)
+        } }
+        override fun onServiceFound(info: NsdServiceInfo) { main.post {
+            if (searches[service] !== this || info.serviceType != service.type) return@post
+            val name = info.serviceName ?: return@post
+            if (service == Service.PAIR) {
+                val offer = ResolveRequest.Discovery(info, localPairEndpoint(name), pairCandidates[name]?.resolved)
                 pairCandidates[name] = offer
                 enqueueResolve(offer)
-            } }
-            override fun onServiceLost(serviceInfo: NsdServiceInfo) { main.post {
-                if (pairDiscovery === this && pairCandidates.remove(serviceInfo.serviceName)?.resolved != null) publishPeers()
-            } }
-            override fun onDiscoveryStopped(serviceType: String) = Unit
-            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) { main.post {
-                if (pairDiscovery === this) { postStatus(context.getString(R.string.discovery_failed, errorCode), isError = true); stopPairDiscovery() }
-            } }
-            override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
-        }
-        pairDiscovery = discovery
-        nsd.discoverServices(PAIR_TYPE, NsdManager.PROTOCOL_DNS_SD, discovery)
+            } else {
+                advertised[name] = info
+                links.firstOrNull { it.stateServiceName == name }?.dial()
+            }
+        } }
+        override fun onServiceLost(info: NsdServiceInfo) { main.post {
+            if (searches[service] !== this) return@post
+            val name = info.serviceName ?: return@post
+            if (service == Service.PAIR) {
+                if (pairCandidates.remove(name)?.resolved != null) publishPeers()
+            } else {
+                advertised.remove(name)
+                links.firstOrNull { it.stateServiceName == name && it.connecting }?.retry()
+            }
+        } }
     }
 
     private fun enqueueResolve(request: ResolveRequest) {
@@ -627,7 +646,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
         if (request.isCurrent()) when (request) {
             is ResolveRequest.Dial -> when {
                 resolved == null -> request.failed(context.getString(R.string.refresh_address_failed, errorCode))
-                resolved.host == null || resolved.port <= 0 || request.network != lanNetwork ->
+                resolved.host == null || resolved.port <= 0 || request.network != lan?.network ->
                     request.failed(context.getString(R.string.search_address_changed))
                 else -> connect(request, resolved)
             }
@@ -637,14 +656,6 @@ class PeerTransport(private val context: Context, private val listener: Listener
             }
         }
         startNextResolve()
-    }
-
-    private fun stopPairDiscovery() {
-        val old = pairDiscovery
-        if (old != null) try { nsd.stopServiceDiscovery(old) } catch (_: RuntimeException) { }
-        pairDiscovery = null
-        pairCandidates.clear()
-        resolveQueue.removeIf { it is ResolveRequest.Discovery }
     }
 
     private fun acceptPair(server: ServerSocket) {
@@ -721,6 +732,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
         }
         pairing = PairingState.Verified(peer.id)
         stopPairing(context.getString(R.string.securing_connection))
+        syncDiscovery()
         startLink(peer)
         publishPeers()
     }
@@ -751,17 +763,16 @@ class PeerTransport(private val context: Context, private val listener: Listener
 
     private fun localAddressesForNetwork(): Set<InetAddress> {
         val addresses = HashSet<InetAddress>()
-        lanAddress?.let(addresses::add)
-        val properties = lanNetwork?.let(connectivity::getLinkProperties)
+        lan?.address?.let(addresses::add)
+        val properties = lan?.network?.let(connectivity::getLinkProperties)
         properties?.linkAddresses?.map(LinkAddress::getAddress)?.filterNot(InetAddress::isLoopbackAddress)?.forEach(addresses::add)
         return addresses
     }
 
     private fun startLink(peer: PeerRecord) {
-        if (!started || peers[peer.id] !== peer || peer.link != null) return
-        val link = StateLink(peer, lanNetwork ?: return, lanAddress ?: return)
-        peer.link = link
-        link.start()
+        val path = lan ?: return
+        if (peers[peer.id] !== peer || peer.link != null) return
+        StateLink(peer, path, path.address ?: return).apply { peer.link = this; start() }
     }
 
     private fun activate(peer: PeerRecord): Boolean {
@@ -956,6 +967,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
     private inner class PeerRecord(key: ByteArray, name: String, val platform: String, val localRole: String) {
         val key = key.clone()
         val id = fingerprint(key)
+        val listens = localRole == "initiator"
         var name = cleanName(name, platform, 128)
         var pendingExpiresAtMillis = 0L
         val pending get() = pendingExpiresAtMillis != 0L
@@ -989,7 +1001,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
         class Discovery(query: NsdServiceInfo, val local: LocalPairEndpoint?, var resolved: NsdServiceInfo?) : ResolveRequest(query)
         sealed class Dial(query: NsdServiceInfo, val network: Network) : ResolveRequest(query)
         class Pair(query: NsdServiceInfo, network: Network, val initiator: RustPairingInitiator) : Dial(query, network)
-        class Link(query: NsdServiceInfo, val link: StateLink) : Dial(query, link.network)
+        class Link(query: NsdServiceInfo, val link: StateLink) : Dial(query, link.path.network)
     }
 
     private fun ResolveRequest.isCurrent() = when (this) {
@@ -1002,38 +1014,39 @@ class PeerTransport(private val context: Context, private val listener: Listener
     private fun LocalPairEndpoint.matches(service: NsdServiceInfo?) = service != null && matches(service.host, service.port)
 
     // Only the main thread changes phases. Workers post results with the original socket.
-    private inner class StateLink(val peer: PeerRecord, val network: Network, val address: InetAddress) {
-        private val stateServiceName = serviceName(peer.key)
-        private val listens = peer.localRole == "initiator"
-        private val medium = lanMedium
+    private inner class StateLink(val peer: PeerRecord, val path: Lan, val address: InetAddress) {
+        val stateServiceName = serviceName(peer.key)
         private val writer = Executors.newSingleThreadExecutor { task -> Thread(task, "shenglin-peer-writer").apply { isDaemon = true } }
         private var server: ServerSocket? = null
-        private var registration: NsdManager.RegistrationListener? = null
-        private var browser: NsdManager.DiscoveryListener? = null
+        private var registration: Closeable? = null
         private var phase: LinkPhase = LinkPhase.Waiting
         val online get() = phase as? LinkPhase.Online
 
         fun start() {
             try {
-                if (listens) startServer() else startBrowser()
+                if (peer.listens) startServer() else dial()
             } catch (error: Exception) {
                 postStatus(context.getString(R.string.lan_listen_failed, context.errorText(error)), isError = true)
                 retry()
             }
         }
 
+        private fun detach() {
+            if (peer.link !== this) return
+            peer.link = null
+            registration?.close()
+            close(server)
+        }
+
         fun stop() {
-            if (peer.link === this) peer.link = null
+            detach()
             close(phase.socket)
             phase = LinkPhase.Closed
-            registration?.let { try { nsd.unregisterService(it) } catch (_: RuntimeException) { } }
-            browser?.let { try { nsd.stopServiceDiscovery(it) } catch (_: RuntimeException) { } }
-            close(server)
             writer.shutdownNow()
         }
 
         fun drain(completion: () -> Unit) {
-            peer.link = null
+            detach()
             phase = LinkPhase.Draining(phase.socket)
             writer.execute { main.post(completion) }
         }
@@ -1048,19 +1061,14 @@ class PeerTransport(private val context: Context, private val listener: Listener
             server = listener
             listener.reuseAddress = true
             listener.bind(java.net.InetSocketAddress(address, 0))
-            val info = NsdServiceInfo().apply {
-                serviceName = stateServiceName
-                serviceType = STATE_TYPE
-                port = listener.localPort
+            fun advertiseState() {
+                registration = nsd.advertise(stateServiceName, Service.STATE.type, listener.localPort) { code ->
+                    postStatus(context.getString(R.string.lan_register_failed, code), isError = true)
+                    registration?.close()
+                    main.postDelayed({ if (peer.link === this) advertiseState() }, 2000)
+                }
             }
-            val callbacks = object : NsdManager.RegistrationListener {
-                override fun onServiceRegistered(serviceInfo: NsdServiceInfo) = Unit
-                override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) { postStatus(context.getString(R.string.lan_register_failed, errorCode), isError = true) }
-                override fun onServiceUnregistered(serviceInfo: NsdServiceInfo) = Unit
-                override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) = Unit
-            }
-            registration = callbacks
-            nsd.registerService(info, NsdManager.PROTOCOL_DNS_SD, callbacks)
+            advertiseState()
             io.execute {
                 while (!listener.isClosed) {
                     val candidate = try { listener.accept() } catch (_: IOException) { break }
@@ -1070,27 +1078,11 @@ class PeerTransport(private val context: Context, private val listener: Listener
             }
         }
 
-        private fun startBrowser() {
-            val discovery = object : NsdManager.DiscoveryListener {
-                override fun onDiscoveryStarted(serviceType: String) = Unit
-                override fun onServiceFound(info: NsdServiceInfo) {
-                    if (info.serviceType == STATE_TYPE && info.serviceName == stateServiceName) {
-                        main.post {
-                            if (phase != LinkPhase.Waiting) return@post
-                            phase = LinkPhase.Connecting
-                            enqueueResolve(ResolveRequest.Link(info, this@StateLink))
-                        }
-                    }
-                }
-                override fun onServiceLost(serviceInfo: NsdServiceInfo) = Unit
-                override fun onDiscoveryStopped(serviceType: String) = Unit
-                override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
-                    main.post { if (phase == LinkPhase.Waiting) retry() }
-                }
-                override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
-            }
-            browser = discovery
-            nsd.discoverServices(STATE_TYPE, NsdManager.PROTOCOL_DNS_SD, discovery)
+        fun dial() {
+            if (peer.listens || phase != LinkPhase.Waiting) return
+            val info = advertised[stateServiceName] ?: return
+            phase = LinkPhase.Connecting
+            enqueueResolve(ResolveRequest.Link(info, this))
         }
 
         val connecting get() = phase == LinkPhase.Connecting
@@ -1104,7 +1096,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
 
         private fun readLoop(socket: Socket) {
             try {
-                val session = StateSession(peer.key, peer.localRole, remoteRole(peer.localRole), medium)
+                val session = StateSession(peer.key, peer.localRole, remoteRole(peer.localRole), path.medium)
                 try {
                     val challenge = session.challenge()
                     main.post { if (phase.accepts(socket)) send(socket, challenge) }
@@ -1174,7 +1166,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
             if (!phase.accepts(socket)) return
             val verified = online != null
             close(socket)
-            if (listens) phase = LinkPhase.Waiting else retry()
+            if (peer.listens) phase = LinkPhase.Waiting else retry()
             if (verified) peer.linkChanged()
         }
     }
