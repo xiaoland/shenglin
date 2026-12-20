@@ -46,7 +46,7 @@ extension MicrophoneStore {
         let index = devices.firstIndex { $0.selector == selector }
         let current = index.map { devices[$0] }
         func requireIdle(_ message: String) throws {
-            if let current, let id = VirtualMicrophone.deviceID(uid: current.uid), activeInputPIDs(on: id)?.isEmpty != true {
+            if let current, let id = VirtualMicrophone.deviceID(uid: current.uid), !inputDevicesIdle([id]) {
                 throw MicrophoneProtocol.failure(message)
             }
         }

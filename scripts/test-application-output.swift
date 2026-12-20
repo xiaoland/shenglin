@@ -4,7 +4,6 @@ import Foundation
 
 // Only the external observation/store dependencies are substituted. The relay buffer function,
 // BrowserAdapter validation and Native Messaging parser compile from the shipping source files.
-func audioProperty(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector) -> UInt32? { nil }
 func sourceIdentities(pid: pid_t) -> Set<String> { [] }
 func executablePath(pid: pid_t) -> String? { nil }
 struct CaptureDiagnostics: Codable {}

@@ -31,7 +31,7 @@ struct DedicatedMicrophone: Equatable {
     var deviceName: String { selector }
 }
 enum VirtualMicrophone { static func deviceID(uid: String) -> AudioObjectID? { UInt32(uid) } }
-struct MicrophoneStore {
+struct MicrophoneStore: Equatable {
     static var settings = Self()
     var muted = Set<String>()
     let devices = [DedicatedMicrophone(selector: "bundle:a", uid: "101"), DedicatedMicrophone(selector: "bundle:b", uid: "102")]

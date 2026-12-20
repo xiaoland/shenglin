@@ -78,9 +78,7 @@ final class VirtualMicrophone {
     }
 
     private static func objectID(_ selector: AudioObjectPropertySelector, uid: String) -> AudioObjectID? {
-        var address = AudioObjectPropertyAddress(mSelector: selector,
-                                                 mScope: kAudioObjectPropertyScopeGlobal,
-                                                 mElement: kAudioObjectPropertyElementMain)
+        var address = audioAddress(selector)
         var value: CFString = uid as CFString
         var object = AudioObjectID(kAudioObjectUnknown)
         var size = UInt32(MemoryLayout<AudioObjectID>.size)
@@ -96,13 +94,12 @@ final class VirtualMicrophone {
     }
     static var pluginID: AudioObjectID? {
         guard let plugin = objectID(kAudioHardwarePropertyTranslateBundleIDToPlugIn, uid: "local.shenglin.driver") else { return nil }
-        var address = AudioObjectPropertyAddress(mSelector: deviceList, mScope: kAudioObjectPropertyScopeGlobal, mElement: 0)
+        var address = audioAddress(deviceList)
         return AudioObjectHasProperty(plugin, &address) ? plugin : nil
     }
 
     static func observeHALRestart() {
-        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyServiceRestarted,
-            mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var address = audioAddress(kAudioHardwarePropertyServiceRestarted)
         AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main) { _, _ in
             configured = nil
             appliedMute.removeAll()
@@ -238,13 +235,7 @@ final class VirtualMicrophone {
             }
             return selected
         }
-        var defaultDevice = AudioObjectID(kAudioObjectUnknown)
-        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice,
-                                                 mScope: kAudioObjectPropertyScopeGlobal,
-                                                 mElement: kAudioObjectPropertyElementMain)
-        var size = UInt32(MemoryLayout<AudioObjectID>.size)
-        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address,
-                                         0, nil, &size, &defaultDevice) == noErr,
+        guard let defaultDevice = audioProperty(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultInputDevice),
               defaultDevice != kAudioObjectUnknown,
               !isNearbyDevice(defaultDevice) else {
             throw NSError(domain: "Shenglin", code: 1,
@@ -254,12 +245,8 @@ final class VirtualMicrophone {
     }
 
     private func isNearbyDevice(_ device: AudioObjectID) -> Bool {
-        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDeviceUID, mScope: kAudioObjectPropertyScopeGlobal, mElement: 0)
-        var uid: Unmanaged<CFString>?
-        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
-        let status = withUnsafeMutablePointer(to: &uid) { AudioObjectGetPropertyData(device, &address, 0, nil, &size, $0) }
-        guard status == noErr, let uid else { return true }
-        return (uid.takeRetainedValue() as String).hasPrefix("local.shenglin.virtual-microphone")
+        guard let uid = try? audioString(device, kAudioDevicePropertyDeviceUID) else { return true }
+        return uid.hasPrefix("local.shenglin.virtual-microphone")
     }
 
     private func start(device: AudioObjectID) throws {
@@ -549,9 +536,7 @@ final class VirtualMicrophone {
     }
 
     private static func setProperty(_ deviceID: AudioObjectID, _ selector: AudioObjectPropertySelector, data: CFData) -> OSStatus {
-        var address = AudioObjectPropertyAddress(mSelector: selector,
-                                                 mScope: kAudioObjectPropertyScopeGlobal,
-                                                 mElement: kAudioObjectPropertyElementMain)
+        var address = audioAddress(selector)
         var value = data
         return withUnsafePointer(to: &value) { pointer in
             AudioObjectSetPropertyData(deviceID, &address, 0, nil,

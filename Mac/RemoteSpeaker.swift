@@ -16,7 +16,7 @@ private struct SpeakerControls {
 
     func read() -> SpeakerVolumeSync.Controls? {
         guard let route, let scalar = route.volume, let level = SpeakerLevel(scalar) else { return nil }
-        var mute = outputAddress(kAudioDevicePropertyMute, scope: kAudioObjectPropertyScopeOutput)
+        var mute = audioAddress(kAudioDevicePropertyMute, scope: kAudioObjectPropertyScopeOutput)
         var value: UInt32 = 0
         var size = UInt32(MemoryLayout.size(ofValue: value))
         guard AudioObjectGetPropertyData(route.id, &mute, 0, nil, &size, &value) == noErr else { return nil }
@@ -25,8 +25,8 @@ private struct SpeakerControls {
 
     func write(_ controls: SpeakerVolumeSync.Controls) -> SpeakerVolumeSync.Controls? {
         guard let route else { return nil }
-        var volume = outputAddress(kAudioDevicePropertyVolumeScalar, scope: kAudioObjectPropertyScopeOutput)
-        var mute = outputAddress(kAudioDevicePropertyMute, scope: kAudioObjectPropertyScopeOutput)
+        var volume = audioAddress(kAudioDevicePropertyVolumeScalar, scope: kAudioObjectPropertyScopeOutput)
+        var mute = audioAddress(kAudioDevicePropertyMute, scope: kAudioObjectPropertyScopeOutput)
         var scalar = controls.level.scalar
         var muted: UInt32 = controls.muted ? 1 : 0
         guard AudioObjectSetPropertyData(route.id, &volume, 0, nil, UInt32(MemoryLayout.size(ofValue: scalar)), &scalar) == noErr,
@@ -43,13 +43,13 @@ private struct SpeakerControls {
 
     static var supportsVolume: Bool {
         guard let driver else { return false }
-        var address = outputAddress(volumeList)
+        var address = audioAddress(volumeList)
         return AudioObjectHasProperty(driver, &address)
     }
 
     private static var driver: AudioObjectID? {
         guard let plugin = VirtualMicrophone.pluginID else { return nil }
-        var address = outputAddress(list)
+        var address = audioAddress(list)
         return AudioObjectHasProperty(plugin, &address) ? plugin : nil
     }
 
@@ -204,11 +204,11 @@ private struct SpeakerControls {
                 let encoder = PropertyListEncoder()
                 let data = try volumeDriver ? encoder.encode(specs) : encoder.encode(specs.mapValues(\.name))
                 var value = data as CFData
-                var address = outputAddress(volumeDriver ? Self.volumeList : Self.list)
+                var address = audioAddress(volumeDriver ? Self.volumeList : Self.list)
                 let result = withUnsafePointer(to: &value) {
                     AudioObjectSetPropertyData(driver, &address, 0, nil, UInt32(MemoryLayout<CFData>.size), $0)
                 }
-                try outputCheck(result, L("Update system sound outputs"))
+                try audioCheck(result, L("Update system sound outputs"))
                 if let failure = lastFailure, published[failure.id] == nil, specs[failure.id] != nil {
                     lastFailure = nil
                 }
@@ -246,12 +246,12 @@ private struct SpeakerControls {
         let current = audioProperty(system, kAudioHardwarePropertyDefaultOutputDevice)
         if current == route.id, let localOutputUID,
            var local = VirtualMicrophone.deviceID(uid: localOutputUID) {
-            var address = outputAddress(kAudioHardwarePropertyDefaultOutputDevice)
+            var address = audioAddress(kAudioHardwarePropertyDefaultOutputDevice)
             AudioObjectSetPropertyData(system, &address, 0, nil, UInt32(MemoryLayout<AudioObjectID>.size), &local)
         }
         let systemOutput = audioProperty(system, kAudioHardwarePropertyDefaultSystemOutputDevice)
         if systemOutput == route.id, var local = localSystemOutputID {
-            var address = outputAddress(kAudioHardwarePropertyDefaultSystemOutputDevice)
+            var address = audioAddress(kAudioHardwarePropertyDefaultSystemOutputDevice)
             AudioObjectSetPropertyData(system, &address, 0, nil, UInt32(MemoryLayout<AudioObjectID>.size), &local)
         }
     }
@@ -350,12 +350,12 @@ final class SpeakerCapture {
         description.isPrivate = true
 
         var id = AudioObjectID(0)
-        try outputCheck(AudioHardwareCreateProcessTap(description, &id), L("Create system audio tap (check system audio recording access)"))
+        try audioCheck(AudioHardwareCreateProcessTap(description, &id), L("Create system audio tap (check system audio recording access)"))
         do {
             var stream = AudioStreamBasicDescription()
-            var address = outputAddress(kAudioTapPropertyFormat)
+            var address = audioAddress(kAudioTapPropertyFormat)
             var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
-            try outputCheck(AudioObjectGetPropertyData(id, &address, 0, nil, &size, &stream), L("Read system audio format"))
+            try audioCheck(AudioObjectGetPropertyData(id, &address, 0, nil, &size, &stream), L("Read system audio format"))
             guard stream.mSampleRate == Double(SpeakerProtocol.sampleRate),
                   stream.mFormatID == kAudioFormatLinearPCM,
                   stream.mFormatFlags & kAudioFormatFlagIsFloat != 0,
@@ -370,9 +370,9 @@ final class SpeakerCapture {
                 kAudioAggregateDeviceTapAutoStartKey: true,
                 kAudioAggregateDeviceTapListKey: [[kAudioSubTapUIDKey: description.uuid.uuidString,
                                                    kAudioSubTapDriftCompensationKey: true]]]
-            try outputCheck(AudioHardwareCreateAggregateDevice(composition as CFDictionary, &aggregate), L("Create system audio capture device"))
+            try audioCheck(AudioHardwareCreateAggregateDevice(composition as CFDictionary, &aggregate), L("Create system audio capture device"))
             let samples = packets
-            try outputCheck(AudioDeviceCreateIOProcIDWithBlock(&io, aggregate, nil) { _, input, _, _, _ in
+            try audioCheck(AudioDeviceCreateIOProcIDWithBlock(&io, aggregate, nil) { _, input, _, _, _ in
                 let buffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
                 guard buffers.count == 1, buffers[0].mNumberChannels == 2,
                       let data = buffers[0].mData else { return }
@@ -391,7 +391,7 @@ final class SpeakerCapture {
     }
 
     func start() throws {
-        try outputCheck(AudioDeviceStart(aggregate, io), L("Start system audio capture"))
+        try audioCheck(AudioDeviceStart(aggregate, io), L("Start system audio capture"))
         running = true
     }
 

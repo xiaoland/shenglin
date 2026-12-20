@@ -221,5 +221,5 @@ if CommandLine.arguments.count > 1 {
     try VirtualMicrophone.verifyCaptureFormat(uids: Array(CommandLine.arguments.dropFirst()))
 }
 SWIFT
-xcrun swiftc "$repo/Shared/Localization.swift" "$work/stubs.swift" "$work/main.swift" -o "$work/capture-format"
+xcrun swiftc "$repo/Shared/Localization.swift" "$repo/Mac/AudioProperties.swift" "$work/stubs.swift" "$work/main.swift" -o "$work/capture-format"
 "$work/capture-format" "$@"

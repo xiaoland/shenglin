@@ -57,48 +57,20 @@ struct PhysicalInputSource: Identifiable {
 
     static func available() -> [Self] {
         let system = AudioObjectID(kAudioObjectSystemObject)
-        var defaultAddress = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice,
-            mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        var defaultID = AudioObjectID(kAudioObjectUnknown)
-        var size = UInt32(MemoryLayout<AudioObjectID>.size)
-        _ = AudioObjectGetPropertyData(system, &defaultAddress, 0, nil, &size, &defaultID)
-        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices,
-            mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr else { return [] }
-        var ids = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
-        guard !ids.isEmpty, ids.withUnsafeMutableBufferPointer({
-            AudioObjectGetPropertyData(system, &address, 0, nil, &size, $0.baseAddress!)
-        }) == noErr else { return [] }
+        let defaultID = audioProperty(system, kAudioHardwarePropertyDefaultInputDevice)
+        guard let ids = try? audioObjects(system, kAudioHardwarePropertyDevices) else { return [] }
         return ids.compactMap { device in
-            var uidAddress = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDeviceUID,
-                mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-            var uid: Unmanaged<CFString>?
-            var textSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
-            guard AudioObjectGetPropertyData(device, &uidAddress, 0, nil, &textSize, &uid) == noErr,
-                  let uid = uid?.takeRetainedValue() as String?,
-                  !uid.hasPrefix("local.shenglin.virtual-microphone") else { return nil }
-            var streamsAddress = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams,
-                mScope: kAudioObjectPropertyScopeInput, mElement: kAudioObjectPropertyElementMain)
-            var streamSize: UInt32 = 0
-            guard AudioObjectGetPropertyDataSize(device, &streamsAddress, 0, nil, &streamSize) == noErr,
-                  streamSize >= MemoryLayout<AudioObjectID>.size else { return nil }
-            var streams = [AudioObjectID](repeating: 0, count: Int(streamSize) / MemoryLayout<AudioObjectID>.size)
-            guard streams.withUnsafeMutableBufferPointer({
-                AudioObjectGetPropertyData(device, &streamsAddress, 0, nil, &streamSize, $0.baseAddress!)
-            }) == noErr else { return nil }
-            var formatAddress = AudioObjectPropertyAddress(mSelector: kAudioStreamPropertyVirtualFormat,
-                mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+            guard let uid = try? audioString(device, kAudioDevicePropertyDeviceUID),
+                  !uid.hasPrefix("local.shenglin.virtual-microphone"),
+                  let stream = try? audioObjects(device, kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeInput).first else { return nil }
+            var formatAddress = audioAddress(kAudioStreamPropertyVirtualFormat)
             var format = AudioStreamBasicDescription()
             var formatSize = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
-            guard AudioObjectGetPropertyData(streams[0], &formatAddress, 0, nil, &formatSize, &format) == noErr,
+            guard AudioObjectGetPropertyData(stream, &formatAddress, 0, nil, &formatSize, &format) == noErr,
                   format.mSampleRate.isFinite, (8000...192000).contains(Int(format.mSampleRate)),
                   (1...2).contains(Int(format.mChannelsPerFrame)) else { return nil }
-            var nameAddress = AudioObjectPropertyAddress(mSelector: kAudioObjectPropertyName,
-                mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-            var name: Unmanaged<CFString>?
-            textSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
-            _ = AudioObjectGetPropertyData(device, &nameAddress, 0, nil, &textSize, &name)
-            return Self(id: uid, name: name?.takeRetainedValue() as String? ?? uid,
+            let name = try? audioString(device, kAudioObjectPropertyName)
+            return Self(id: uid, name: name ?? uid,
                 sampleRate: Int(format.mSampleRate.rounded()), channels: Int(format.mChannelsPerFrame),
                 isDefault: device == defaultID)
         }.sorted { $0.name < $1.name }
@@ -339,8 +311,8 @@ extension InputSnapshot {
                 ?? path.map { URL(fileURLWithPath: $0).lastPathComponent }
                 ?? L("Process %@", pid)
         }
-        for microphone in microphones { rows[microphone.selector] = rows[microphone.selector] ?? microphone.name }
-        for selector in excluded.union(muted) where rows[selector] == nil {
+        for microphone in settings.devices { rows[microphone.selector] = rows[microphone.selector] ?? microphone.name }
+        for selector in excluded.union(settings.muted) where rows[selector] == nil {
             if selector.hasPrefix("bundle:"),
                let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: String(selector.dropFirst(7))) {
                 rows[selector] = Bundle(url: url)?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
@@ -351,10 +323,10 @@ extension InputSnapshot {
                     ? URL(fileURLWithPath: String(selector.dropFirst(5))).lastPathComponent : selector
             }
         }
-        let devices = Dictionary(uniqueKeysWithValues: microphones.map { ($0.selector, $0) })
+        let devices = Dictionary(uniqueKeysWithValues: settings.devices.map { ($0.selector, $0) })
         return rows.map { selector, name in
             SourceCandidate(selector: selector, name: name, isActive: protectedIdentities.contains(selector),
-                isExcluded: excluded.contains(selector), isMuted: muted.contains(selector), microphone: devices[selector],
+                isExcluded: excluded.contains(selector), isMuted: settings.muted.contains(selector), microphone: devices[selector],
                 usage: activeMicrophones.map { $0.contains(selector) ? .inUse : .idle } ?? .unknown)
         }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }

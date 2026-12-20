@@ -19,11 +19,6 @@ func isBrowser(_ identities: Set<String>) -> Bool {
         || identities.contains { $0.contains("/Safari.app/") || $0.contains("/Helium.app/") }
 }
 
-func outputAddress(_ selector: AudioObjectPropertySelector,
-                           scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> AudioObjectPropertyAddress {
-    AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
-}
-
 struct OutputRoute {
     static let remoteSpeakerPrefix = "local.shenglin.remote-speaker."
     let id: AudioObjectID
@@ -35,14 +30,12 @@ struct OutputRoute {
         guard let id = audioProperty(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultOutputDevice), id != 0 else {
             throw outputError(L("Default output unavailable"))
         }
-        var address = outputAddress(kAudioDevicePropertyDeviceUID)
-        var uid: Unmanaged<CFString>?
-        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
-        try outputCheck(AudioObjectGetPropertyData(id, &address, 0, nil, &size, &uid), L("Read output device ID"))
-        guard let uid = uid?.takeRetainedValue() as String? else { throw outputError(L("Output device ID unavailable")) }
-        address = outputAddress(kAudioDevicePropertyVolumeScalar, scope: kAudioObjectPropertyScopeOutput)
+        guard let uid = try audioString(id, kAudioDevicePropertyDeviceUID, operation: L("Read output device ID")) else {
+            throw outputError(L("Output device ID unavailable"))
+        }
+        var address = audioAddress(kAudioDevicePropertyVolumeScalar, scope: kAudioObjectPropertyScopeOutput)
         var volume: Float = -1
-        size = UInt32(MemoryLayout<Float>.size)
+        var size = UInt32(MemoryLayout<Float>.size)
         let status = AudioObjectGetPropertyData(id, &address, 0, nil, &size, &volume)
         return Self(id: id, uid: uid, volume: status == noErr && volume.isFinite && (0...1).contains(volume) ? volume : nil)
     }
@@ -50,9 +43,6 @@ struct OutputRoute {
 
 private func outputError(_ message: String) -> NSError {
     NSError(domain: "ShenglinOutput", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
-}
-func outputCheck(_ status: OSStatus, _ operation: String) throws {
-    if status != noErr { throw outputError(L("%@ failed (%@)", operation, status)) }
 }
 
 private struct OutputProcess: Hashable {
@@ -72,24 +62,12 @@ private struct OutputProcess: Hashable {
     }
 
     static func active(on device: AudioObjectID) throws -> [Self] {
-        var address = outputAddress(kAudioHardwarePropertyProcessObjectList)
-        var size: UInt32 = 0
-        let system = AudioObjectID(kAudioObjectSystemObject)
-        try outputCheck(AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size), L("Read playback process"))
-        var objects = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
-        if objects.isEmpty { return [] }
-        try objects.withUnsafeMutableBufferPointer {
-            try outputCheck(AudioObjectGetPropertyData(system, &address, 0, nil, &size, $0.baseAddress!), L("Read playback process"))
-        }
+        let objects = try audioObjects(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyProcessObjectList,
+                                       operation: L("Read playback process"))
         return objects.compactMap { object in
-            guard audioProperty(object, kAudioProcessPropertyIsRunningOutput) == 1 else { return nil }
-            var devicesAddress = outputAddress(kAudioProcessPropertyDevices, scope: kAudioObjectPropertyScopeOutput)
-            var devicesSize: UInt32 = 0
-            guard AudioObjectGetPropertyDataSize(object, &devicesAddress, 0, nil, &devicesSize) == noErr,
-                  devicesSize == MemoryLayout<AudioObjectID>.size else { return nil }
-            var onlyDevice = AudioObjectID(0)
-            guard AudioObjectGetPropertyData(object, &devicesAddress, 0, nil, &devicesSize, &onlyDevice) == noErr,
-                  onlyDevice == device else { return nil }
+            guard audioProperty(object, kAudioProcessPropertyIsRunningOutput) == 1,
+                  let outputs = try? audioObjects(object, kAudioProcessPropertyDevices, scope: kAudioObjectPropertyScopeOutput),
+                  outputs.count == 1, outputs.first == device else { return nil }
             return read(object)
         }
     }
@@ -140,22 +118,22 @@ private final class NativeOutputRelay {
             }
             // First release accepts only the measured output-only, single stereo-stream path.
             // ponytail: duplex/multistream routes need an explicitly verified channel map before capture.
-            var address = outputAddress(kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeInput)
+            var address = audioAddress(kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeInput)
             var size: UInt32 = 0
-            try outputCheck(AudioObjectGetPropertyDataSize(route.id, &address, 0, nil, &size), L("Check output device"))
+            try audioCheck(AudioObjectGetPropertyDataSize(route.id, &address, 0, nil, &size), L("Check output device"))
             guard size == 0 else { throw outputError(L("App volume control unavailable for outputs with input streams")) }
-            address = outputAddress(kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeOutput)
-            try outputCheck(AudioObjectGetPropertyDataSize(route.id, &address, 0, nil, &size), L("Check output stream"))
+            address = audioAddress(kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeOutput)
+            try audioCheck(AudioObjectGetPropertyDataSize(route.id, &address, 0, nil, &size), L("Check output stream"))
             guard size == MemoryLayout<AudioObjectID>.size else { throw outputError(L("Devices with multiple output streams are unsupported")) }
             let description = CATapDescription(processes: processes.map(\.object), deviceUID: route.uid, stream: 0)
             description.name = L("Shenglin Other Apps")
             description.isPrivate = true
             description.muteBehavior = .mutedWhenTapped
-            try outputCheck(AudioHardwareCreateProcessTap(description, &tap), L("Create app audio tap (check system audio recording access)"))
-            address = outputAddress(kAudioTapPropertyFormat)
+            try audioCheck(AudioHardwareCreateProcessTap(description, &tap), L("Create app audio tap (check system audio recording access)"))
+            address = audioAddress(kAudioTapPropertyFormat)
             var format = AudioStreamBasicDescription()
             size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
-            try outputCheck(AudioObjectGetPropertyData(tap, &address, 0, nil, &size, &format), L("Read output format"))
+            try audioCheck(AudioObjectGetPropertyData(tap, &address, 0, nil, &size, &format), L("Read output format"))
             guard format.mFormatID == kAudioFormatLinearPCM, format.mFormatFlags & kAudioFormatFlagIsFloat != 0,
                   format.mFormatFlags & kAudioFormatFlagIsNonInterleaved == 0,
                   format.mBitsPerChannel == 32, format.mChannelsPerFrame == 2,
@@ -169,16 +147,16 @@ private final class NativeOutputRelay {
                 kAudioAggregateDeviceTapAutoStartKey: true,
                 kAudioAggregateDeviceTapListKey: [[kAudioSubTapUIDKey: description.uuid.uuidString,
                                                   kAudioSubTapDriftCompensationKey: true]]]
-            try outputCheck(AudioHardwareCreateAggregateDevice(composition as CFDictionary, &aggregate), L("Create app playback device"))
+            try audioCheck(AudioHardwareCreateAggregateDevice(composition as CFDictionary, &aggregate), L("Create app playback device"))
             let faultCount = faults, callbackCount = callbacks
-            try outputCheck(AudioDeviceCreateIOProcIDWithBlock(&io, aggregate, nil) { _, input, _, output, _ in
+            try audioCheck(AudioDeviceCreateIOProcIDWithBlock(&io, aggregate, nil) { _, input, _, output, _ in
                 guard applyOutputGain(input, output, gain: gain) else {
                     OSAtomicAdd64Barrier(1, faultCount)
                     return
                 }
                 OSAtomicAdd64Barrier(1, callbackCount)
             }, L("Create app playback callback"))
-            try outputCheck(AudioDeviceStart(aggregate, io), L("Start app playback"))
+            try audioCheck(AudioDeviceStart(aggregate, io), L("Start app playback"))
             running = true
         } catch {
             stop()
@@ -315,8 +293,8 @@ enum ApplicationOutputValidation {
             do {
                 var target = pid
                 var object = AudioObjectID(0), size = UInt32(MemoryLayout<AudioObjectID>.size)
-                var address = outputAddress(kAudioHardwarePropertyTranslatePIDToProcessObject)
-                try outputCheck(AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address,
+                var address = audioAddress(kAudioHardwarePropertyTranslatePIDToProcessObject)
+                try audioCheck(AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address,
                     UInt32(MemoryLayout<pid_t>.size), &target, &size, &object), L("Read test audio source"))
                 guard let process = OutputProcess.read(object), process.pid == pid else { throw outputError(L("Test audio source exited")) }
                 let route = try OutputRoute.current()

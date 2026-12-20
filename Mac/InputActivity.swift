@@ -4,69 +4,34 @@ import Foundation
 import ShenglinCore
 #endif
 
-func audioProperty(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector) -> UInt32? {
-    var address = AudioObjectPropertyAddress(mSelector: selector,
-                                             mScope: kAudioObjectPropertyScopeGlobal,
-                                             mElement: kAudioObjectPropertyElementMain)
-    var result: UInt32 = 0
-    var size = UInt32(MemoryLayout<UInt32>.size)
-    return AudioObjectGetPropertyData(object, &address, 0, nil, &size, &result) == noErr ? result : nil
-}
-
-func activeInputDevices(ignoringPIDs: Set<pid_t> = []) -> [pid_t: Set<AudioObjectID>]? {
-    var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyProcessObjectList,
-                                             mScope: kAudioObjectPropertyScopeGlobal,
-                                             mElement: kAudioObjectPropertyElementMain)
-    var size: UInt32 = 0
-    guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size) == noErr else { return nil }
-    var objects = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
-    guard !objects.isEmpty else { return [:] }
-    let status = objects.withUnsafeMutableBufferPointer { buffer in
-        AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, buffer.baseAddress!)
-    }
-    guard status == noErr else { return nil }
+func activeInputDevices() -> [pid_t: Set<AudioObjectID>]? {
+    guard let objects = try? audioObjects(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyProcessObjectList) else { return nil }
     var running = [pid_t: Set<AudioObjectID>]()
     let ownPID = getpid()
     let ownExecutable = executablePath(pid: ownPID)
-    for object in objects.prefix(Int(size) / MemoryLayout<AudioObjectID>.size) {
+    for object in objects {
         guard let active = audioProperty(object, kAudioProcessPropertyIsRunningInput) else { return nil }
         guard active == 1 else { continue }
         guard let rawPID = audioProperty(object, kAudioProcessPropertyPID) else { return nil }
         let pid = pid_t(rawPID)
         // Our output tap reports running input with no input devices. Ignore internal audio I/O
         // before querying those devices, including the GUI when this observer runs in its agent.
-        if pid == ownPID || ignoringPIDs.contains(pid) ||
+        if pid == ownPID ||
             (ownExecutable.map { executablePath(pid: pid) == $0 } ?? false) { continue }
-        do {
-            var devicesAddress = AudioObjectPropertyAddress(mSelector: kAudioProcessPropertyDevices,
-                                                            mScope: kAudioObjectPropertyScopeInput,
-                                                            mElement: kAudioObjectPropertyElementMain)
-            var devicesSize: UInt32 = 0
-            guard AudioObjectGetPropertyDataSize(object, &devicesAddress, 0, nil, &devicesSize) == noErr else { return nil }
-            var devices = [AudioObjectID](repeating: 0, count: Int(devicesSize) / MemoryLayout<AudioObjectID>.size)
-            // Tap-only processes can report input activity with no input device association.
-            guard !devices.isEmpty else { continue }
-            let devicesStatus = devices.withUnsafeMutableBufferPointer { buffer in
-                AudioObjectGetPropertyData(object, &devicesAddress, 0, nil, &devicesSize, buffer.baseAddress!)
-            }
-            guard devicesStatus == noErr else { return nil }
-            let actual = devices.prefix(Int(devicesSize) / MemoryLayout<AudioObjectID>.size)
-            guard !actual.isEmpty else { continue }
-            running[pid, default: []].formUnion(actual)
-        }
+        guard let devices = try? audioObjects(object, kAudioProcessPropertyDevices, scope: kAudioObjectPropertyScopeInput) else { return nil }
+        // An output tap can report input activity without any input devices.
+        if !devices.isEmpty { running[pid, default: []].formUnion(devices) }
     }
     return running
 }
 
-func activeInputPIDs(on device: AudioObjectID? = nil) -> Set<pid_t>? {
-    guard let inputs = activeInputDevices() else { return nil }
-    return Set(inputs.compactMap { pid, devices in device.map { devices.contains($0) } ?? true ? pid : nil })
+func inputDevicesIdle(_ ids: Set<AudioObjectID>) -> Bool {
+    ids.isEmpty || activeInputDevices()?.values.allSatisfy { ids.isDisjoint(with: $0) } == true
 }
 
 struct InputSnapshot: Equatable {
     let excluded: Set<String>
-    let muted: Set<String>
-    let microphones: [DedicatedMicrophone]
+    let settings: MicrophoneStore
     let activeMicrophones: Set<String>?
     let identities: [pid_t: Set<String>]
     let protectedIdentities: Set<String>
@@ -79,17 +44,15 @@ struct InputSnapshot: Equatable {
 
     init() throws {
         excluded = try ExclusionStore.load()
-        let settings = try MicrophoneStore.load()
-        muted = settings.muted
-        microphones = settings.devices
+        settings = try MicrophoneStore.load()
         let scan = activeInputDevices()
         let inputs = scan ?? [:]
         let active = Set(inputs.values.joined())
         var used = Set<String>(), silent = Set<AudioObjectID>()
-        for mic in microphones where !active.isEmpty {
+        for mic in settings.devices where !active.isEmpty {
             guard let id = VirtualMicrophone.deviceID(uid: mic.uid), active.contains(id) else { continue }
             used.insert(mic.selector)
-            if muted.contains(mic.selector) { silent.insert(id) }
+            if settings.muted.contains(mic.selector) { silent.insert(id) }
         }
         activeMicrophones = scan == nil ? nil : used
 

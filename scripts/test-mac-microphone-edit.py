@@ -29,7 +29,7 @@ enum VirtualMicrophone {
     static func deviceID(uid: String) -> Int? { 1 }
 }
 var clients: Set<Int>? = []
-func activeInputPIDs(on: Int) -> Set<Int>? { clients }
+func inputDevicesIdle(_ ids: Set<Int>) -> Bool { clients?.isEmpty == true }
 var failSave = false
 ''' + protocol[protocol.index('public struct RemoteMicrophoneSource'):protocol.index('public enum DedicatedInputPolicy')] + stores
 source += (root / 'Mac/MicrophoneEdit.swift').read_text() + r'''

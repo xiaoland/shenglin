@@ -91,9 +91,9 @@ properties[Property(second, kAudioProcessPropertyIsRunningInput)] = [1]
 properties[Property(second, kAudioProcessPropertyPID)] = [42]
 properties[Property(second, kAudioProcessPropertyDevices)] = [202, 203]
 precondition(activeInputDevices() == [42: [201, 202, 203]], "同 PID 的设备必须取并集")
-precondition(activeInputPIDs(on: 203) == [42])
-precondition(activeInputPIDs(on: 999) == [])
-precondition(activeInputPIDs() == [42])
+precondition(!inputDevicesIdle([203]))
+precondition(!inputDevicesIdle([999, 201]))
+precondition(inputDevicesIdle([999]))
 
 for property in [list, Property(inactive, kAudioProcessPropertyIsRunningInput),
                  Property(active, kAudioProcessPropertyIsRunningInput),
@@ -101,7 +101,7 @@ for property in [list, Property(inactive, kAudioProcessPropertyIsRunningInput),
     reset()
     readFailures = [property]
     precondition(activeInputDevices() == nil, "读取失败必须报告未知状态：\(property)")
-    precondition(activeInputPIDs() == nil)
+    precondition(!inputDevicesIdle([201]))
 }
 for property in [list, Property(active, kAudioProcessPropertyDevices)] {
     reset()
@@ -111,7 +111,7 @@ for property in [list, Property(active, kAudioProcessPropertyDevices)] {
 reset()
 properties[Property(active, kAudioProcessPropertyDevices)] = []
 precondition(activeInputDevices() == [:], "成功空列表没有可归属的输入设备")
-precondition(activeInputPIDs(on: 201) == [])
+precondition(inputDevicesIdle([201]))
 reset()
 properties[list] = [active, second]
 properties[Property(second, kAudioProcessPropertyIsRunningInput)] = [1]
@@ -142,10 +142,9 @@ executablePaths[43] = executablePaths[getpid()]
 precondition(activeInputDevices() == [42: [201, 202]])
 precondition(!sizes.contains(Property(second, kAudioProcessPropertyDevices)))
 precondition(!reads.contains(Property(second, kAudioProcessPropertyDevices)))
-// Exact caller-provided PIDs and the observer itself are excluded at the same boundary.
+// With no configured devices there is no hardware to check.
 reset()
-precondition(activeInputDevices(ignoringPIDs: [42]) == [:])
-precondition(sizes == [list])
+precondition(inputDevicesIdle([]) && sizes.isEmpty)
 reset()
 properties[Property(active, kAudioProcessPropertyPID)] = [UInt32(getpid())]
 properties[Property(active, kAudioProcessPropertyDevices)] = []
@@ -156,7 +155,22 @@ reset()
 executablePaths = [:]
 readFailures = [Property(active, kAudioProcessPropertyDevices)]
 precondition(activeInputDevices() == nil)
+// Device enumeration must not invent zero IDs when a device disappears during a read.
+reset()
+let hardware = Property(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDevices)
+properties[hardware] = [201, 202]
+readOverrides[hardware] = [202]
+let ids = try audioObjects(hardware.object, hardware.selector)
+precondition(ids == [202])
+readOverrides[hardware] = []
+let none = try audioObjects(hardware.object, hardware.selector)
+precondition(none.isEmpty)
+readFailures.insert(hardware)
+do {
+    _ = try audioObjects(hardware.object, hardware.selector, operation: "test")
+    fatalError("failed list read must throw")
+} catch { precondition((error as NSError).code == -1) }
 print("通过：空闲进程跳过 PID/设备查询、活跃设备合并、内部 tap 提前排除、成功空列表不阻断其他输入、缩短列表仅取实值、外部失败仍报告未知。")
 SWIFT
-swiftc "$work/queries.swift" "$work/main.swift" -o "$work/test-input-activity"
+swiftc "$repo/Shared/Localization.swift" "$repo/Mac/AudioProperties.swift" "$work/queries.swift" "$work/main.swift" -o "$work/test-input-activity"
 "$work/test-input-activity"

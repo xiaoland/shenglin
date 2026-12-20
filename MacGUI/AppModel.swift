@@ -932,7 +932,7 @@ struct PeerDisplay: Identifiable, Equatable {
         guard !driverInstalling else { return }
         do {
             let ids = Set(try MicrophoneStore.load().devices.compactMap { VirtualMicrophone.deviceID(uid: $0.uid) })
-            if !ids.isEmpty, activeInputDevices()?.values.allSatisfy({ ids.isDisjoint(with: $0) }) != true {
+            if !inputDevicesIdle(ids) {
                 driverInstallStatus = L("Stop using dedicated microphones before installing the driver.")
                 return
             }
