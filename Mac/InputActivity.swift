@@ -63,98 +63,52 @@ func activeInputPIDs(on device: AudioObjectID? = nil) -> Set<pid_t>? {
     return Set(inputs.compactMap { pid, devices in device.map { devices.contains($0) } ?? true ? pid : nil })
 }
 
-enum InputObservation {
-    case active(Int, Bool)
-    case unavailable(String)
+struct InputSnapshot: Equatable {
+    let excluded: Set<String>
+    let muted: Set<String>
+    let microphones: [DedicatedMicrophone]
+    let activeMicrophones: Set<String>?
+    let identities: [pid_t: Set<String>]
+    let protectedIdentities: Set<String>
+    let native: [pid_t: Set<String>]
+    let localRecording: Bool
+    let localDemand: Bool
+    let count: Int?
 
-    var count: Int {
-        if case .active(let count, _) = self { return count }
-        return 0
-    }
+    var outputKnown: Bool { activeMicrophones != nil && identities.values.allSatisfy { !$0.isEmpty } }
 
-    var localRecording: Bool {
-        if case .active(_, let recording) = self { return recording }
-        return false
-    }
-
-    var error: String? {
-        if case .unavailable(let message) = self { return message }
-        return nil
-    }
-
-    var needsQuiet: Bool { count > 0 }
-}
-
-final class InputActivity {
-    private var previous: Set<pid_t>?
-    private var previousLocalRecording = false
-    private var lastError: String?
-    private let changed: (InputObservation) -> Void
-    private(set) var lastObservation = InputObservation.active(0, false)
-    // Excluding a source from remote requests must not remove its output protection.
-    private(set) var protectedPIDs = Set<pid_t>()
-    private(set) var protectedIdentities = Set<String>()
-    private(set) var participatingPIDs = Set<pid_t>()
-    private(set) var localDemandPIDs = Set<pid_t>()
-
-    init(changed: @escaping (InputObservation) -> Void) {
-        self.changed = changed
-    }
-
-    private func unavailable(_ message: String) {
-        protectedPIDs = []
-        protectedIdentities = []
-        participatingPIDs = []
-        localDemandPIDs = []
-        guard lastError != message else { return }
-        print(message)
-        lastError = message
-        previous = nil
-        previousLocalRecording = false
-        // Unknown input state must not keep a stale request to lower iPad volume.
-        lastObservation = .unavailable(message)
-        changed(lastObservation)
-    }
-
-    func poll() {
-        guard let inputs = activeInputDevices() else {
-            unavailable(L("Core Audio input query failed"))
-            return
+    init() throws {
+        excluded = try ExclusionStore.load()
+        muted = try MuteStore.load()
+        microphones = try MicrophoneStore.load()
+        let scan = activeInputDevices()
+        let inputs = scan ?? [:]
+        let active = Set(inputs.values.joined())
+        var used = Set<String>(), silent = Set<AudioObjectID>()
+        for mic in microphones where !active.isEmpty {
+            guard let id = VirtualMicrophone.deviceID(uid: mic.uid), active.contains(id) else { continue }
+            used.insert(mic.selector)
+            if muted.contains(mic.selector) { silent.insert(id) }
         }
-        let current = Set(inputs.keys)
-        let excluded: Set<String>
-        let muted: Set<String>
-        let microphones: [DedicatedMicrophone]
-        do {
-            excluded = try ExclusionStore.load()
-            muted = try MuteStore.load()
-            microphones = try MicrophoneStore.load()
-        } catch {
-            unavailable(L("Could not read app settings: %@", error))
-            return
-        }
-        let identities = Dictionary(uniqueKeysWithValues: current.map { ($0, sourceIdentities(pid: $0)) })
-        var considered = InputExclusionPolicy.activePIDs(identities, excluded: excluded)
-        protectedPIDs = current
-        protectedIdentities = identities.values.reduce(into: Set<String>()) { $0.formUnion($1) }
-        let mutedIDs = Set(microphones.filter { muted.contains($0.selector) }
-            .compactMap { VirtualMicrophone.deviceID(uid: $0.uid) })
-        let mutedPIDs = DedicatedInputPolicy.mutedPIDs(inputs, mutedDevices: mutedIDs)
-        considered.subtract(mutedPIDs)
-        participatingPIDs = considered
-        localDemandPIDs = current.subtracting(mutedPIDs)
-        let localRecording = !localDemandPIDs.isEmpty
-        guard considered != previous || localRecording != previousLocalRecording || lastError != nil else { return }
-        previous = considered
-        previousLocalRecording = localRecording
-        lastError = nil
-        lastObservation = .active(considered.count, localRecording)
-        changed(lastObservation)
+        activeMicrophones = scan == nil ? nil : used
+
+        // Even muted and excluded inputs protect their process from output attenuation.
+        let ids = Dictionary(uniqueKeysWithValues: inputs.keys.map { ($0, sourceIdentities(pid: $0)) })
+        identities = ids
+        protectedIdentities = Set(ids.values.joined())
+        native = ids.filter { !$0.value.isEmpty && !isBrowser($0.value) }
+        let audible = Set(inputs.keys).subtracting(DedicatedInputPolicy.mutedPIDs(inputs, mutedDevices: silent))
+        localRecording = !audible.isEmpty
+        localDemand = !audible.isDisjoint(with: native.keys)
+        let participants = audible.intersection(InputExclusionPolicy.activePIDs(ids, excluded: excluded))
+        let known = participants.intersection(native.keys).count
+        // An unidentified participant cannot prove silence, but a known recording wins.
+        count = known > 0 || (scan != nil && participants.allSatisfy { ids[$0]?.isEmpty == false }) ? known : nil
     }
 }
 
 /// Feeds only this driver's input-only devices. Process identity and audio coordination
-/// belong to InputActivity in the GUI.
+/// belong to InputSnapshot in the GUI.
 final class MicrophoneCapture {
     private struct Group: Hashable {
         let sourceUID: String?

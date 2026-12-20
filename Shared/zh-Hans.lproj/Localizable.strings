@@ -196,7 +196,6 @@
 "Could not enable shortcut. Try a different combination (%@)" = "无法启用快捷键，请换一个组合（%@）";
 "Could not find %@. Make sure the device is online, the feature is on and this Mac has access." = "未发现%@。请确认对端在线、已开启功能并授权本机";
 "Could not initialize physical microphone" = "无法初始化物理麦克风";
-"Could not list apps: %@" = "无法列出应用：%@";
 "Could not list inputs: %@" = "无法列出输入源：%@";
 "Could not mute %@" = "无法设置 %@ 静音";
 "Could not prepare pairing: %@" = "无法准备配对：%@";

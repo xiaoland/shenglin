@@ -153,8 +153,7 @@ private struct MainPanel: View {
                             HStack(spacing: 10) {
                                 ApplicationLabel(source: source)
                                 Spacer(minLength: 8)
-                                Text(model.sourceActivityUnknown ? L("Usage unknown") :
-                                     source.microphoneInUse ? L("In use") : L("Idle"))
+                                Text(source.usage.label)
                                     .font(.callout).foregroundStyle(.secondary)
                                 NativeSwitch(L("Mute %@", source.name), isOn: Binding(
                                     get: { source.isMuted }, set: { model.editMicrophone(source.selector, .mute($0)) })).fixedSize()
@@ -289,8 +288,7 @@ struct MicrophoneConfiguration: View {
     var body: some View {
         DisclosureGroup(isExpanded: $expanded) {
             LabeledContent(L("Input"), value: source.microphoneName ?? "")
-            LabeledContent(L("Status"), value: model.sourceActivityUnknown ? L("Usage unknown") :
-                           source.microphoneInUse ? L("In use") : L("Idle"))
+            LabeledContent(L("Status"), value: source.usage.label)
             if source.isExcluded { Text(L("Excluded from cross-device coordination")).foregroundStyle(.secondary) }
             if device.remoteSource != nil {
                 HStack {
@@ -306,7 +304,7 @@ struct MicrophoneConfiguration: View {
                 Spacer()
                 if device.remoteSource == nil {
                     NativeButton(L("Change Input…")) { model.changeMicrophoneSource(source) }
-                        .disabled(model.sourceActivityUnknown || source.microphoneInUse)
+                        .disabled(source.usage != .idle)
                 }
             }
             HStack {
@@ -325,7 +323,7 @@ struct MicrophoneConfiguration: View {
                 Text(warning).font(.caption).foregroundStyle(.orange)
             }
             NativeButton(L("Remove Dedicated Microphone"), destructive: true) { model.editMicrophone(source.selector, .remove(.any)) }
-                .disabled(model.sourceActivityUnknown || source.microphoneInUse)
+                .disabled(source.usage != .idle)
         } label: {
             ApplicationLabel(source: source)
         }

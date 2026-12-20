@@ -302,67 +302,67 @@ struct SourceCandidate: Identifiable, Equatable {
     let isExcluded: Bool
     let isMuted: Bool
     let microphone: DedicatedMicrophone?
-    let microphoneInUse: Bool
+    enum Usage {
+        case unknown, idle, inUse
+        var label: String {
+            switch self {
+            case .unknown: return L("Usage unknown")
+            case .idle: return L("Idle")
+            case .inUse: return L("In use")
+            }
+        }
+    }
+    let usage: Usage
     var id: String { selector }
     var microphoneName: String? { microphone?.deviceName }
 }
 
-func availableSources() throws -> [SourceCandidate] {
-    guard let active = activeInputPIDs() else {
-        throw NSError(domain: "Shenglin", code: 1,
-                      userInfo: [NSLocalizedDescriptionKey: L("Core Audio input query failed")])
-    }
-    return try availableSources(active: active)
-}
-
-func availableSources(active: Set<pid_t>) throws -> [SourceCandidate] {
-    let excluded = try ExclusionStore.load()
-    let muted = try MuteStore.load()
-    let microphones = try MicrophoneStore.load()
-    let activeIdentities = active.map { sourceIdentities(pid: $0) }
-    var rows = [String: String]()
-    for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
-        guard let selector = app.bundleIdentifier.map({ "bundle:\($0)" })
-                ?? app.executableURL.map({ "path:\($0.path)" }) else { continue }
-        rows[selector] = app.localizedName ?? selector
-    }
-    for pid in active {
-        let identities = sourceIdentities(pid: pid)
-        guard let selector = executablePath(pid: pid).flatMap(outerApplicationBundleID(path:)).map({ "bundle:\($0)" })
-                ?? identities.filter({ $0.hasPrefix("bundle:") }).sorted().first
-                ?? identities.filter({ $0.hasPrefix("path:") }).sorted().first else { continue }
-        rows[selector] = rows[selector]
-            ?? NSRunningApplication(processIdentifier: pid)?.localizedName
-            ?? executablePath(pid: pid).map { URL(fileURLWithPath: $0).lastPathComponent }
-            ?? L("Process %@", pid)
-    }
-    for microphone in microphones { rows[microphone.selector] = rows[microphone.selector] ?? microphone.name }
-    for selector in excluded.union(muted) where rows[selector] == nil {
-        if selector.hasPrefix("bundle:"),
-           let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: String(selector.dropFirst(7))) {
-            rows[selector] = Bundle(url: url)?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
-                ?? Bundle(url: url)?.object(forInfoDictionaryKey: "CFBundleName") as? String
-                ?? url.deletingPathExtension().lastPathComponent
-        } else {
-            rows[selector] = selector.hasPrefix("path:")
-                ? URL(fileURLWithPath: String(selector.dropFirst(5))).lastPathComponent : selector
+extension InputSnapshot {
+    func availableSources() -> [SourceCandidate] {
+        var rows = [String: String]()
+        for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
+            guard let selector = app.bundleIdentifier.map({ "bundle:\($0)" })
+                    ?? app.executableURL.map({ "path:\($0.path)" }) else { continue }
+            rows[selector] = app.localizedName ?? selector
         }
+        for (pid, identities) in identities {
+            let path = identities.first { $0.hasPrefix("path:") }.map { String($0.dropFirst(5)) }
+            guard let selector = path.flatMap(outerApplicationBundleID(path:)).map({ "bundle:\($0)" })
+                    ?? identities.filter({ $0.hasPrefix("bundle:") }).sorted().first
+                    ?? identities.filter({ $0.hasPrefix("path:") }).sorted().first else { continue }
+            rows[selector] = rows[selector]
+                ?? NSRunningApplication(processIdentifier: pid)?.localizedName
+                ?? path.map { URL(fileURLWithPath: $0).lastPathComponent }
+                ?? L("Process %@", pid)
+        }
+        for microphone in microphones { rows[microphone.selector] = rows[microphone.selector] ?? microphone.name }
+        for selector in excluded.union(muted) where rows[selector] == nil {
+            if selector.hasPrefix("bundle:"),
+               let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: String(selector.dropFirst(7))) {
+                rows[selector] = Bundle(url: url)?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
+                    ?? Bundle(url: url)?.object(forInfoDictionaryKey: "CFBundleName") as? String
+                    ?? url.deletingPathExtension().lastPathComponent
+            } else {
+                rows[selector] = selector.hasPrefix("path:")
+                    ? URL(fileURLWithPath: String(selector.dropFirst(5))).lastPathComponent : selector
+            }
+        }
+        let devices = Dictionary(uniqueKeysWithValues: microphones.map { ($0.selector, $0) })
+        return rows.map { selector, name in
+            SourceCandidate(selector: selector, name: name, isActive: protectedIdentities.contains(selector),
+                isExcluded: excluded.contains(selector), isMuted: muted.contains(selector), microphone: devices[selector],
+                usage: activeMicrophones.map { $0.contains(selector) ? .inUse : .idle } ?? .unknown)
+        }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
-    let devices = Dictionary(uniqueKeysWithValues: microphones.map { ($0.selector, $0) })
-    return rows.map { selector, name in
-        let microphone = devices[selector]
-        return SourceCandidate(selector: selector, name: name,
-                        isActive: activeIdentities.contains { $0.contains(selector) },
-                        isExcluded: excluded.contains(selector), isMuted: muted.contains(selector),
-                        microphone: microphone,
-                        microphoneInUse: microphone.flatMap {
-                            VirtualMicrophone.deviceID(uid: $0.uid)
-                        }.flatMap { activeInputPIDs(on: $0) }.map { !$0.isEmpty } ?? false)
-    }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
 }
 
 func printSources() throws {
-    for source in try availableSources() {
+    let input = try InputSnapshot()
+    guard input.activeMicrophones != nil else {
+        throw NSError(domain: "Shenglin", code: 1,
+                      userInfo: [NSLocalizedDescriptionKey: L("Core Audio input query failed")])
+    }
+    for source in input.availableSources() {
         print("\(source.isActive ? "●" : " ") \(source.isExcluded ? "×" : " ") \(source.name)\t\(source.selector)")
     }
     print(L("● capturing input, × excluded. Use shenglin exclude add <bundle:ID or path:absolute-path>."))

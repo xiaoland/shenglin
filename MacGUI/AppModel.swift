@@ -106,7 +106,6 @@ struct PeerDisplay: Identifiable, Equatable {
     @Published private(set) var lastAction = L("No volume changes yet")
     @Published private(set) var lastAckSequence: UInt64?
     @Published private(set) var sources = [SourceCandidate]()
-    @Published private(set) var sourceActivityUnknown = false
     @Published private(set) var virtualMicrophoneAvailable = false
     @Published private var physicalInputNames = [String: String]()
     @Published private var peerNamesAvailable = false
@@ -118,7 +117,8 @@ struct PeerDisplay: Identifiable, Equatable {
     @Published private(set) var recordingShortcutFor: String?
     @Published private(set) var shortcutMessage = ""
     @Published private(set) var diagnosticMessage = ""
-    @Published private(set) var inputState = InputObservation.active(0, false)
+    @Published private var input: InputSnapshot?
+    @Published private var settingsError: String?
     @Published private(set) var peerDisplays = [PeerDisplay]()
     @Published private(set) var loginEnabled = false
     @Published private(set) var loginItemBusy = false
@@ -158,7 +158,6 @@ struct PeerDisplay: Identifiable, Equatable {
     private var pendingPad: PeerSession? {
         sessions.values.first { $0.legacyPad && $0.pending }
     }
-    private var input: InputActivity?
     private var hotKeys: MicrophoneHotKeys?
     private let muteFeedback = NSSound(named: NSSound.Name("Ping"))
     private var shortcutMonitor: Any?
@@ -179,18 +178,12 @@ struct PeerDisplay: Identifiable, Equatable {
     }
     var isConnected: Bool { peerDisplays.contains(where: \.connected) }
 
-    private func nativePIDs(_ pids: Set<pid_t>) -> Set<pid_t> {
-        Set(pids.filter { let identities = sourceIdentities(pid: $0); return !identities.isEmpty && !isBrowser(identities) })
-    }
-    var inputCount: Int { nativePIDs(input?.participatingPIDs ?? []).count + browser.pages.filter { $0.role == "conversation" && $0.input == "active" }.count }
-    // Use the same poll as inputCount. The UI receives its snapshot asynchronously.
+    var inputCount: Int { (input?.count ?? 0) + browser.activeCount }
     private var recording: Bool? {
         if inputCount > 0 { return true }
-        guard input?.lastObservation.error == nil, browser.known,
-              input?.participatingPIDs.allSatisfy({ !sourceIdentities(pid: $0).isEmpty }) != false else { return nil }
-        return false
+        return input?.count != nil && browser.known ? false : nil
     }
-    var localInputActive: Bool { !nativePIDs(input?.localDemandPIDs ?? []).isEmpty || browser.needsQuiet }
+    var localInputActive: Bool { input?.localDemand == true || browser.needsQuiet }
     var coordinationStatus: String {
         if !enabled { return L("Auto Coordination paused") }
         let peers = peerDisplays.filter { !$0.pending }
@@ -203,7 +196,7 @@ struct PeerDisplay: Identifiable, Equatable {
         return peers.contains(where: \.connected) ? L("Waiting for proximity requirements") : L("Waiting for devices to connect")
     }
     var inputError: String? {
-        inputState.error ?? microphoneAgentError
+        settingsError ?? (input?.activeMicrophones == nil ? L("Core Audio input query failed") : microphoneAgentError)
     }
     var spaceStatus: String {
         let total = peerDisplays.filter { !$0.pending || $0.isPad }.count
@@ -214,7 +207,7 @@ struct PeerDisplay: Identifiable, Equatable {
         if runLock == nil { return "exclamationmark.triangle.fill" }
         if !enabled { return "waveform.slash" }
         if paired && !isConnected { return "exclamationmark.circle" }
-        return inputState.localRecording ? "waveform.circle.fill" : "waveform"
+        return input?.localRecording == true ? "waveform.circle.fill" : "waveform"
     }
 
     private func recordConnection(_ event: String) {
@@ -250,32 +243,20 @@ struct PeerDisplay: Identifiable, Equatable {
                 await self?.handleControl(request) ?? ControlResponse(ok: false, message: L("App is quitting"), status: nil)
             }
         } catch { errorMessage = L("Local control unavailable: %@", error.localizedDescription) }
-        refreshSources()
         refreshPhysicalInputNames()
         var devicesProperty = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices,
             mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
         AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &devicesProperty, .main) { [weak self] _, _ in
             Task { @MainActor [weak self] in self?.refreshPhysicalInputNames() }
         }
-        restoreMicrophoneShortcuts()
         if let issue = LegacyOutputRecovery.recover() { errorMessage = issue }
         _ = peerLedger.expire(at: Int64(Date().timeIntervalSince1970))
-        input = InputActivity { [weak self] observation in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.inputState = observation
-                self.publishInputDemandIfChanged()
-                self.updateOutputQuiet()
-            }
-        }
-        input?.poll()
+        refreshSources()
+        restoreMicrophoneShortcuts()
         timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.refreshMicrophoneAgentStatus()
-                self?.input?.poll()
                 self?.browser.expire()
-                self?.publishInputDemandIfChanged()
-                self?.updateOutputQuiet()
+                self?.refreshInput()
                 self?.expirePendingPairing()
                 self?.expirePendingMacPeers()
                 self?.refreshSpace()
@@ -572,10 +553,6 @@ struct PeerDisplay: Identifiable, Equatable {
         }
     }
 
-    private var outputInputKnown: Bool {
-        input?.lastObservation.error == nil && (input?.protectedPIDs.allSatisfy { !sourceIdentities(pid: $0).isEmpty } ?? true)
-    }
-
     @discardableResult private func updateOutputQuiet() -> String {
         let now = Int64(Date().timeIntervalSince1970)
         let local: Float? = enabled && !quitting && localDuckingEnabled && localInputActive
@@ -591,7 +568,7 @@ struct PeerDisplay: Identifiable, Equatable {
             }
             if !wasManual { lastAction = L("Stopped lowering apps for this session. Keeping your volume setting.") }
         }
-        let result = localOutput.update(action, protected: input?.protectedIdentities ?? [], inputKnown: outputInputKnown)
+        let result = localOutput.update(action, protected: input?.protectedIdentities ?? [], inputKnown: input?.outputKnown == true)
         let nextStatus = localOutput.status
         if outputStatus != nextStatus { outputStatus = nextStatus }
         let nextNotice: String?
@@ -602,8 +579,7 @@ struct PeerDisplay: Identifiable, Equatable {
         default: nextNotice = nil
         }
         if outputNotice != nextNotice { outputNotice = nextNotice }
-        let protectedNames = Set(nativePIDs(input?.protectedPIDs ?? []).compactMap { pid -> String? in
-            let identities = sourceIdentities(pid: pid)
+        let protectedNames = Set((input?.native ?? [:]).compactMap { pid, identities -> String? in
             return sources.first { identities.contains($0.selector) }?.name ?? NSRunningApplication(processIdentifier: pid)?.localizedName
         }).sorted()
         let nextProtected = protectedNames.isEmpty ? L("No native input apps protected") : L("Protected audio: %@", protectedNames.joined(separator: ", "))
@@ -625,14 +601,29 @@ struct PeerDisplay: Identifiable, Equatable {
     func refreshSources() {
         let available = VirtualMicrophone.pluginID != nil
         if virtualMicrophoneAvailable != available { virtualMicrophoneAvailable = available }
-        let active = activeInputPIDs()
-        if sourceActivityUnknown != (active == nil) { sourceActivityUnknown = active == nil }
+        refreshInput(listSources: true)
+    }
+
+    private func refreshInput(listSources: Bool = false) {
         do {
-            let next = try availableSources(active: active ?? [])
-            if sources != next { sources = next }
+            let next = try InputSnapshot()
+            if listSources || input != next {
+                let rows = next.availableSources()
+                if sources != rows { sources = rows }
+                if input != next { input = next }
+                if settingsError != nil { settingsError = nil }
+            }
+        } catch {
+            let message = L("Could not read app settings: %@", error)
+            if settingsError != message { settingsError = message }
+            if input != nil {
+                input = nil
+                sources = []
+            }
         }
-        catch { errorMessage = L("Could not list apps: %@", error.localizedDescription) }
         refreshMicrophoneAgentStatus()
+        publishInputDemandIfChanged()
+        updateOutputQuiet()
     }
 
     private func refreshPhysicalInputNames() {
@@ -694,7 +685,6 @@ struct PeerDisplay: Identifiable, Equatable {
         do {
             try ExclusionStore.change(selector, add: add)
             refreshSources()
-            input?.poll()
             return true
         } catch {
             errorMessage = L("Could not save exclusions: %@", error.localizedDescription)
@@ -821,14 +811,13 @@ struct PeerDisplay: Identifiable, Equatable {
 
     func mountMicrophone(peerID: String, microphone: PeerMicrophone) throws -> DedicatedMicrophone {
         let device = try MicrophoneStore.mount(peerID: peerID, microphone: microphone)
-        input?.poll()
         refreshSources()
         return device
     }
 
     func changeMicrophoneSource(_ source: SourceCandidate) {
-        guard !sourceActivityUnknown && !source.microphoneInUse else {
-            errorMessage = sourceActivityUnknown ? L("Cannot switch sources while microphone use is unknown.")
+        guard source.usage == .idle else {
+            errorMessage = source.usage == .unknown ? L("Cannot switch sources while microphone use is unknown.")
                 : L("Stop recording with %@ before switching sources.", source.microphoneName ?? source.name)
             return
         }
@@ -854,19 +843,30 @@ struct PeerDisplay: Identifiable, Equatable {
         diagnosticMessage = L("Marked an event for %@. Recording continues automatically.", source.name)
     }
 
-    func chooseForensicLocation() {
-        guard !sourceActivityUnknown && !sources.contains(where: { $0.microphoneInUse }) else {
-            diagnosticMessage = sourceActivityUnknown ? L("Cannot change the diagnostics folder while microphone use is unknown.")
-                : L("Stop recording with dedicated microphones before changing the diagnostics folder.")
-            return
+    private func diagnosticDestination(_ panel: NSSavePanel, unknown: String, busy: String) -> URL? {
+        func idle() -> Bool {
+            guard input?.activeMicrophones?.isEmpty == true else {
+                diagnosticMessage = input?.activeMicrophones == nil ? unknown : busy
+                return false
+            }
+            return true
         }
+        guard idle() else { return nil }
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK else { return nil }
+        // A recording can start while the destination picker is open.
+        refreshInput()
+        return idle() ? panel.url : nil
+    }
+
+    func chooseForensicLocation() {
         let panel = NSOpenPanel()
         panel.message = L("Choose a folder for raw audio. You can use an external SSD.")
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
-        NSApp.activate(ignoringOtherApps: true)
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let url = diagnosticDestination(panel, unknown: L("Cannot change the diagnostics folder while microphone use is unknown."),
+            busy: L("Stop recording with dedicated microphones before changing the diagnostics folder.")) else { return }
         AudioForensics.shared.setLocation(url)
         diagnosticMessage = L("New recordings will go to %@. Existing files will stay in the previous folder.", url.path)
     }
@@ -877,15 +877,10 @@ struct PeerDisplay: Identifiable, Equatable {
     }
 
     func exportForensics() {
-        guard !sourceActivityUnknown && !sources.contains(where: { $0.microphoneInUse }) else {
-            diagnosticMessage = sourceActivityUnknown ? L("Cannot export diagnostics while microphone use is unknown.")
-                : L("Stop recording with dedicated microphones before exporting diagnostics. Audio history is saved automatically.")
-            return
-        }
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "Shenglin-Diagnostics.zip"
-        NSApp.activate(ignoringOtherApps: true)
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let url = diagnosticDestination(panel, unknown: L("Cannot export diagnostics while microphone use is unknown."),
+            busy: L("Stop recording with dedicated microphones before exporting diagnostics. Audio history is saved automatically.")) else { return }
         diagnosticMessage = L("Exporting diagnostics…")
         AudioForensics.shared.export(to: url) { [weak self] error in
             Task { @MainActor [weak self] in
@@ -922,7 +917,6 @@ struct PeerDisplay: Identifiable, Equatable {
                 setShortcut(nil, for: selector)
             }
             if case .mute(let muted) = edit { AudioForensics.shared.event(selector, "mute-changed", ["muted": muted]) }
-            input?.poll()
             refreshSources()
             if errorMessage == microphoneUpdateError { errorMessage = "" }
             microphoneUpdateError = nil
@@ -937,14 +931,10 @@ struct PeerDisplay: Identifiable, Equatable {
     func installDriver() {
         guard !driverInstalling else { return }
         do {
-            let devices = try MicrophoneStore.load()
-            for device in devices {
-                if let id = VirtualMicrophone.deviceID(uid: device.uid) {
-                    guard let users = activeInputPIDs(on: id), users.isEmpty else {
-                        driverInstallStatus = L("Stop using dedicated microphones before installing the driver.")
-                        return
-                    }
-                }
+            let ids = Set(try MicrophoneStore.load().compactMap { VirtualMicrophone.deviceID(uid: $0.uid) })
+            if !ids.isEmpty, activeInputDevices()?.values.allSatisfy({ ids.isDisjoint(with: $0) }) != true {
+                driverInstallStatus = L("Stop using dedicated microphones before installing the driver.")
+                return
             }
         } catch {
             driverInstallStatus = L("Could not check dedicated microphone status: %@", error.localizedDescription)
@@ -1157,7 +1147,7 @@ struct PeerDisplay: Identifiable, Equatable {
                       sources: sources.map { .init(selector: $0.selector, name: $0.name,
                                                    excluded: $0.isExcluded, muted: $0.isMuted,
                                                    active: $0.isActive, microphone: $0.microphoneName,
-                                                   microphoneInUse: $0.microphoneInUse) },
+                                                   microphoneInUse: $0.usage == .inUse, usageUnknown: $0.usage == .unknown) },
                       error: errorMessage)
     }
 

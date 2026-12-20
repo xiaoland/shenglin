@@ -5,7 +5,7 @@ repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 # Compile the shipping query functions; only the Core Audio property boundary is substituted.
-awk '/^enum InputObservation / { exit } { print }' "$repo/Mac/InputActivity.swift" > "$work/queries.swift"
+awk '/^struct InputSnapshot/ { exit } { print }' "$repo/Mac/InputActivity.swift" > "$work/queries.swift"
 cat > "$work/main.swift" <<'SWIFT'
 import CoreAudio
 import Foundation

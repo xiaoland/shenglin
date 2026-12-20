@@ -196,7 +196,6 @@
 "Could not enable shortcut. Try a different combination (%@)" = "無法啟用快速鍵，請換一個組合（%@）";
 "Could not find %@. Make sure the device is online, the feature is on and this Mac has access." = "未發現%@。請確認對端線上、已開啟功能並授權本機";
 "Could not initialize physical microphone" = "無法初始化實體麥克風";
-"Could not list apps: %@" = "無法列出 App：%@";
 "Could not list inputs: %@" = "無法列出輸入源：%@";
 "Could not mute %@" = "無法設定 %@ 靜音";
 "Could not prepare pairing: %@" = "無法準備配對：%@";

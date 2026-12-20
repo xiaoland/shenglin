@@ -1,72 +1,112 @@
 #!/usr/bin/env python3
-"""Check actual input policy expressions across the poll/UI-delivery boundary without audio hardware."""
+"""用可变的 Core Audio 和进程身份替身验证一次刷新中的决策、来源列表和输出保护。"""
 from pathlib import Path
 import subprocess
 import tempfile
 
 root = Path(__file__).resolve().parents[1]
-model = (root / 'MacGUI/AppModel.swift').read_text()
-activity = (root / 'Mac/InputActivity.swift').read_text()
-props = model[model.index('    var inputCount:'):model.index('    var localInputActive:')]
-props = props.replace('private var recording', 'var recording')
-observation = activity[activity.index('enum InputObservation'):activity.index('final class InputActivity')]
-unavailable = activity[activity.index('    private func unavailable'):activity.index('    func poll()')]
-unavailable = unavailable.replace('private func unavailable', 'func unavailable')
-output = model[model.index('    private var outputInputKnown:'):model.index('    @discardableResult private func updateOutputQuiet(')]
-output = output.replace('private var outputInputKnown', 'var outputInputKnown')
-source = '''import Foundation
-'''+observation+r'''
-final class InputActivity {
- var protectedPIDs: Set<Int32> = [42]
- var protectedIdentities: Set<String> = ["reader"]
- var participatingPIDs: Set<Int32> = [42]
- var localDemandPIDs: Set<Int32> = [42]
- var previous: Set<Int32>? = [42]
- var previousLocalRecording = true
- var lastError: String?
- var lastObservation = InputObservation.active(1,true)
- var changed: (InputObservation) -> Void = { _ in }
-'''+unavailable+r'''
+
+def section(file, first, last):
+    text = (root / file).read_text()
+    start = text.index(first)
+    return text[start:text.index(last, start)]
+
+source = r"""import AppKit
+import CoreAudio
+typealias Inputs = [pid_t: Set<AudioObjectID>]
+var reads = 0
+var resolutions = [pid_t]()
+var devices: Inputs? = [41: [101], 42: [102]]
+func activeInputDevices() -> Inputs? { reads += 1; return devices }
+var names: [pid_t: Set<String>] = [41: ["bundle:a"], 42: ["bundle:b"]]
+func sourceIdentities(pid: pid_t) -> Set<String> { resolutions.append(pid); return names[pid] ?? [] }
+func isBrowser(_ ids: Set<String>) -> Bool { ids.contains("bundle:web") }
+func executablePath(pid: pid_t) -> String? { nil }
+func outerApplicationBundleID(path: String) -> String? { nil }
+func L(_ key: String, _ args: Any...) -> String { key }
+struct DedicatedMicrophone: Equatable {
+    let selector: String
+    let uid: String
+    var name: String { selector }
+    var deviceName: String { selector }
 }
-struct Page { let role: String; let input: String }
-struct Browser { let pages: [Page] = []; let known = true }
-func sourceIdentities(pid: Int32) -> Set<String> { ["reader"] }
-@MainActor final class Model {
- var input: InputActivity? = InputActivity()
- var inputState = InputObservation.active(1,true)
- let browser = Browser()
- func nativePIDs(_ pids: Set<Int32>) -> Set<Int32> { pids }
-'''+props+output+r'''
- init() {
-  input?.changed = { [weak self] observation in
-   Task { @MainActor [weak self] in self?.inputState = observation }
-  }
- }
+enum VirtualMicrophone { static func deviceID(uid: String) -> AudioObjectID? { UInt32(uid) } }
+enum MicrophoneStore {
+    static func load() throws -> [DedicatedMicrophone] {
+        [.init(selector: "bundle:a", uid: "101"), .init(selector: "bundle:b", uid: "102")]
+    }
 }
-@main struct Check {
- @MainActor static func main() async {
-  let model = Model()
-  assert(model.recording == true && model.outputInputKnown)
-  model.input?.unavailable("Core Audio 输入状态查询失败")
-  // The timer publishes immediately after poll, before the queued UI callback runs.
-  assert(model.inputState.error == nil)
-  assert(model.recording == nil && !model.outputInputKnown)
-  await Task.yield()
-  assert(model.recording == nil && !model.outputInputKnown)
-  // A successful idle observation must likewise ignore the stale UI error.
-  model.input?.lastObservation = .active(0,false)
-  assert(model.inputState.error != nil)
-  assert(model.recording == false && model.outputInputKnown)
-  model.input?.participatingPIDs = [42]
-  model.input?.protectedPIDs = [42]
-  model.input?.lastObservation = .active(1,true)
-  assert(model.recording == true && model.outputInputKnown)
-  print("Mac 输入快照一致性通过：未知查询不发布已知 idle，恢复不受滞后 UI 状态影响。")
- }
+enum MuteStore {
+    static var muted = Set<String>()
+    static func load() throws -> Set<String> { muted }
 }
-'''
-with tempfile.TemporaryDirectory() as temp:
-    path = Path(temp)
-    (path / 'main.swift').write_text(source)
-    subprocess.run(['swiftc', '-parse-as-library', str(path / 'main.swift'), '-o', str(path / 'check')], check=True)
-    subprocess.run([str(path / 'check')], check=True)
+enum ExclusionStore {
+    static var excluded = Set<String>()
+    static func load() throws -> Set<String> { excluded }
+}
+"""
+source += section("Shared/Protocol.swift", "public enum InputExclusionPolicy", "public enum InputExclusionStore")
+source += section("Shared/Protocol.swift", "public enum DedicatedInputPolicy", "func wireText")
+source += section("Mac/InputActivity.swift", "struct InputSnapshot", "/// Feeds only")
+source += section("Mac/Selection.swift", "struct SourceCandidate", "func printSources")
+source += section("Mac/BrowserAdapter.swift", "struct BrowserPage", "enum BrowserNativeHost")
+source += """@MainActor final class Model {
+    var input: InputSnapshot?
+    let browser = BrowserAdapter()
+"""
+source += section("MacGUI/AppModel.swift", "    var inputCount:", "    var coordinationStatus:").replace("private var recording", "var recording")
+source += r"""
+}
+@MainActor func check() throws {
+    let model = Model()
+    let first = try InputSnapshot()
+    model.input = first
+    devices = nil
+    names = [:]
+    let rows = first.availableSources().filter { $0.microphone != nil }
+    precondition(rows.count == 2 && rows.allSatisfy { $0.isActive && $0.usage == .inUse })
+    precondition(model.inputCount == 2 && model.recording == true && model.localInputActive)
+    precondition(first.outputKnown && first.protectedIdentities == ["bundle:a", "bundle:b"])
+    precondition(reads == 1 && resolutions.sorted() == [41, 42])
+
+    let unknown = try InputSnapshot()
+    model.input = unknown
+    precondition(!unknown.outputKnown && unknown.activeMicrophones == nil && model.recording == nil)
+    let unavailable = unknown.availableSources().filter { $0.microphone != nil }
+    precondition(unavailable.count == 2 && unavailable.allSatisfy { $0.usage == .unknown })
+    precondition(!model.localInputActive && unknown.protectedIdentities.isEmpty)
+
+    names = [41: ["bundle:a"], 42: ["bundle:b"], 43: ["bundle:web"]]
+    devices = [41: [101], 42: [102], 43: [103]]
+    MuteStore.muted = ["bundle:a"]
+    ExclusionStore.excluded = ["bundle:b"]
+    let silent = try InputSnapshot()
+    model.input = silent
+    precondition(model.recording == false && model.localInputActive && silent.localRecording)
+    precondition(silent.protectedIdentities.count == 3 && silent.native.count == 2)
+    devices = [41: [101], 43: [103]]
+    model.input = try InputSnapshot()
+    precondition(!model.localInputActive && model.recording == false)
+    devices = [41: [101], 44: [104]]
+    model.input = try InputSnapshot()
+    precondition(model.recording == nil && model.input?.outputKnown == false)
+    devices?[41]?.insert(105)
+    model.input = try InputSnapshot()
+    precondition(model.recording == true && model.inputCount == 1 && model.input?.outputKnown == false)
+
+    devices = [:]
+    model.input = try InputSnapshot()
+    precondition(model.recording == false && model.input?.outputKnown == true)
+    let client = UUID().uuidString
+    for state in ["unknown", "active", "idle"] {
+        try model.browser.accept(.init(connection: client, pages: [.init(id: "tab", role: "conversation", input: state, controllable: false)]))
+        precondition(model.recording == (state == "unknown" ? nil : state == "active"))
+        precondition(model.localInputActive == (state == "active"))
+    }
+}
+try await check()
+"""
+with tempfile.TemporaryDirectory() as work:
+    main = Path(work) / "main.swift"
+    main.write_text(source)
+    subprocess.run(["swift", str(main)], check=True)

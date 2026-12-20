@@ -24,7 +24,7 @@ struct ControlStatus: Codable {
         let spaceAllowed: Bool
         let target: Double?
     }
-    struct Source: Codable { let selector: String; let name: String; let excluded: Bool; let muted: Bool; let active: Bool; let microphone: String?; let microphoneInUse: Bool }
+    struct Source: Codable { let selector: String; let name: String; let excluded: Bool; let muted: Bool; let active: Bool; let microphone: String?; let microphoneInUse: Bool; let usageUnknown: Bool? }
     let connection: String
     let paired: Bool
     let enabled: Bool

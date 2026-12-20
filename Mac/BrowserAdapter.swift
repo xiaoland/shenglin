@@ -24,7 +24,8 @@ struct BrowserReply: Codable {
     private struct Client { let pages: [BrowserPage]; let expires: TimeInterval }
     private var clients = [String: Client]()
     var pages: [BrowserPage] { clients.values.flatMap(\.pages) }
-    var needsQuiet: Bool { pages.contains { $0.role == "conversation" && $0.input == "active" } }
+    var activeCount: Int { pages.filter { $0.role == "conversation" && $0.input == "active" }.count }
+    var needsQuiet: Bool { activeCount > 0 }
     var known: Bool { !pages.contains { $0.role == "conversation" && $0.input == "unknown" } }
     var summary: String {
         let calls = pages.filter { $0.role == "conversation" }.count
