@@ -61,7 +61,9 @@ struct PeerDisplay: Identifiable, Equatable {
         if pending { return L("Verifying pairing") }
         if direct && !localLink { return L("Direct") }
         if !connected {
-            if directConfigured { return L("Retrying direct connection") }
+            if directConfigured {
+                return platform == .ipad ? L("Open Shenglin on iPad") : L("Retrying direct connection")
+            }
             return platform == .ipad ? L("Looking for paired devices") : L("Disconnected")
         }
         return bluetooth ? L("Bluetooth") : L("LAN")

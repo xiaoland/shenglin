@@ -196,6 +196,8 @@ assert(remote.route == "LAN")
 remote.bluetooth = true
 assert(remote.route == "Bluetooth")
 offline.directConfigured = true
+assert(offline.route == "Open Shenglin on iPad")
+offline.platform = .android
 assert(offline.route == "Retrying direct connection")
 state.pendingKey = Data([1])
 let probe = CodeProbe(model: state)

@@ -147,6 +147,7 @@
 "Code verified. Waiting for connection." = "验证码已通过，等待设备连接";
 "Code verified. Waiting for the new device to connect." = "验证码已通过，等待新设备连接";
 "Connect and select a physical microphone first" = "请先连接并选择物理上游麦克风";
+"Connected to %@. Waiting for audio." = "已连接 %@，等待音频。";
 "Connected · %@" = "已连接 · %@";
 "Connected · Direct · %@" = "已连接 · 跨网直连 · %@";
 "Connected · Outside proximity rules" = "已连接 · 不符合附近条件";
@@ -378,6 +379,7 @@
 "Invalid tab status or more than 64 tabs" = "网页状态无效或超过 64 页上限";
 "Keep %@%%" = "保留 %@%%";
 "Keep Paired" = "保留配对";
+"Keep Shenglin open until playback starts on your Mac." = "请让声邻保持在前台，直到 Mac 开始播放。";
 "Keep recording apps at their normal volume" = "保留录音应用的输出";
 "Kept your Mac volume setting" = "保留了你手动调整的 Mac 音量";
 "Kept your volume or output selection for this session" = "已解除本轮衰减，保留手动音量或新输出设备";
@@ -461,6 +463,7 @@
 "Only verified local connections count. Allow remote control for individual iPads in the main window." = "跨网直连不计入附近条件。可在主窗口为每台 iPad 单独允许异地协同。";
 "Only verified local connections count. Set remote access separately for each device." = "只计入已认证的本地连接。异地协同可在设备列表里单独设置。";
 "Open Shenglin at login" = "登录时启动声邻";
+"Open Shenglin on iPad" = "在 iPad 上打开声邻";
 "Original (1×)" = "原始（1 倍）";
 "Output device ID unavailable" = "输出设备标识不可用";
 "Output protection" = "输出保护";
@@ -713,7 +716,6 @@
 "Waiting for Bluetooth" = "等待蓝牙";
 "Waiting for a device to use the microphone" = "等待接收设备使用";
 "Waiting for an authorized receiver" = "等待已授权的接收设备";
-"Waiting for audio from a Mac" = "等待 Mac 投放";
 "Waiting for devices to connect" = "等待设备连接";
 "Waiting for devices to reconnect" = "设备短断连宽限";
 "Waiting for macOS administrator authentication…" = "等待 macOS 管理员认证…";

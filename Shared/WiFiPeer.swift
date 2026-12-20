@@ -130,6 +130,20 @@ public enum NetworkMediumProof {
 
     func start() {
         stopped = false
+        startDiscovery()
+        timer = Timer.scheduledTimer(withTimeInterval: PeerTiming.renewalSeconds, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, !self.stopped else { return }
+                // Bonjour can fail permanently while iPadOS suspends the app. Renew just discovery.
+                if self.browser == nil && self.listener == nil { self.startDiscovery() }
+                if self.verified && Date().timeIntervalSince(self.lastAckAt) >= Double(PeerTiming.leaseSeconds) {
+                    self.connection?.cancel()
+                } else { self.sendCurrentState() }
+            }
+        }
+    }
+
+    private func startDiscovery() {
         let parameters = NWParameters.tcp
         parameters.prohibitedInterfaceTypes = [.cellular, .other, .loopback]
         parameters.includePeerToPeer = false
@@ -137,19 +151,23 @@ public enum NetworkMediumProof {
             do {
                 let listener = try NWListener(using: parameters)
                 listener.service = NWListener.Service(name: serviceName, type: Self.service)
-                listener.newConnectionHandler = { [weak self] candidate in
-                    Task { @MainActor [weak self] in
-                        guard let self, !self.stopped else { candidate.cancel(); return }
+                listener.newConnectionHandler = { [weak self, weak listener] candidate in
+                    Task { @MainActor [weak self, weak listener] in
+                        guard let self, let listener, self.listener === listener else { candidate.cancel(); return }
                         if self.connection != nil { candidate.cancel(); return }
                         self.attach(candidate)
                     }
                 }
-                listener.stateUpdateHandler = { [weak self] state in
-                    Task { @MainActor [weak self] in
-                        guard let self, !self.stopped else { return }
+                listener.stateUpdateHandler = { [weak self, weak listener] state in
+                    Task { @MainActor [weak self, weak listener] in
+                        guard let self, let listener, self.listener === listener else { return }
                         switch state {
                         case .ready: self.onIssue(nil)
-                        case .waiting(let error), .failed(let error): self.onIssue(error.localizedDescription)
+                        case .waiting(let error): self.onIssue(error.localizedDescription)
+                        case .failed(let error):
+                            self.listener = nil
+                            listener.cancel()
+                            self.onIssue(error.localizedDescription)
                         default: break
                         }
                     }
@@ -159,9 +177,9 @@ public enum NetworkMediumProof {
             } catch { onIssue(error.localizedDescription); return }
         } else {
             let browser = NWBrowser(for: .bonjour(type: Self.service, domain: nil), using: parameters)
-            browser.browseResultsChangedHandler = { [weak self] results, _ in
-                Task { @MainActor [weak self] in
-                    guard let self, !self.stopped else { return }
+            browser.browseResultsChangedHandler = { [weak self, weak browser] results, _ in
+                Task { @MainActor [weak self, weak browser] in
+                    guard let self, let browser, self.browser === browser else { return }
                     self.endpoints = results.flatMap { result -> [NWEndpoint] in
                         guard case .service(let name, let type, let domain, _) = result.endpoint,
                               name == self.serviceName else { return [] }
@@ -173,26 +191,23 @@ public enum NetworkMediumProof {
                     self.connectNext()
                 }
             }
-            browser.stateUpdateHandler = { [weak self] state in
-                Task { @MainActor [weak self] in
-                    guard let self, !self.stopped else { return }
+            browser.stateUpdateHandler = { [weak self, weak browser] state in
+                Task { @MainActor [weak self, weak browser] in
+                    guard let self, let browser, self.browser === browser else { return }
                     switch state {
                     case .ready: self.onIssue(nil)
-                    case .waiting(let error), .failed(let error): self.onIssue(error.localizedDescription)
+                    case .waiting(let error): self.onIssue(error.localizedDescription)
+                    case .failed(let error):
+                        self.browser = nil
+                        browser.cancel()
+                        self.endpoints.removeAll()
+                        self.onIssue(error.localizedDescription)
                     default: break
                     }
                 }
             }
             self.browser = browser
             browser.start(queue: .main)
-        }
-        timer = Timer.scheduledTimer(withTimeInterval: PeerTiming.renewalSeconds, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, !self.stopped else { return }
-                if self.verified && Date().timeIntervalSince(self.lastAckAt) >= Double(PeerTiming.leaseSeconds) {
-                    self.connection?.cancel()
-                } else { self.sendCurrentState() }
-            }
         }
     }
 

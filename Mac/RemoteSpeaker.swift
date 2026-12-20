@@ -30,7 +30,7 @@ final class RemoteSpeaker {
     private var capture: AnyObject?
     private var pairingObserver: NSObjectProtocol?
     private var failedSelection: String?
-    private var lastFailure: String?
+    private var lastFailure: (id: String, message: String)?
     private(set) var status = L("Waiting for an authorized receiver")
 
     init() {
@@ -139,7 +139,7 @@ final class RemoteSpeaker {
         if let route, isRemote, driver == nil || online[peerID] == nil {
             stop()
             restoreOutput(route)
-            lastFailure = L("Receiver offline or access revoked")
+            lastFailure = (peerID, L("Receiver offline or access revoked"))
         }
         if let driver, plugin != driver || names != published ||
             names.keys.contains(where: { VirtualMicrophone.deviceID(uid: OutputRoute.remoteSpeakerPrefix + $0) == nil }) {
@@ -149,6 +149,9 @@ final class RemoteSpeaker {
                 var address = outputAddress(Self.list)
                 try outputCheck(AudioObjectSetPropertyData(driver, &address, 0, nil,
                     UInt32(MemoryLayout<CFData>.size), &value), L("Update system sound outputs"))
+                if let failure = lastFailure, published[failure.id] == nil, names[failure.id] != nil {
+                    lastFailure = nil
+                }
                 published = names
                 plugin = driver
             } catch {
@@ -166,7 +169,7 @@ final class RemoteSpeaker {
         guard let route, isRemote, let peer = online[peerID] else {
             stop()
             failedSelection = nil
-            status = lastFailure ?? (names.isEmpty ? L("Waiting for an authorized receiver") : L("Select a device in Sound Output"))
+            status = lastFailure?.message ?? (names.isEmpty ? L("Waiting for an authorized receiver") : L("Select a device in Sound Output"))
             return
         }
         guard selectedUID != route.uid, failedSelection != route.uid else { return }
@@ -223,15 +226,15 @@ final class RemoteSpeaker {
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.wire === wire else { return }
                     self.stop()
+                    let id = String(uid.dropFirst(OutputRoute.remoteSpeakerPrefix.count))
                     if endpoint == nil {
-                        let id = String(uid.dropFirst(OutputRoute.remoteSpeakerPrefix.count))
                         self.directOnline.remove(id)
                         self.nextProbe[id] = nil
                     }
                     self.failedSelection = uid
                     if let route = try? OutputRoute.current(), route.uid == uid { self.restoreOutput(route) }
                     let message = L("Remote playback ended. %@", error.localizedDescription)
-                    self.lastFailure = message
+                    self.lastFailure = (id, message)
                     self.status = message
                     NSLog("Shenglin remote speaker: %@", message)
                 }

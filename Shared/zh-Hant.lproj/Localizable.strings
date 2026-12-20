@@ -147,6 +147,7 @@
 "Code verified. Waiting for connection." = "驗證碼已通過，等待裝置連線";
 "Code verified. Waiting for the new device to connect." = "驗證碼已通過，等待新裝置連線";
 "Connect and select a physical microphone first" = "請先連線並選擇實體輸入來源麥克風";
+"Connected to %@. Waiting for audio." = "已連接 %@，等待音訊。";
 "Connected · %@" = "已連線 · %@";
 "Connected · Direct · %@" = "已連線 · 跨網直連 · %@";
 "Connected · Outside proximity rules" = "已連線 · 不符合附近條件";
@@ -378,6 +379,7 @@
 "Invalid tab status or more than 64 tabs" = "網頁狀態無效或超過 64 頁上限";
 "Keep %@%%" = "保留 %@%%";
 "Keep Paired" = "保留配對";
+"Keep Shenglin open until playback starts on your Mac." = "請讓聲鄰保持在前景，直到 Mac 開始播放。";
 "Keep recording apps at their normal volume" = "保留錄音應用程式的輸出";
 "Kept your Mac volume setting" = "保留了你手動調整的 Mac 音量";
 "Kept your volume or output selection for this session" = "已解除本輪衰減，保留手動音量或新輸出裝置";
@@ -461,6 +463,7 @@
 "Only verified local connections count. Allow remote control for individual iPads in the main window." = "跨網直連不計入附近條件。可在主視窗為每台 iPad 單獨允許異地協同。";
 "Only verified local connections count. Set remote access separately for each device." = "只計入已驗證的本機連線。異地協同可在裝置列表裡單獨設定。";
 "Open Shenglin at login" = "登入時啟動聲鄰";
+"Open Shenglin on iPad" = "在 iPad 上打開聲鄰";
 "Original (1×)" = "原始（1 倍）";
 "Output device ID unavailable" = "輸出裝置識別碼不可用";
 "Output protection" = "輸出保護";
@@ -713,7 +716,6 @@
 "Waiting for Bluetooth" = "等待藍牙";
 "Waiting for a device to use the microphone" = "等待接收裝置使用";
 "Waiting for an authorized receiver" = "等待已授權的接收裝置";
-"Waiting for audio from a Mac" = "等待 Mac 投放";
 "Waiting for devices to connect" = "等待裝置連線";
 "Waiting for devices to reconnect" = "裝置短斷連寬限";
 "Waiting for macOS administrator authentication…" = "等待 macOS 管理員認證…";

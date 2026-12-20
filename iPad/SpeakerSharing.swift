@@ -61,10 +61,11 @@ import UIKit
             clients.removeValue(forKey: id)?.wire.cancel()
         }
         if let playingID, let peerID = clients[playingID]?.binding.peerID, let name = peers[peerID]?.name {
-            report(LocalizedStatus("Playing audio from %@", name))
+            report(player?.hasPlayedAudio == true ? LocalizedStatus("Playing audio from %@", name) :
+                LocalizedStatus("Connected to %@. Waiting for audio.", name))
         } else {
             report(!enabled ? LocalizedStatus("Reception off") : peers.isEmpty ? LocalizedStatus("Grant this Mac access in Device Details") :
-                foreground ? LocalizedStatus("Waiting for audio from a Mac") : LocalizedStatus("Return to Shenglin to start a new stream"))
+                foreground ? LocalizedStatus("Keep Shenglin open until playback starts on your Mac.") : LocalizedStatus("Return to Shenglin to start a new stream"))
         }
         listeners.update(enabled && foreground ? peers : [:], accept: { [weak self] connection, peer, binding in
             self?.accept(connection, peer: peer, binding: binding)
@@ -109,7 +110,10 @@ import UIKit
                     let slots = try DispatchQueue.main.sync {
                         guard let self, self.enabled, self.clients[id] != nil, self.peers[peerID] != nil,
                               UIApplication.shared.applicationState == .active else { throw audioFailure(L("Return to Shenglin and enable reception")) }
-                        let player = try self.session.start(SpeakerPlayback(), for: id)
+                        let player = try self.session.start(SpeakerPlayback { [weak self] in
+                            guard let self, self.playingID == id else { return }
+                            self.reconcile()
+                        }, for: id)
                         self.reconcile()
                         return player.slots
                     }
@@ -154,8 +158,14 @@ import UIKit
     private let session = AVAudioSession.sharedInstance()
     private let node = AVAudioPlayerNode()
     private var packetsBeforeStart = 3
+    private(set) var hasPlayedAudio = false
+    private var onFirstAudio: (@MainActor () -> Void)?
     private let format = AVAudioFormat(standardFormatWithSampleRate: Double(SpeakerProtocol.sampleRate),
                                        channels: AVAudioChannelCount(SpeakerProtocol.channels))!
+
+    init(onFirstAudio: @escaping @MainActor () -> Void) {
+        self.onFirstAudio = onFirstAudio
+    }
 
     func start() throws {
         try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
@@ -170,14 +180,29 @@ import UIKit
         guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(SpeakerProtocol.packetFrames)),
               let channels = buffer.floatChannelData else { throw audioFailure(L("Could not allocate playback buffer")) }
         buffer.frameLength = buffer.frameCapacity
+        // The sender fills idle time with silence. Confirm playback only after a signal reaches the output.
+        var containsSignal = false
         pcm.withUnsafeBytes { bytes in
             for frame in 0..<SpeakerProtocol.packetFrames {
                 channels[0][frame] = bytes.loadUnaligned(fromByteOffset: frame * 8, as: Float.self)
                 channels[1][frame] = bytes.loadUnaligned(fromByteOffset: frame * 8 + 4, as: Float.self)
+                if onFirstAudio != nil && (abs(channels[0][frame]) > 0.0001 || abs(channels[1][frame]) > 0.0001) {
+                    containsSignal = true
+                }
             }
         }
         let slots = slots
-        node.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { _ in slots.signal() }
+        let notify = containsSignal ? onFirstAudio : nil
+        if containsSignal { onFirstAudio = nil }
+        node.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+            slots.signal()
+            guard let notify else { return }
+            Task { @MainActor in
+                guard let self else { return }
+                self.hasPlayedAudio = true
+                notify()
+            }
+        }
         if packetsBeforeStart > 0 {
             packetsBeforeStart -= 1
             if packetsBeforeStart == 0 { node.play() }
