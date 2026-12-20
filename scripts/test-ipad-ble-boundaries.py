@@ -7,7 +7,7 @@ import tempfile
 root = Path(__file__).resolve().parents[1]
 server = (root / 'iPad/BLEServer.swift').read_text()
 protocol = (root / 'Shared/Protocol.swift').read_text()
-callbacks = server[server.index('    func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveRead'):server.index('    private func persistPeerLedger()')]
+callbacks = server[server.index('    func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveRead'):server.index('    private func expirePeerRequests()')]
 assembler = protocol[protocol.index('public enum BLEAttributeWrite'):protocol.index('public enum Authentication')]
 source = r'''import Foundation
 typealias CBUUID = String

@@ -32,7 +32,6 @@ final class Probe {
     var sessions = [String: PeerSession]()
     var errorMessage: String?, lastAction = "before"
     let peerLedger = Ledger()
-    func persistPeerLedger() {}
     func updateOutputQuiet() {}
     func refreshDisplays() {}
 ''' + handler + '''}

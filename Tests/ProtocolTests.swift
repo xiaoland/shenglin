@@ -381,6 +381,29 @@ final class ProtocolTests: XCTestCase {
         try InputMuteStore.change("bundle:nz.owo.koe", add: false, at: muted)
         XCTAssertEqual(try InputMuteStore.load(at: muted), ["bundle:com.openai.codex"])
     }
+    func testStoredPeerDemandsSavePartialExpiryAndManualTakeover() throws {
+        let suite = "shenglin-ledger-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = "peerDemandLedgerV3"
+        let saved = Data(#"{"manualTakeover":false,"records":{"near":{"revision":1,"validUntil":110},"direct":{"revision":2,"validUntil":120}}}"#.utf8)
+        defaults.set(saved, forKey: store)
+        @StoredPeerDemands(defaults) var ledger
+        XCTAssertEqual(ledger.activeCount(at: 100), 2)
+        _ = ledger.expire(at: 101)
+        XCTAssertEqual(defaults.data(forKey: store), saved)
+        ledger.takeOver(at: 102)
+        XCTAssertFalse(ledger.expire(at: 110).ended)
+        let reopened = StoredPeerDemands(defaults).wrappedValue
+        XCTAssertNil(reopened.records["near"]?.validUntil)
+        XCTAssertEqual(reopened.records["near"]?.revision, 1)
+        XCTAssertEqual(reopened.records["direct"]?.validUntil, 120)
+        XCTAssertTrue(reopened.manualTakeover)
+        XCTAssertTrue(ledger.stopResponding(to: "direct", at: 111).manualAtEnd)
+        XCTAssertEqual(StoredPeerDemands(defaults).wrappedValue, ledger)
+        XCTAssertFalse(ledger.manualTakeover)
+    }
+
     func testRustAdapterPreservesValueCopiesAndStoredLedgerShape() throws {
         let key = Data(repeating: 7, count: 32)
         var original = PeerDemandLedger()

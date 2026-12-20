@@ -57,12 +57,10 @@ final class Probe {
  var spaceGates: [String: SpaceGate] = [:]
  var peerRemovalError: String?
  var refreshed = 0
- var persisted = 0
  func sourceID(for key: Data) -> String { key.base64EncodedString() }
  func refreshDisplays() { refreshed += 1 }
  func publishLocalState() {}
  func publishWiFiState() {}
- func persistPeerLedger() { persisted += 1 }
 '''+handler+r'''
 }
 let android = Peer(key: Data([1])), mac = Peer(key: Data([2]))
@@ -82,7 +80,7 @@ PairingStore.failure = true
 probe.removePeer(a)
 assert(probe.pairedCount == 2 && probe.pairedPeers.map(\.key) == [android.key,mac.key])
 assert(probe.microphone.keys == [android.key,mac.key] && probe.speaker.keys == [android.key,mac.key])
-assert(!aLink.stopped && !mLink.stopped && probe.refreshed == 0 && probe.persisted == 0)
+assert(!aLink.stopped && !mLink.stopped && probe.refreshed == 0 && probe.peerLedger.removed.isEmpty)
 assert(probe.bleProofs.count == 2 && probe.peerRemovalError != nil)
 PairingStore.failure = false; PairingStore.remaining = [mac]
 probe.removePeer(a)
@@ -92,7 +90,7 @@ assert(probe.wifiPeers[a] == nil && probe.peerLedger.removed == [a])
 assert(probe.bleProofs[aCentral] == nil && probe.bleProofs[mCentral]?.key == mac.key)
 assert(probe.readSnapshots[aCentral] == nil && probe.readSnapshots[mCentral] != nil)
 assert(probe.lastAckByCentral[aCentral] == nil && probe.spaceGates[a] == nil && probe.spaceGates[m] != nil)
-assert(probe.refreshed == 1 && probe.persisted == 1 && probe.peerRemovalError == nil)
+assert(probe.refreshed == 1 && probe.peerRemovalError == nil)
 assert(probe.speaker.keys == [mac.key] && probe.microphone.keys == [mac.key])
 let control = Link()
 control.onStop = { probe.clearRemoteDemand(m) }

@@ -119,8 +119,26 @@ public extension PeerAck {
     }
 }
 
-public struct PeerDemandLedger: Codable {
-    public struct Record: Codable {
+// Persist partial expiry as well as the end of a round. An idle tick writes nothing.
+@propertyWrapper struct StoredPeerDemands {
+    private static let key = "peerDemandLedgerV3"
+    private let defaults: UserDefaults
+    var wrappedValue: PeerDemandLedger {
+        didSet {
+            guard wrappedValue != oldValue, let data = try? JSONEncoder().encode(wrappedValue) else { return }
+            defaults.set(data, forKey: Self.key)
+        }
+    }
+
+    init(_ defaults: UserDefaults) {
+        self.defaults = defaults
+        wrappedValue = defaults.data(forKey: Self.key)
+            .flatMap { try? JSONDecoder().decode(PeerDemandLedger.self, from: $0) } ?? PeerDemandLedger()
+    }
+}
+
+public struct PeerDemandLedger: Codable, Equatable {
+    public struct Record: Codable, Equatable {
         public var revision: UInt64
         public var validUntil: Int64?
     }

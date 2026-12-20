@@ -194,8 +194,7 @@ struct PeerDisplay: Identifiable, Equatable {
     private let browser = BrowserAdapter()
     private var outputRound = OutputRound()
     private var observedInputDemand: [Bool]?
-    private var peerLedger = (MacPreferences.defaults.data(forKey: "peerDemandLedgerV3")
-        .flatMap { try? JSONDecoder().decode(PeerDemandLedger.self, from: $0) }) ?? PeerDemandLedger()
+    @StoredPeerDemands(MacPreferences.defaults) private var peerLedger
     private var timer: Timer?
     private var started = false
     private var pairingGeneration = 0
@@ -288,7 +287,6 @@ struct PeerDisplay: Identifiable, Equatable {
         restoreMicrophoneShortcuts()
         if let issue = LegacyOutputRecovery.recover() { errorMessage = issue }
         _ = peerLedger.expire(at: Int64(Date().timeIntervalSince1970))
-        persistPeerLedger()
         input = InputActivity { [weak self] observation in
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -471,7 +469,6 @@ struct PeerDisplay: Identifiable, Equatable {
     private func releaseDemand(_ id: String) {
         guard peerLedger.records[id]?.validUntil != nil else { return }
         let change = peerLedger.stopResponding(to: id, at: Int64(Date().timeIntervalSince1970))
-        persistPeerLedger()
         if change.ended { updateOutputQuiet() }
     }
 
@@ -499,10 +496,6 @@ struct PeerDisplay: Identifiable, Equatable {
         if !session.editing, let milli = ack.targetMilli { session.target = Double(milli) / 1000 }
         refreshDisplays()
         lastAction = PeerResult.message(ack.result, device: session.peer.name)
-    }
-
-    private func persistPeerLedger() {
-        preferences.set(try? JSONEncoder().encode(peerLedger), forKey: "peerDemandLedgerV3")
     }
 
     private func sourceID(for key: Data) -> String { Authentication.sign("paired-peer-id", key: key) }
@@ -571,7 +564,6 @@ struct PeerDisplay: Identifiable, Equatable {
         let source = direct ? DirectCoordination.source(session.id) : session.id
         let change = peerLedger.accept(update, from: source, expectedOrigin: session.peer.localRole.remote.rawValue,
                                        key: session.peer.key, at: Int64(Date().timeIntervalSince1970))
-        persistPeerLedger()
         if change.started || change.ended {
             let result = updateOutputQuiet()
             lastAction = PeerResult.message(result, device: localMacName)
@@ -583,7 +575,6 @@ struct PeerDisplay: Identifiable, Equatable {
     private func expirePeerRequests() {
         let change = peerLedger.expire(at: Int64(Date().timeIntervalSince1970))
         guard change.ended else { return }
-        persistPeerLedger()
         updateOutputQuiet()
         lastAction = change.manualAtEnd ? L("Kept your Mac volume setting") : L("Remote request timed out. Restoring Mac volume.")
     }
@@ -601,7 +592,6 @@ struct PeerDisplay: Identifiable, Equatable {
 
     private func stopResponding() {
         _ = peerLedger.stopResponding(at: Int64(Date().timeIntervalSince1970))
-        persistPeerLedger()
         updateOutputQuiet()
     }
 
@@ -654,7 +644,6 @@ struct PeerDisplay: Identifiable, Equatable {
         if outputRound.manual {
             if remote != nil && !peerLedger.manualTakeover {
                 peerLedger.takeOver(at: now)
-                persistPeerLedger()
             }
             if !wasManual { lastAction = L("Stopped lowering apps for this session. Keeping your volume setting.") }
         }

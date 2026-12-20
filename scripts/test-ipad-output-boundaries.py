@@ -49,7 +49,6 @@ source = r'''import Foundation
  let deviceName = "iPad"
  init() { preferences.set(0.2, forKey: "targetVolume") }
  func sampleRecording() -> Bool? { recording }
- func persistPeerLedger() {}
  func request(revision: UInt64, at now: Int64) {
    let update = PeerQuietUpdate(origin: "mac", revision: revision, quiet: true,
                                validUntil: now + 20, key: key)

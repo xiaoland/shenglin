@@ -112,8 +112,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     private var pairAttempts = 0
     private var pairingTimer: Timer?
     private var volume: VolumeCoordinator?
-    private var peerLedger = (UserDefaults.standard.data(forKey: "peerDemandLedgerV3")
-        .flatMap { try? JSONDecoder().decode(PeerDemandLedger.self, from: $0) }) ?? PeerDemandLedger()
+    @StoredPeerDemands(.standard) private var peerLedger
     private var localRevision = UserDefaults.standard.string(forKey: "localPeerRevisionV3").flatMap(UInt64.init) ?? 0
     private var peerTimer: Timer?
 
@@ -236,7 +235,6 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             readSnapshots.removeAll()
             refreshSpace()
             let change = peerLedger.stopResponding(at: Int64(Date().timeIntervalSince1970))
-            persistPeerLedger()
             _ = volume?.release(manual: change.manualAtEnd)
             status = LocalizedStatus("Listening stopped")
         }
@@ -277,7 +275,6 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             }
         }
         refreshDisplays()
-        if !removed.isEmpty { persistPeerLedger() }
         if changed || reset {
             publishLocalState()
             publishWiFiState()
@@ -345,7 +342,6 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     func restoreNow() {
         guard let volume else { return }
         peerLedger.takeOver(at: Int64(Date().timeIntervalSince1970))
-        persistPeerLedger()
         let result = volume.restoreNow()
         lastAction = PeerResult.message(result.rawValue, device: deviceName)
     }
@@ -662,15 +658,10 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         peripheral.respond(to: request, withResult: .unlikelyError)
     }
 
-    private func persistPeerLedger() {
-        UserDefaults.standard.set(try? JSONEncoder().encode(peerLedger), forKey: "peerDemandLedgerV3")
-    }
-
     private func expirePeerRequests() {
         let now = Int64(Date().timeIntervalSince1970)
         observeManualTakeover(at: now)
         let change = peerLedger.expire(at: now)
-        if change.ended { persistPeerLedger() }
         let result = coordinateOutput(at: now, manualAtEnd: change.manualAtEnd)
         if result != .alreadyQuiet && result != .alreadyRestored {
             lastAction = PeerResult.message(result.rawValue, device: deviceName)
@@ -689,15 +680,11 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         }
         if demand && result == .preservedManualOrRoute {
             peerLedger.takeOver(at: now)
-            persistPeerLedger()
         }
     }
 
     private func setSpeakerVolume(_ value: Float, at now: Int64) {
-        guard volume?.setSpeakerVolume(value) == true,
-              !peerLedger.manualTakeover, peerLedger.activeCount(at: now) > 0 else { return }
-        peerLedger.takeOver(at: now)
-        persistPeerLedger()
+        if volume?.setSpeakerVolume(value) == true { peerLedger.takeOver(at: now) }
     }
 
     private func coordinateOutput(at now: Int64, manualAtEnd: Bool = false) -> VolumeResult {
@@ -719,7 +706,6 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         }
         if result == .preservedManualOrRoute {
             peerLedger.takeOver(at: now)
-            persistPeerLedger()
         }
         return result
     }
@@ -728,7 +714,6 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         guard peerLedger.activeCount(at: now) > 0,
               volume?.manualOrRouteChanged() == true else { return }
         peerLedger.takeOver(at: now)
-        persistPeerLedger()
         _ = volume?.release(manual: true)
         lastAction = L("Kept your volume or output selection")
     }
@@ -776,7 +761,6 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             observeManualTakeover(at: now)
             let change = peerLedger.accept(update, from: source, expectedOrigin: localRole(for: key).remote.rawValue,
                                            key: key, at: now)
-            persistPeerLedger()
             if change.accepted, let target = update.targetMilli {
                 UserDefaults.standard.set(Double(target) / 1000, forKey: "targetVolume")
             }
@@ -984,7 +968,6 @@ extension BLEServer {
         guard peerLedger.records[source]?.validUntil != nil else { return }
         let now = Int64(Date().timeIntervalSince1970)
         let change = peerLedger.stopResponding(to: source, at: now)
-        persistPeerLedger()
         if change.ended { _ = coordinateOutput(at: now, manualAtEnd: change.manualAtEnd) }
     }
 
