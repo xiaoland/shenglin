@@ -9,10 +9,10 @@ internal fun RustQuietChange.persistIfChanged(persist: () -> Boolean) =
     transition == QuietTransition.Unchanged || persist()
 
 internal fun DemandLedger.acceptPersisted(
-    update: PeerUpdate, source: String, origin: String, key: ByteArray, now: Long, persist: () -> Boolean,
+    update: PeerUpdate, source: String, origin: String, key: ByteArray, now: Long, responding: Boolean = true, persist: () -> Boolean,
 ): RustQuietChange? {
     val before = snapshot()
-    val change = accept(update, source, origin, key, now)
+    val change = accept(update, source, origin, key, now, responding)
     if (change.persistIfChanged(persist)) return change
     loadSnapshot(before)
     return null

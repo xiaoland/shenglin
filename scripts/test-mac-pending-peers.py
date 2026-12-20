@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 
 model = (Path(__file__).resolve().parents[1] / "MacGUI/AppModel.swift").read_text()
-handler = model[model.index("    private func stagePeer("):model.index("    private func publishInputDemandIfChanged(")]
+handler = model[model.index("    private func stagePeer("):model.index("    private var localActivity:")]
 handler = handler.replace("private func ", "func ").replace("Date()", "now")
 detach = model[model.index("    private func detach("):model.index("    private func releaseDemand(")]
 pairing = model[model.index("    func beginDeviceDiscovery("):model.index("    private func expirePendingPairing(")]
@@ -17,7 +17,8 @@ struct PairedPeer { let key: Data }
 final class PeerSession {
     enum Activation { case active, waitingForLink }
     let id: String
-    let peer: PairedPeer
+    var peer: PairedPeer
+    var ble: String?
     var activation: Activation
     var stopped = false
     init(_ peer: PairedPeer, _ activation: Activation) {
@@ -25,6 +26,7 @@ final class PeerSession {
         self.peer = peer
         self.activation = activation
     }
+    func activate(_ saved: PairedPeer) { peer = saved; activation = .active }
     func stop() { stopped = true }
 }
 enum PairingStore {
@@ -43,12 +45,14 @@ final class Probe {
     var errorMessage: String?
     var released = [String]()
     var activated = [String]()
+    var direct = [String]()
     var refreshed = 0
     func startPeer(_ peer: PairedPeer, activation: PeerSession.Activation) {
         let session = PeerSession(peer, activation)
         sessions[session.id] = session
     }
-    func startBluetooth(_ session: PeerSession) { activated.append(session.id) }
+    func startBluetooth(_ session: PeerSession) { session.ble = session.id; activated.append(session.id) }
+    func configureDirect(_ session: PeerSession) { direct.append(session.id) }
     func releaseDemand(_ id: String) { released.append(id) }
     func refreshDisplays() { refreshed += 1 }
     func refreshSpace() {}
@@ -76,6 +80,10 @@ p.expirePendingMacPeers()
 assert(e.stopped && p.sessions[e.id] == nil && p.released == [e.id] && p.refreshed == 1)
 assert(p.sessions[a.id] === a && !a.stopped && a.activation == .waitingForLink)
 assert(p.sessions[s.id] === s && !s.stopped && s.activation == .active && p.activated == [s.id])
+assert(p.direct == [s.id])
+p.now = Date(timeIntervalSince1970: 1110)
+p.expirePendingMacPeers()
+assert(p.direct == [s.id] && p.activated == [s.id])
 print("Mac 待激活配对的检查间隔、到期清理和外部激活检查通过。")
 '''
 with tempfile.TemporaryDirectory() as directory:

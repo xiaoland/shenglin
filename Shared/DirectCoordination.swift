@@ -35,14 +35,14 @@ enum DirectStatus: Equatable {
     static func source(_ id: String) -> String { "direct." + id }
 
     private static let service = PeerBrowser("_shenglin-link._tcp", scope: .direct)
-    private var peer: PairedPeer
+    private let currentPeer: () -> PairedPeer
+    private var peer: PairedPeer { currentPeer() }
     private let hosts: [String]
     private let routeChanged: (DeviceRoute) -> Void
     private var discovery: PeerService?
     private var services = [NWEndpoint]()
     private var previous: NWEndpoint?
     private var connectedEndpoint: NWEndpoint?
-    private let audioPort: () -> UInt16?
     private let enabled: () -> Bool
     private let request: () -> PeerQuietUpdate?
     private let incoming: (PeerQuietUpdate?) -> Void
@@ -51,23 +51,21 @@ enum DirectStatus: Equatable {
     private(set) var status = DirectStatus.offline {
         didSet { if status != oldValue { changed() } }
     }
-    var receiving: Bool {
-        didSet { if !receiving { incoming(nil) } }
-    }
+    private var receiving: Bool { peer.remoteDucking == true }
 
-    init(peer: PairedPeer, hosts: [String] = [], routeChanged: @escaping (DeviceRoute) -> Void = { _ in },
-         audioPort: @escaping () -> UInt16? = { nil }, enabled: @escaping () -> Bool,
+    func revoke() { incoming(nil) }
+
+    init(peer: @escaping () -> PairedPeer, hosts: [String] = [], routeChanged: @escaping (DeviceRoute) -> Void = { _ in },
+         enabled: @escaping () -> Bool,
          request: @escaping () -> PeerQuietUpdate?, incoming: @escaping (PeerQuietUpdate?) -> Void,
          changed: @escaping () -> Void = {}) {
-        self.peer = peer
+        self.currentPeer = peer
         self.hosts = hosts
         self.routeChanged = routeChanged
-        self.audioPort = audioPort
         self.enabled = enabled
         self.request = request
         self.incoming = incoming
         self.changed = changed
-        receiving = peer.remoteDucking == true
         status = idleStatus
     }
 
@@ -75,8 +73,10 @@ enum DirectStatus: Equatable {
     // grant on receipt because the user can revoke it while a frame is in flight.
     private func outgoing() -> CoordinationFrame {
         let active = enabled()
+        let sharesAudio = peer.platform == .mac && (peer.microphoneShared == true || peer.speakerShared == true)
         return CoordinationFrame(acceptsRequests: active && receiving,
-                                 request: active && status.peerAccepts ? request() : nil, audioPort: audioPort())
+                                 request: active && status.peerAccepts ? request() : nil,
+                                 audioPort: sharesAudio ? peer.directAudioPort : nil)
     }
 
     private func receive(_ message: CoordinationFrame) {
@@ -147,7 +147,6 @@ enum DirectStatus: Equatable {
         guard peer.audioAddress?.matches(previous) != true else { return }
         let name = String(describing: host).split(separator: "%").first.map(String.init) ?? ""
         guard let route = DeviceRoute(host: name, port: control.rawValue, audioPort: port), route != peer.discoveredRoute else { return }
-        peer.discoveredRoute = route
         routeChanged(route)
     }
 

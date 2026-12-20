@@ -19,13 +19,13 @@ public enum PairingStore {
     private static let bleRole = PeerRole.responder
     #endif
 
-    struct Pending: Codable {
+    struct Pending: Codable, Sendable {
         let key: Data
         let expiresAt: Date
         let name: String?
         let peripheralID: UUID?
     }
-    private struct PendingWiFi: Codable { var peer: PairedPeer; let expiresAt: Date }
+    private struct PendingWiFi: Codable { let peer: PairedPeer; let expiresAt: Date }
 
     private static func load<T: Decodable>(_ type: T.Type, _ account: String) throws -> T? {
         try read(account).map { try JSONDecoder().decode(type, from: $0) }
@@ -45,15 +45,16 @@ public enum PairingStore {
         return peers
     }
 
-    private static func add(_ peer: PairedPeer) throws -> [PairedPeer] {
+    private static func add(_ peer: PairedPeer) throws -> PairedPeer {
         var saved = try peers()
-        guard !saved.contains(where: { $0.key == peer.key }) else { return saved }
+        if let existing = saved.first(where: { $0.key == peer.key }) { return existing }
+        let index = saved.endIndex
         saved.append(peer)
         #if !os(macOS)
         try PairedPeer.assignDevicePorts(&saved)
         #endif
         try store(saved, peersAccount)
-        return saved
+        return saved[index]
     }
 
     @discardableResult static func removePeer(_ key: Data) throws -> [PairedPeer] {
@@ -67,9 +68,23 @@ public enum PairingStore {
         return saved
     }
 
-    static func pendingWiFi() throws -> [PairedPeer] {
+    // A damaged pending record must not prevent other relationships from starting.
+    struct Restored: Sendable {
+        let peers: [PairedPeer]
+        var ble: Pending?
+        var wifi = [PairedPeer]()
+        var issue: String?
+
+        init() throws {
+            peers = try PairingStore.peers()
+            do { ble = try pending(excluding: peers) } catch { issue = error.localizedDescription }
+            do { wifi = try pendingWiFi(excluding: peers) } catch { issue = error.localizedDescription }
+        }
+    }
+
+    static func pendingWiFi(excluding peers: [PairedPeer]? = nil) throws -> [PairedPeer] {
         guard let records = try load([PendingWiFi].self, wifiAccount), !records.isEmpty else { return [] }
-        let saved = Set(try peers().map(\.key))
+        let saved = Set(try (peers ?? PairingStore.peers()).map(\.key))
         let active = records.filter { $0.expiresAt > Date() && !saved.contains($0.peer.key) }
         guard active.allSatisfy({ validWiFi($0.peer) }) else { throw PairingError.invalidMessage }
         if active.count != records.count { try? store(active, wifiAccount) }
@@ -93,7 +108,7 @@ public enum PairingStore {
         try store(records, wifiAccount)
     }
 
-    @discardableResult static func promoteWiFi(_ key: Data) throws -> [PairedPeer] {
+    @discardableResult static func promoteWiFi(_ key: Data) throws -> PairedPeer {
         var records = try load([PendingWiFi].self, wifiAccount) ?? []
         guard let record = records.first(where: { $0.peer.key == key && $0.expiresAt > Date() }) else { throw PairingError.expired }
         guard validWiFi(record.peer) else { throw PairingError.invalidMessage }
@@ -123,7 +138,7 @@ public enum PairingStore {
         return record
     }
 
-    @discardableResult static func promotePending(_ key: Data, name: String? = nil, peripheralID: UUID? = nil) throws -> [PairedPeer] {
+    @discardableResult static func promotePending(_ key: Data, name: String? = nil, peripheralID: UUID? = nil) throws -> PairedPeer {
         guard let record = try pending(), record.key == key else { throw PairingError.expired }
         let peer = try PairedPeer(key: key, name: name ?? record.name ?? blePlatform.displayName, platform: blePlatform,
                                   localRole: bleRole, peripheralID: peripheralID ?? record.peripheralID)
@@ -134,54 +149,34 @@ public enum PairingStore {
 
     static func clearPending() throws { try delete(pendingAccount) }
 
-    static func updateName(_ key: Data, name: String) throws {
-        var saved = try peers()
-        if let index = saved.firstIndex(where: { $0.key == key }) {
-            saved[index].name = PeerName.display(name, fallback: saved[index].platform.displayName)
-            try store(saved, peersAccount)
-            return
-        }
-        var records = try load([PendingWiFi].self, wifiAccount) ?? []
-        guard let index = records.firstIndex(where: { $0.peer.key == key }) else { throw PairingError.invalidMessage }
-        records[index].peer.name = PeerName.display(name, fallback: "Mac")
-        try store(records, wifiAccount)
-    }
-
-    static func updatePadPeripheralID(_ key: Data, peripheralID: UUID) throws {
-        var saved = try peers()
-        guard let index = saved.firstIndex(where: { $0.key == key }) else { return }
-        saved[index].peripheralID = peripheralID
-        try store(saved, peersAccount)
-    }
-
-    static func rememberRoute(_ route: DeviceRoute, for key: Data) throws {
-        var records = try peers()
-        guard let i = records.firstIndex(where: { $0.key == key && $0.platform == .ipad }),
-              records[i].discoveredRoute != route else { return }
-        records[i].discoveredRoute = route
-        try store(records, peersAccount)
-    }
-
     enum Setting {
+        case name(String)
         case remoteDucking(Bool)
         #if os(macOS)
+        case peripheral(UUID)
+        case route(DeviceRoute)
         case address(DirectAudioAddress?)
         #else
         case share(PeerAudioKind, Bool)
         #endif
     }
 
-    // Return the committed record and its snapshot together. A failed write must
-    // never change the permissions of a running listener.
-    @discardableResult static func change(_ setting: Setting, for key: Data) throws -> (peer: PairedPeer, peers: [PairedPeer]) {
+    @discardableResult static func change(_ setting: Setting, for key: Data) throws -> PairedPeer {
         var saved = try peers()
         guard let index = saved.firstIndex(where: { $0.key == key }) else { throw PairingError.invalidMessage }
         var peer = saved[index]
         switch setting {
+        case .name(let name):
+            peer.name = PeerName.display(name, fallback: peer.platform.displayName)
         case .remoteDucking(let enabled):
             guard peer.platform == blePlatform else { throw PairingError.invalidMessage }
             peer.remoteDucking = enabled
         #if os(macOS)
+        case .peripheral(let id):
+            peer.peripheralID = id
+        case .route(let route):
+            guard peer.platform == .ipad else { throw PairingError.invalidMessage }
+            peer.discoveredRoute = route
         case .address(let address):
             guard peer.platform != .mac else { throw PairingError.invalidMessage }
             peer.audioAddress = address
@@ -195,7 +190,7 @@ public enum PairingStore {
         }
         saved[index] = peer
         try store(saved, peersAccount)
-        return (peer, saved)
+        return peer
     }
 
     private static func query(_ account: String) -> [String: Any] {

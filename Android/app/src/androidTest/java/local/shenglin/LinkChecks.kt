@@ -81,11 +81,26 @@ internal fun Instrumentation.checkLinks() {
             events.clear()
             a.setShared(id, AudioKind.MICROPHONE, true)
             check(a.peers().single().microphoneShared)
+            a.setShared(id, AudioKind.MICROPHONE, true)
             a.setShared(id, AudioKind.MICROPHONE, false)
             check(!a.peers().single().microphoneShared && events == listOf("audio", "audio"))
             a.setLocalRecording(true)
         }
         await("demand") { JSONObject(b.diagnostics()).getInt("activeLeaseCount") == 1 }
+        main {
+            b.setSpaceMode("nearbyAndWiFi")
+            check(!b.peers().single().spaceEligible && b.peers().single().lanConnected)
+            check(JSONObject(b.diagnostics()).getInt("activeLeaseCount") == 0)
+            b.setSpaceMode("nearbyOrWiFi")
+            check(b.ready())
+        }
+        await("renew after changing space") { JSONObject(b.diagnostics()).getInt("activeLeaseCount") == 1 }
+        main {
+            b.setEnabled(false)
+            check(!b.peers().single().spaceEligible && JSONObject(b.diagnostics()).getInt("activeLeaseCount") == 0)
+            b.setEnabled(true)
+        }
+        await("renew after pause") { JSONObject(b.diagnostics()).getInt("activeLeaseCount") == 1 }
         main { a.setEnabled(false); a.stop() }
         await("drain") { !b.peers().single().lanConnected && JSONObject(b.diagnostics()).getInt("activeLeaseCount") == 0 }
         main { a.setEnabled(true); a.start() }

@@ -6,21 +6,24 @@ import tempfile
 
 model = (Path(__file__).resolve().parents[1] / "MacGUI/AppModel.swift").read_text()
 handler = model[model.index("    func removePeer("):model.index("    private func acceptPeerAck(")]
-stop = model[model.index("    func stop()"):model.index("\n}", model.index("    func stop()"))]
+shared = (Path(__file__).resolve().parents[1] / "Shared/DeviceSession.swift").read_text()
+stop = shared[shared.index("    func stop()"):shared.index("\n}", shared.index("    func stop()"))]
+mac_stop = model[model.index("    override func stop()"):model.index("\n}", model.index("    override func stop()"))]
 source = '''import Foundation
 struct Peer { let key: Data }
 final class Link { var stopped = false; func stop() { stopped = true } }
-final class PeerSession {
+class DeviceSession {
+    var lan: Link? = Link(), control: Link? = Link()
+''' + stop + '''}
+final class PeerSession: DeviceSession {
     let id: String
     let peer: Peer
     var pending = false
-    var ble: Link? = Link(), lan: Link? = Link(), control: Link? = Link()
+    var ble: Link? = Link()
     init(_ id: String) { self.id = id; peer = Peer(key: Data(id.utf8)) }
-''' + stop + '''}
+''' + mac_stop + '''}
 enum Change { case updated, ended(manual: Bool) }
 final class Ledger {
-    struct Record { let validUntil = 100 }
-    var records = ["android": Record(), "pad": Record()]
     var removed = [String]()
     func stopResponding(to id: String, at: Int64) -> Change { removed.append(id); return .updated }
 }

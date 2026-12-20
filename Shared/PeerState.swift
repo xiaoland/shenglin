@@ -119,54 +119,49 @@ public extension PeerAck {
     }
 }
 
-// Persist partial expiry as well as the end of a round. An idle tick writes nothing.
-@propertyWrapper struct StoredPeerDemands {
+// One live ledger per device. Snapshots are values used only for storage and inspection.
+final class PeerDemandLedger {
     private static let key = "peerDemandLedgerV3"
-    private let defaults: UserDefaults
-    var wrappedValue: PeerDemandLedger {
-        didSet {
-            guard wrappedValue != oldValue, let data = try? JSONEncoder().encode(wrappedValue) else { return }
-            defaults.set(data, forKey: Self.key)
-        }
-    }
+    private let defaults: UserDefaults?
+    private let core = DemandLedger()
+    private(set) var snapshot: LedgerSnapshot
+    var manualTakeover: Bool { snapshot.manualTakeover }
 
-    init(_ defaults: UserDefaults) {
+    init(_ defaults: UserDefaults? = nil) {
         self.defaults = defaults
-        wrappedValue = defaults.data(forKey: Self.key)
-            .flatMap { try? JSONDecoder().decode(PeerDemandLedger.self, from: $0) } ?? PeerDemandLedger()
-    }
-}
-
-public typealias PeerDemandLedger = LedgerSnapshot
-
-public extension LedgerSnapshot {
-    typealias Record = DemandRecord
-
-    init() { self.init(records: [:], manualTakeover: false) }
-
-    // A read only needs the stored deadlines. Keep all state transitions in Rust.
-    func activeCount(at now: Int64) -> Int {
-        records.values.lazy.compactMap(\.validUntil).filter { $0 > now }.count
+        snapshot = defaults?.data(forKey: Self.key)
+            .flatMap { try? JSONDecoder().decode(LedgerSnapshot.self, from: $0) } ?? core.snapshot()
+        core.loadSnapshot(snapshot: snapshot)
     }
 
-    private mutating func change<T>(_ operation: (DemandLedger) -> T) -> T {
-        let ledger = DemandLedger()
-        ledger.loadSnapshot(snapshot: self)
-        defer { self = ledger.snapshot() }
-        return operation(ledger)
+    func activeCount(at now: Int64) -> UInt32 { core.activeCount(now: now) }
+
+    private func save() {
+        snapshot = core.snapshot()
+        if let defaults, let data = try? JSONEncoder().encode(snapshot) { defaults.set(data, forKey: Self.key) }
     }
 
-    mutating func takeOver(at now: Int64) { change { $0.takeOver(now: now) } }
-
-    mutating func expire(at now: Int64) -> QuietTransition { change { $0.expire(now: now).transition } }
-
-    mutating func accept(_ update: PeerQuietUpdate, from source: String, expectedOrigin: String,
-                         key: Data, at now: Int64) -> RustQuietChange {
-        change { $0.accept(update: update, source: source, expectedOrigin: expectedOrigin, key: key, now: now) }
+    func takeOver(at now: Int64) {
+        guard !manualTakeover, activeCount(at: now) > 0 else { return }
+        core.takeOver(now: now)
+        save()
     }
 
-    mutating func stopResponding(to source: String? = nil, at now: Int64) -> QuietTransition {
-        change { $0.stopResponding(source: source, now: now).transition }
+    private func commit(_ change: RustQuietChange) -> RustQuietChange {
+        if change.transition != .unchanged { save() }
+        return change
+    }
+
+    func expire(at now: Int64) -> QuietTransition { commit(core.expire(now: now)).transition }
+
+    func accept(_ update: PeerQuietUpdate, from source: String, expectedOrigin: String,
+                key: Data, at now: Int64, responding: Bool = true) -> RustQuietChange {
+        commit(core.accept(update: update, source: source, expectedOrigin: expectedOrigin,
+                           key: key, now: now, responding: responding))
+    }
+
+    func stopResponding(to source: String? = nil, at now: Int64) -> QuietTransition {
+        commit(core.stopResponding(source: source, now: now)).transition
     }
 }
 

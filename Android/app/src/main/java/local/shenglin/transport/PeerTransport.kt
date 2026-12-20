@@ -161,7 +161,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
         syncBlePeers()
         blePeers.start()
         lastDemand = null
-        recomputeDemand()
+        dispatchDemand()
         main.removeCallbacks(tick)
         main.post(tick)
     }
@@ -177,7 +177,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
         multicastLock = null
         blePeers.stop()
         val pending = links.toMutableSet()
-        recomputeDemand()
+        dispatchDemand()
         // Keep only this request alive until the last unicast write drains.
         fun finish() {
             try { connectivity.unregisterNetworkCallback(request) } catch (_: RuntimeException) { }
@@ -204,25 +204,22 @@ class PeerTransport(private val context: Context, private val listener: Listener
     fun setEnabled(value: Boolean) = runMain {
         if (enabled == value) return@runMain
         enabled = value
-        peers.values.forEach { it.observeSpace(reset = true) }
-        links.forEach(StateLink::sendCurrentState)
-        if (!value) ledger.stopResponding(null, nowSeconds()).persistIfChanged(::persist)
-        blePeers.publish()
-        recomputeDemand()
+        if (!enabled) ledger.stopResponding(null, nowSeconds()).persistIfChanged(::persist)
+        refreshSpace(reset = true)
     }
 
     fun setSpaceMode(value: String) = runMain {
         val next = if (value == "nearbyAndWiFi") "nearbyAndWiFi" else "nearbyOrWiFi"
         if (spaceMode == next) return@runMain
         spaceMode = next
-        refreshSpaceAfterProofChange()
+        refreshSpace(reset = true)
     }
 
     fun setNetworkScope(value: String) = runMain {
         val next = if (value == "lan") "lan" else "wifi"
         if (networkScope == next) return@runMain
         networkScope = next
-        refreshSpaceAfterProofChange()
+        refreshSpace(reset = true)
     }
 
     fun setDeviceName(value: String) = runMain {
@@ -237,6 +234,10 @@ class PeerTransport(private val context: Context, private val listener: Listener
     fun setLocalRecording(value: Boolean?) = runMain {
         if (localRecording == value) return@runMain
         localRecording = value
+        publishState()
+    }
+
+    private fun publishState() {
         links.forEach(StateLink::sendCurrentState)
         blePeers.publish()
     }
@@ -357,7 +358,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
         record.link?.stop()
         syncDiscovery()
         pairing = pairing.forget(id)
-        syncBlePeers(); publishPeers(); recomputeDemand()
+        syncBlePeers(); publishPeers(); dispatchDemand()
         postStatus(context.getString(R.string.unpaired_name, record.name))
     }
 
@@ -374,18 +375,14 @@ class PeerTransport(private val context: Context, private val listener: Listener
     internal fun audioPeers(kind: AudioKind) = peers.values.filter { kind in it.shared }
         .map { AudioPeer(it.id, it.name, it.key.clone(), it.localRole, it.directAudioPort) }
 
-    private fun audioPeer(id: String, macOnly: Boolean): PeerRecord {
+    internal fun setShared(id: String, kind: AudioKind, shared: Boolean) {
         check(Looper.myLooper() == Looper.getMainLooper())
         val peer = checkNotNull(peers[id]) { context.getString(R.string.no_longer_paired) }
-        check(!peer.pending && (!macOnly || peer.platform == "mac")) {
-            if (macOnly) context.getString(R.string.finish_mac_pairing) else context.getString(R.string.finish_pairing)
+        check(!peer.pending && (kind == AudioKind.MICROPHONE || peer.platform == "mac")) {
+            context.getString(if (kind == AudioKind.SPEAKER) R.string.finish_mac_pairing else R.string.finish_pairing)
         }
-        return peer
-    }
-
-    internal fun setShared(id: String, kind: AudioKind, shared: Boolean) {
-        val peer = audioPeer(id, macOnly = kind == AudioKind.SPEAKER)
         val previous = peer.shared
+        if ((kind in previous) == shared) return
         peer.shared = if (shared) previous + kind else previous - kind
         if (!persist()) { peer.shared = previous; error(context.getString(if (kind == AudioKind.MICROPHONE) R.string.mic_save_failed else R.string.speaker_save_failed)) }
         listener.onAudioChanged()
@@ -468,17 +465,20 @@ class PeerTransport(private val context: Context, private val listener: Listener
             val now = nowSeconds()
             val expired = ledger.expire(now)
             expired.persistIfChanged(::persist)
-            if (expired.transition is QuietTransition.Ended) recomputeDemand()
+            if (expired.transition is QuietTransition.Ended) dispatchDemand()
             if (enabled) {
                 links.forEach(StateLink::tick)
-                peers.values.forEach { it.observeSpace() }
+                refreshSpace()
             }
-            var removedPending = false
-            peers.values.toList().filter { it.pending && pendingExpired(it.pendingExpiresAtMillis, System.currentTimeMillis()) }.forEach { peer ->
-                peer.link?.stop()
-                peers.remove(peer.id); removedPending = true
+            val expiredPeers = peers.values.filter(PeerRecord::expired)
+            if (expiredPeers.isNotEmpty()) {
+                for (peer in expiredPeers) {
+                    peer.link?.stop()
+                    peers.remove(peer.id)
+                    pairing = pairing.expire(peer.id)
+                }
+                persist(); syncDiscovery(); publishPeers()
             }
-            if (removedPending) { persist(); syncBlePeers(); syncDiscovery(); publishPeers() }
             pairTimeout.run()
             main.postDelayed(this, 1000)
         }
@@ -531,7 +531,8 @@ class PeerTransport(private val context: Context, private val listener: Listener
         }
         links.forEach(StateLink::stop)
         listener.onAudioChanged()
-        refreshSpaceAfterProofChange()
+        refreshSpace()
+        publishPeers()
         if (next == null) { postStatus(context.getString(R.string.lan_disconnected)); return }
         if (next.address == null) { postStatus(context.getString(R.string.awaiting_address)); return }
         syncDiscovery()
@@ -539,15 +540,15 @@ class PeerTransport(private val context: Context, private val listener: Listener
         postStatus(context.getString(R.string.searching_paired))
     }
 
-    private fun refreshSpaceAfterProofChange() {
-        var shouldPersist = false
-        peers.values.forEach { peer ->
-            peer.observeSpace(reset = true)
-            if (!peer.predicate) { ledger.stopResponding(peer.id, nowSeconds()); shouldPersist = true }
+    private fun refreshSpace(reset: Boolean = false) {
+        var changed = reset
+        for (peer in peers.values) {
+            if (peer.observeSpace(reset)) changed = true
         }
-        if (shouldPersist) persist()
-        links.forEach(StateLink::sendCurrentState)
-        blePeers.publish(); publishPeers(); recomputeDemand()
+        if (!changed) return
+        publishState()
+        publishPeers()
+        dispatchDemand()
     }
 
     private fun medium(capabilities: NetworkCapabilities): String? = when {
@@ -776,8 +777,9 @@ class PeerTransport(private val context: Context, private val listener: Listener
     }
 
     private fun activate(peer: PeerRecord): Boolean {
+        if (peer.expired) return false
         val deadline = peer.pendingExpiresAtMillis
-        peer.pendingExpiresAtMillis = 0
+        peer.pendingExpiresAtMillis = null
         assignAudioPorts()
         if (!persist()) {
             peer.directAudioPort = null
@@ -800,8 +802,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
     private fun acceptRemoteUpdate(peer: PeerRecord, update: PeerUpdate, path: String): PeerAck {
         val now = nowSeconds()
         val allowed = peer.allows(now)
-        val accepted = if (allowed) update else signUpdate(update.origin, update.revision, false, true, update.validUntil, null, peer.key)
-        val change = ledger.acceptPersisted(accepted, peer.id, remoteRole(peer.localRole), peer.key, now, ::persist)
+        val change = ledger.acceptPersisted(update, peer.id, remoteRole(peer.localRole), peer.key, now, allowed, ::persist)
         val reason = when {
             change == null -> "storageFailed"
             !enabled -> "paused"
@@ -814,15 +815,8 @@ class PeerTransport(private val context: Context, private val listener: Listener
             path, update.revision.toLong(), update.known, update.quiet, change?.accepted == true, allowed, reason,
             System.currentTimeMillis(), SystemClock.elapsedRealtime(),
         )
-        if (change == null) return signAck(peer.localRole, update.revision, update.quiet, reason, null, peer.key)
-        val volumeResult = dispatchDemand(true)
-        val result = when {
-            !allowed -> reason
-            !volumeResult.isNullOrEmpty() -> volumeResult
-            !update.known -> "unknown"
-            update.quiet -> "applied"
-            else -> "restored"
-        }
+        val volume = change?.let { dispatchDemand(force = true) }
+        val result = if (allowed && volume != null) volume else reason
         return signAck(peer.localRole, update.revision, update.quiet, result, null, peer.key)
     }
 
@@ -845,9 +839,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
         blePeers.setPeers(active)
     }
 
-    private fun recomputeDemand() { dispatchDemand(false) }
-
-    private fun dispatchDemand(force: Boolean): String? {
+    private fun dispatchDemand(force: Boolean = false): String? {
         val quiet = enabled && ledger.activeCount(nowSeconds()) > 0u
         val manual = ledger.snapshot().manualTakeover
         val demand = quiet to manual
@@ -878,7 +870,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
             val expiresAt = item.optLong("pendingExpiresAtMillis", 0)
             if (pending && pendingExpired(expiresAt, System.currentTimeMillis())) { expiredPending = true; continue }
             val peer = PeerRecord(key, item.getString("name"), platform, role).apply {
-                pendingExpiresAtMillis = if (pending) expiresAt else 0
+                pendingExpiresAtMillis = expiresAt.takeIf { pending }
                 if (!pending) {
                     if (item.optBoolean("microphoneShared")) shared += AudioKind.MICROPHONE
                     if (platform == "mac") {
@@ -904,7 +896,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
             array.put(JSONObject()
                 .put("id", peer.id).put("name", peer.name).put("platform", peer.platform)
                 .put("role", peer.localRole).put("key", Base64.getEncoder().encodeToString(peer.key))
-                .put("pending", peer.pending).put("pendingExpiresAtMillis", peer.pendingExpiresAtMillis)
+                .put("pending", peer.pending).put("pendingExpiresAtMillis", peer.pendingExpiresAtMillis ?: 0L)
                 .put("microphoneShared", AudioKind.MICROPHONE in peer.shared)
                 .put("speakerShared", AudioKind.SPEAKER in peer.shared)
                 .put("directAudioPort", peer.directAudioPort))
@@ -969,8 +961,9 @@ class PeerTransport(private val context: Context, private val listener: Listener
         val id = fingerprint(key)
         val listens = localRole == "initiator"
         var name = cleanName(name, platform, 128)
-        var pendingExpiresAtMillis = 0L
-        val pending get() = pendingExpiresAtMillis != 0L
+        var pendingExpiresAtMillis: Long? = null
+        val pending get() = pendingExpiresAtMillis != null
+        val expired get() = pendingExpired(pendingExpiresAtMillis, System.currentTimeMillis())
         var link: StateLink? = null
         val online get() = link?.online
         val ble get() = blePeers.isVerified(id)
@@ -981,8 +974,14 @@ class PeerTransport(private val context: Context, private val listener: Listener
 
         fun allows(now: Long) = space?.allows(now) == true
 
-        fun observeSpace(reset: Boolean = false) {
+        fun observeSpace(reset: Boolean = false): Boolean {
+            val previouslyAllowed = space?.lastProof != null
             space = if (enabled && !pending) SpaceEvidence.observe(if (reset) null else space, predicate, System.currentTimeMillis()) else null
+            val allowed = space?.lastProof != null
+            if (enabled && !allowed && (previouslyAllowed || (reset && started))) {
+                ledger.stopResponding(id, nowSeconds()).persistIfChanged(::persist)
+            }
+            return allowed != previouslyAllowed
         }
 
         fun linkChanged() {
@@ -990,7 +989,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
             link?.sendCurrentState()
             blePeers.publish()
             publishPeers()
-            recomputeDemand()
+            dispatchDemand()
         }
 
         var shared = emptySet<AudioKind>()

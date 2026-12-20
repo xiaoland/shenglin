@@ -51,18 +51,39 @@ fn ledger_unknown_manual_unsigned_and_restore() {
     let l = DemandLedger::new();
     let u = |r, q, k, until| sign_update("a".into(), r, q, k, until, None, key());
     assert_eq!(
-        l.accept(u(1, true, true, 120), "a".into(), "a".into(), key(), 100)
-            .transition,
+        l.accept(
+            u(1, true, true, 120),
+            "a".into(),
+            "a".into(),
+            key(),
+            100,
+            true
+        )
+        .transition,
         QuietTransition::Started
     );
     l.take_over(101);
     assert!(
-        !l.accept(u(1, false, true, 122), "a".into(), "a".into(), key(), 102)
-            .accepted
+        !l.accept(
+            u(1, false, true, 122),
+            "a".into(),
+            "a".into(),
+            key(),
+            102,
+            true
+        )
+        .accepted
     );
     assert!(
-        l.accept(u(2, false, false, 125), "a".into(), "a".into(), key(), 105)
-            .accepted
+        l.accept(
+            u(2, false, false, 125),
+            "a".into(),
+            "a".into(),
+            key(),
+            105,
+            true
+        )
+        .accepted
     );
     assert_eq!(l.snapshot().records["a"].valid_until, Some(120));
     let copy = DemandLedger::new();
@@ -76,13 +97,21 @@ fn ledger_unknown_manual_unsigned_and_restore() {
             "a".into(),
             "a".into(),
             key(),
-            110
+            110,
+            true
         )
         .accepted
     );
     assert!(
-        !l.accept(u(3, false, true, 130), "a".into(), "a".into(), key(), 110)
-            .accepted
+        !l.accept(
+            u(3, false, true, 130),
+            "a".into(),
+            "a".into(),
+            key(),
+            110,
+            true
+        )
+        .accepted
     );
     assert_eq!(
         l.stop_responding(Some("a".into()), 111).transition,
@@ -280,6 +309,7 @@ fn old_swift_ledger_trace() {
                 "initiator".into(),
                 key(),
                 now,
+                true,
             ),
             "duplicate" => ledger.accept(
                 update(1, true, now + 20),
@@ -287,6 +317,7 @@ fn old_swift_ledger_trace() {
                 "initiator".into(),
                 key(),
                 now + 1,
+                true,
             ),
             "unknown" => ledger.accept(
                 update(2, false, now + 25),
@@ -294,6 +325,7 @@ fn old_swift_ledger_trace() {
                 "initiator".into(),
                 key(),
                 now + 5,
+                true,
             ),
             "expire" => {
                 ledger.take_over(now + 6);
@@ -305,6 +337,7 @@ fn old_swift_ledger_trace() {
                 "initiator".into(),
                 key(),
                 now + 21,
+                true,
             ),
             "oldRevision" => ledger.accept(
                 update(3, true, now + 42),
@@ -312,6 +345,7 @@ fn old_swift_ledger_trace() {
                 "initiator".into(),
                 key(),
                 now + 22,
+                true,
             ),
             "removePeer" => ledger.stop_responding(Some("a".into()), now + 23),
             _ => panic!("unknown fixture event"),
@@ -347,33 +381,49 @@ fn old_swift_ledger_trace() {
 }
 
 #[test]
-fn android_local_observation_preserves_legacy_unknown_policy() {
-    // Native Apple observation policy is intentionally not inferred from this Android policy.
-    let cases = [
-        // enabled, known input, recording, space, paused, expected known, expected quiet
-        (true, true, true, true, false, true, true),
-        (true, false, false, true, false, false, false),
-        (true, false, false, false, false, true, false),
-        (true, false, false, true, true, true, false),
-        (false, false, false, true, false, false, false),
-        (false, true, true, true, false, true, false),
-    ];
-    for (enabled, known, recording, space, paused, expected_known, expected_quiet) in cases {
-        let update = local_update(
-            "initiator".into(),
-            1,
-            if paused || !space {
-                LocalActivity::Released
-            } else {
-                LocalActivity::Monitoring {
-                    enabled,
-                    recording: known.then_some(recording),
-                }
+fn blocked_updates_consume_only_authenticated_revisions_and_end_the_round() {
+    let ledger = DemandLedger::new();
+    let receive =
+        |u, responding| ledger.accept(u, "a".into(), "initiator".into(), key(), 100, responding);
+    let update = |revision| sign_update("initiator".into(), revision, true, true, 120, None, key());
+    assert_eq!(receive(update(1), true).active_count, 1);
+    ledger.take_over(100);
+    let mut invalid = update(2);
+    invalid.quiet = false;
+    assert!(!receive(invalid, false).accepted);
+    assert_eq!(ledger.active_count(100), 1);
+    let blocked = receive(update(2), false);
+    assert_eq!(blocked.transition, QuietTransition::Ended { manual: true });
+    assert!(blocked.accepted);
+    assert!(!receive(update(2), true).accepted);
+    assert_eq!(ledger.active_count(100), 0);
+    assert_eq!(
+        receive(update(3), true).transition,
+        QuietTransition::Started
+    );
+}
+
+#[test]
+fn only_monitoring_can_publish_unknown_activity() {
+    for (activity, expected_known, expected_quiet) in [
+        (LocalActivity::Released, true, false),
+        (LocalActivity::Monitoring { recording: None }, false, false),
+        (
+            LocalActivity::Monitoring {
+                recording: Some(true),
             },
-            100,
-            None,
-            key(),
-        );
+            true,
+            true,
+        ),
+        (
+            LocalActivity::Monitoring {
+                recording: Some(false),
+            },
+            true,
+            false,
+        ),
+    ] {
+        let update = local_update("initiator".into(), 1, activity, 100, None, key());
         assert_eq!(update.known, expected_known);
         assert_eq!(update.quiet, expected_quiet);
         assert_eq!(update.valid_until, 120);

@@ -20,25 +20,25 @@ public final class CoreSelfTest {
         check(authenticationSign("The quick brown fox jumps over the lazy dog", "key".getBytes(java.nio.charset.StandardCharsets.UTF_8)).equals("97yD9DBThCSxMpjmqm+xQ+9NWaFJRhdZl0edvC0aPNg="));
         DemandLedger ledger = new DemandLedger();
         var first = TestRecords.update("initiator", 1, true, true, 125, 100, key);
-        check(ledger.accept(first,"peer","initiator",key,100).getTransition() == QuietTransition.Started.INSTANCE);
-        check(!ledger.accept(first,"peer","initiator",key,105).getAccepted());
-        check(ledger.accept(TestRecords.update("initiator",2,false,false,130,100,key),"peer","initiator",key,110).getAccepted());
+        check(ledger.accept(first,"peer","initiator",key,100,true).getTransition() == QuietTransition.Started.INSTANCE);
+        check(!ledger.accept(first,"peer","initiator",key,105,true).getAccepted());
+        check(ledger.accept(TestRecords.update("initiator",2,false,false,130,100,key),"peer","initiator",key,110,true).getAccepted());
         check(TestRecords.count(ledger,119) == 1); check(ledger.expire(120).getTransition().equals(new QuietTransition.Ended(false)));
-        check(!ledger.accept(first,"peer","initiator",key,100).getAccepted());
+        check(!ledger.accept(first,"peer","initiator",key,100,true).getAccepted());
         check(!validUpdate(TestRecords.update("initiator",3,true,true,126,100,key),key,"initiator",100));
         var invalid = TestRecords.update("initiator",3,true,true,120,501,key);
         check(!validUpdate(invalid,key,"initiator",100));
         try { decodeUpdate(encodeUpdate(invalid)); throw new AssertionError("Invalid target accepted"); }
         catch (uniffi.shenglin_core.CoreException.InvalidMessage expected) {}
         check(!validUpdate(TestRecords.update("initiator",3,true,true,120,100,key),key,"responder",100));
-        check(ledger.accept(TestRecords.update("initiator",Long.MIN_VALUE,true,true,150,100,key),"peer","initiator",key,130).getAccepted());
+        check(ledger.accept(TestRecords.update("initiator",Long.MIN_VALUE,true,true,150,100,key),"peer","initiator",key,130,true).getAccepted());
         ledger.takeOver(131); check(ledger.stopResponding("peer",132).getTransition().equals(new QuietTransition.Ended(true)));
         DemandLedger restored = new DemandLedger(); restored.loadSnapshot(ledger.snapshot());
         check(TestRecords.count(restored,130) == 0);
-        check(!restored.accept(TestRecords.update("initiator",Long.MIN_VALUE,true,true,150,100,key),"peer","initiator",key,130).getAccepted());
+        check(!restored.accept(TestRecords.update("initiator",Long.MIN_VALUE,true,true,150,100,key),"peer","initiator",key,130,true).getAccepted());
         DemandLedger active = new DemandLedger();
-        active.accept(TestRecords.update("initiator", 1, true, true, 220, 100, key), "first", "initiator", key, 200);
-        active.accept(TestRecords.update("responder", 1, true, true, 225, 100, key), "second", "responder", key, 205);
+        active.accept(TestRecords.update("initiator", 1, true, true, 220, 100, key), "first", "initiator", key, 200,true);
+        active.accept(TestRecords.update("responder", 1, true, true, 225, 100, key), "second", "responder", key, 205,true);
         active.takeOver(206);
         DemandLedger restarted = new DemandLedger();
         restarted.restore(active.snapshot(), 210);

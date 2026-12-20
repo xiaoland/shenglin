@@ -402,6 +402,7 @@ impl DemandLedger {
         expected_origin: String,
         key: Vec<u8>,
         now: i64,
+        responding: bool,
     ) -> RustQuietChange {
         self.state.lock().unwrap().change(now, |s| {
             let old = s.records.get(&source);
@@ -410,14 +411,12 @@ impl DemandLedger {
             {
                 return false;
             }
-            let until = if update.known {
-                if update.quiet {
-                    Some(update.valid_until.min(now.saturating_add(20)))
-                } else {
-                    None
-                }
-            } else {
-                old.and_then(|r| r.valid_until)
+            // Consume the authenticated revision even outside the allowed space.
+            // Only a permitted, known demand may extend the lease.
+            let until = match (responding, update.known, update.quiet) {
+                (false, _, _) | (_, true, false) => None,
+                (_, false, _) => old.and_then(|r| r.valid_until),
+                (_, true, true) => Some(update.valid_until.min(now.saturating_add(20))),
             };
             s.records.insert(
                 source,
@@ -625,10 +624,7 @@ pub fn space_predicate(require_both: bool, ble: bool, network: bool) -> bool {
 #[derive(Clone, Copy, PartialEq, uniffi::Enum)]
 pub enum LocalActivity {
     Released,
-    Monitoring {
-        enabled: bool,
-        recording: Option<bool>,
-    },
+    Monitoring { recording: Option<bool> },
 }
 
 #[uniffi::export]
@@ -642,9 +638,7 @@ pub fn local_update(
 ) -> PeerUpdate {
     let demand = match activity {
         LocalActivity::Released => Some(false),
-        LocalActivity::Monitoring { enabled, recording } => {
-            recording.map(|active| enabled && active)
-        }
+        LocalActivity::Monitoring { recording } => recording,
     };
     sign_update(
         origin,

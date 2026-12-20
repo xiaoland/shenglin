@@ -10,8 +10,7 @@ use peer::AudioEndpoint;
 use peer::Live;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use shenglin_core::AudioKind;
-use shenglin_core::{DemandLedger, LedgerSnapshot};
+use shenglin_core::{AudioKind, DemandLedger, LedgerSnapshot, PeerUpdate};
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
@@ -294,15 +293,13 @@ fn serve(
             wire::now(),
         );
     }
-    let live = Arc::new(Mutex::new(Live::load(&store)?));
+    let live = Arc::new(Mutex::new(Live::load(&store, initial)?));
     let mut volume = audio::Volume::new(store.clone())?;
     let (tx, rx) = mpsc::channel();
     let mut workers: HashMap<(String, WorkerKind), (Arc<AtomicBool>, std::thread::JoinHandle<()>)> =
         HashMap::new();
     let mut last_status = Instant::now() - Duration::from_secs(2);
     let mut status_failed = false;
-    let mut old_scope = initial.network_scope;
-    let mut old_enabled = initial.enabled;
     let mut saved_ledger = vec![];
     println!(
         "{}",
@@ -310,11 +307,19 @@ fn serve(
     );
     let result = (|| -> Result<()> {
         while !stop.load(Ordering::Relaxed) {
-            let config = store.load()?;
-            if old_scope != config.network_scope || old_enabled != config.enabled {
-                ledger.stop_responding(None, wire::now());
-                old_scope = config.network_scope.clone();
-                old_enabled = config.enabled;
+            let config = Arc::new(store.load()?);
+            let observation = audio::recording_pids();
+            let known = observation.is_ok();
+            let pids = observation.as_ref().cloned().unwrap_or_default();
+            {
+                let mut current = live.lock().unwrap();
+                if current.config.network_scope != config.network_scope
+                    || current.config.enabled != config.enabled
+                {
+                    ledger.stop_responding(None, wire::now());
+                }
+                current.config = config.clone();
+                current.recording = known.then_some(!pids.is_empty());
             }
             let mut desired = HashMap::new();
             for p in &config.peers {
@@ -384,14 +389,9 @@ fn serve(
                     (stop, handle)
                 });
             }
-            let observation = audio::recording_pids();
-            let known = observation.is_ok();
-            let pids = observation.as_ref().cloned().unwrap_or_default();
-            live.lock().unwrap().recording = known.then_some(config.enabled && !pids.is_empty());
             let mut replies = vec![];
-            while let Ok((p, u, wifi, reply)) = rx.try_recv() {
-                if accepts_update(&config, &p, wifi) {
-                    ledger.accept(u, p.id(), p.remote_role().into(), p.key, wire::now());
+            while let Ok((key, update, wifi, reply)) = rx.try_recv() {
+                if apply_update(&ledger, &config, key, update, wifi, wire::now()) {
                     replies.push(reply);
                 } else {
                     let _ = reply.send("paused".into());
@@ -502,13 +502,31 @@ fn restore_ledger(
     ledger.restore(saved.snapshot, now);
 }
 
-fn accepts_update(config: &store::Config, peer: &store::Peer, wifi: bool) -> bool {
-    config.enabled
-        && (config.network_scope == "lan" || wifi)
-        && config
-            .peers
-            .iter()
-            .any(|p| p.key == peer.key && p.pending_until.is_none())
+fn apply_update(
+    ledger: &DemandLedger,
+    config: &store::Config,
+    key: Vec<u8>,
+    update: PeerUpdate,
+    wifi: bool,
+    now: i64,
+) -> bool {
+    let Some(peer) = config
+        .peers
+        .iter()
+        .find(|p| p.key == key && p.pending_until.is_none())
+    else {
+        return false;
+    };
+    let responding = config.allows_coordination(wifi);
+    ledger.accept(
+        update,
+        peer.id(),
+        peer.remote_role().into(),
+        key,
+        now,
+        responding,
+    );
+    responding
 }
 
 #[cfg(test)]
@@ -580,16 +598,41 @@ mod tests {
             speaker_shared: false,
             direct_audio_port: None,
         };
+        let ledger = DemandLedger::new();
         let mut c = store::Config::default();
+        let deliver = |config: &store::Config, wifi, revision| {
+            let update = shenglin_core::sign_update(
+                "responder".into(),
+                revision,
+                true,
+                true,
+                120,
+                None,
+                p.key.clone(),
+            );
+            apply_update(&ledger, config, p.key.clone(), update, wifi, 100)
+        };
+        assert!(!deliver(&c, true, 1));
+        assert!(ledger.snapshot().records.is_empty());
         c.peers.push(p.clone());
-        assert!(accepts_update(&c, &p, false));
-        c.peers.clear();
-        assert!(!accepts_update(&c, &p, true));
-        c.peers.push(p.clone());
+        c.peers[0].pending_until = Some(130);
+        assert!(!deliver(&c, true, 2));
+        assert!(ledger.snapshot().records.is_empty());
+        c.peers[0].pending_until = None;
+        assert!(deliver(&c, false, 3));
+        assert_eq!(ledger.active_count(100), 1);
         c.network_scope = "wifi".into();
-        assert!(!accepts_update(&c, &p, false));
-        assert!(accepts_update(&c, &p, true));
+        assert!(!deliver(&c, false, 4));
+        assert!(deliver(&c, true, 4));
+        assert_eq!(ledger.active_count(100), 0);
+        assert!(deliver(&c, true, 5));
+        assert_eq!(ledger.active_count(100), 1);
         c.enabled = false;
-        assert!(!accepts_update(&c, &p, true));
+        assert!(!deliver(&c, true, 6));
+        c.enabled = true;
+        assert!(deliver(&c, true, 6));
+        assert_eq!(ledger.active_count(100), 0);
+        assert!(deliver(&c, true, 7));
+        assert_eq!(ledger.active_count(100), 1);
     }
 }

@@ -1,6 +1,6 @@
 use crate::{
     network::Network,
-    store::{atomic, Peer, Store},
+    store::{atomic, Config, Peer, Store},
     wire::*,
 };
 use anyhow::{ensure, Result};
@@ -22,6 +22,7 @@ use std::{
 
 #[derive(Default)]
 pub struct Live {
+    pub config: Arc<Config>,
     pub recording: Option<bool>,
     sequence_path: PathBuf,
     revision: u64,
@@ -31,7 +32,7 @@ pub struct Live {
     pub speaker: Option<String>,
 }
 impl Live {
-    pub fn load(store: &Store) -> Result<Self> {
+    pub fn load(store: &Store, config: Config) -> Result<Self> {
         let path = store.0.join("sequence.json");
         let revision = match std::fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes)?,
@@ -39,6 +40,7 @@ impl Live {
             Err(e) => return Err(e.into()),
         };
         Ok(Self {
+            config: Arc::new(config),
             sequence_path: path,
             revision,
             reserved: revision,
@@ -60,7 +62,7 @@ impl Live {
     }
 }
 
-pub type UpdateRequest = (Peer, PeerUpdate, bool, Sender<String>);
+pub type UpdateRequest = (Vec<u8>, PeerUpdate, bool, Sender<String>);
 
 fn handshake(s: &mut TcpStream, session: &StateSession, stop: &AtomicBool) -> Result<bool> {
     setup(s)?;
@@ -110,18 +112,11 @@ fn connected(
         let mut sent_state = None;
         let connected_at = Instant::now();
         let elapsed_ms = || connected_at.elapsed().as_millis() as i64;
-        let mut config = store.load()?;
-        let mut refreshed = Instant::now();
         while !stop.load(Ordering::Relaxed) {
-            if refreshed.elapsed() >= Duration::from_millis(500) {
-                config = store.load()?;
-                refreshed = Instant::now();
-            }
-            let allowed = config.enabled && (config.network_scope == "lan" || wifi);
             let mut current = live.lock().unwrap();
-            let state = if allowed {
+            let config = current.config.clone();
+            let state = if config.allows_coordination(wifi) {
                 LocalActivity::Monitoring {
-                    enabled: true,
                     recording: current.recording,
                 }
             } else {
@@ -164,13 +159,9 @@ fn connected(
                             })?;
                         }
                         StateEvent::Update { update: u } => {
-                            let response = if allowed {
-                                let (tx, rx) = std::sync::mpsc::channel();
-                                events.send((p.clone(), u.clone(), wifi, tx))?;
-                                rx.recv_timeout(Duration::from_secs(2))?
-                            } else {
-                                "paused".into()
-                            };
+                            let (tx, rx) = std::sync::mpsc::channel();
+                            events.send((p.key.clone(), u.clone(), wifi, tx))?;
+                            let response = rx.recv_timeout(Duration::from_secs(2))?;
                             let ack = sign_ack(
                                 p.role.clone(),
                                 u.revision,

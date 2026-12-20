@@ -52,6 +52,10 @@ pub struct Config {
     pub peers: Vec<Peer>,
 }
 impl Config {
+    pub fn allows_coordination(&self, wifi: bool) -> bool {
+        self.enabled && (self.network_scope == "lan" || wifi)
+    }
+
     // Ports are addresses, not grants. Only shared sources and authorized speakers
     // get workers, regardless of whether the route is LAN or direct.
     fn assign_audio_ports(&mut self) -> Result<()> {

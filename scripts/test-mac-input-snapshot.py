@@ -8,7 +8,7 @@ root = Path(__file__).resolve().parents[1]
 model = (root / 'MacGUI/AppModel.swift').read_text()
 activity = (root / 'Mac/InputActivity.swift').read_text()
 props = model[model.index('    var inputCount:'):model.index('    var localInputActive:')]
-props = props.replace('private var needsQuiet', 'var needsQuiet').replace('private var inputKnown', 'var inputKnown')
+props = props.replace('private var recording', 'var recording')
 observation = activity[activity.index('enum InputObservation'):activity.index('final class InputActivity')]
 unavailable = activity[activity.index('    private func unavailable'):activity.index('    func poll()')]
 unavailable = unavailable.replace('private func unavailable', 'func unavailable')
@@ -46,21 +46,21 @@ func sourceIdentities(pid: Int32) -> Set<String> { ["reader"] }
 @main struct Check {
  @MainActor static func main() async {
   let model = Model()
-  assert(model.needsQuiet && model.inputKnown && model.outputInputKnown)
+  assert(model.recording == true && model.outputInputKnown)
   model.input?.unavailable("Core Audio 输入状态查询失败")
   // The timer publishes immediately after poll, before the queued UI callback runs.
   assert(model.inputState.error == nil)
-  assert(!model.needsQuiet && !model.inputKnown && !model.outputInputKnown)
+  assert(model.recording == nil && !model.outputInputKnown)
   await Task.yield()
-  assert(!model.inputKnown && !model.outputInputKnown)
+  assert(model.recording == nil && !model.outputInputKnown)
   // A successful idle observation must likewise ignore the stale UI error.
   model.input?.lastObservation = .active(0,false)
   assert(model.inputState.error != nil)
-  assert(!model.needsQuiet && model.inputKnown && model.outputInputKnown)
+  assert(model.recording == false && model.outputInputKnown)
   model.input?.participatingPIDs = [42]
   model.input?.protectedPIDs = [42]
   model.input?.lastObservation = .active(1,true)
-  assert(model.needsQuiet && model.inputKnown && model.outputInputKnown)
+  assert(model.recording == true && model.outputInputKnown)
   print("Mac 输入快照一致性通过：未知查询不发布已知 idle，恢复不受滞后 UI 状态影响。")
  }
 }

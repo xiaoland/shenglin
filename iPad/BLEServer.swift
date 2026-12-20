@@ -58,8 +58,10 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     @Published private(set) var status = LocalizedStatus("Starting")
     @Published private(set) var startupIssue: LocalizedStatus?
     @Published private(set) var bluetoothIssue: LocalizedStatus?
-    var isPaired: Bool { !pairedPeers.isEmpty }
-    var pairedCount: Int { pairedPeers.count }
+    private var sessions = [DeviceSession]()
+    private var paired: [DeviceSession] { sessions.filter { !$0.pending } }
+    var isPaired: Bool { !pairedPeerDisplays.isEmpty }
+    var pairedCount: Int { pairedPeerDisplays.count }
     @Published private(set) var peerRemovalError: String?
     @Published private(set) var pairedPeerDisplays = [PairedPeerDisplay]()
     @Published private(set) var pairingPhase = PairingPhase.idle
@@ -74,24 +76,20 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     @Published private(set) var networkScope = NetworkScope(rawValue: UserDefaults.standard.string(forKey: "networkScope") ?? "") ?? .wifi
     @Published private(set) var spaceMode = SpaceMode(rawValue: UserDefaults.standard.string(forKey: "spaceMode") ?? "") ?? .nearbyOrWiFi
     private struct BLESession {
-        let key: Data
+        let device: DeviceSession
         let evidence: PeerLinkProof
         var ack: Data?
-        var verifiedKey: Data? { evidence.verified ? key : nil }
+        var verified: DeviceSession? { evidence.verified ? device : nil }
     }
     private var bleSessions = [UUID: BLESession]()
     private var wifiVerified: Bool { pairedPeerDisplays.contains(where: \.lan) }
     @Published private(set) var wifiIssue: String?
-    var spaceAllowed: Bool { !spaceGates.isEmpty }
+    var spaceAllowed: Bool { sessions.contains(where: \.allowed) }
     var spaceStatus: String {
-        let summary = L("Verified via Bluetooth: %@ · LAN: %@ · %@", pairedPeerDisplays.filter(\.ble).count, wifiVerified ? L("Authenticated") : L("Unverified"), !enabled ? L("Paused") : L("Devices in range: %@", spaceGates.count))
+        let summary = L("Verified via Bluetooth: %@ · LAN: %@ · %@", pairedPeerDisplays.filter(\.ble).count, wifiVerified ? L("Authenticated") : L("Unverified"), !enabled ? L("Paused") : L("Devices in range: %@", sessions.filter(\.allowed).count))
         return wifiIssue.map { L("%@ · LAN error: %@", summary, $0) } ?? summary
     }
     private var manager: CBPeripheralManager?
-    private var controlLinks = [String: DirectCoordination]()
-    private var wifiPeers = [String: WiFiPeer]()
-    private var wifiIssues = [String: String]()
-    private var spaceGates = [String: SpaceGate]()
     private var stateAckCharacteristic: CBMutableCharacteristic?
     private var peerStateCharacteristic: CBMutableCharacteristic?
     private var pairResponseCharacteristic: CBMutableCharacteristic?
@@ -101,18 +99,16 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     private var pairRegistration = ServiceRegistration.absent
     private var advertisingPending = false
     private var subscribed = Set<UUID>()
-    private var pairedPeers = [PairedPeer]()
     private var readSnapshots = [UUID: [CBUUID: Data]]()
     private var pendingBLE: PairingStore.Pending?
-    var pairingPendingActivation: Bool { pendingBLE != nil || !pendingWiFiPeers.isEmpty }
-    private var pendingWiFiPeers = [PairedPeer]()
+    var pairingPendingActivation: Bool { pendingBLE != nil || sessions.contains(where: \.pending) }
     private var wifiPairing: WiFiPairing?
     private var pairing: (responder: PairingResponder, central: UUID, name: String)?
     private var pairingDeadline: Date?
     private var pairAttempts = 0
     private var pairingTimer: Timer?
     private var volume: VolumeCoordinator?
-    @StoredPeerDemands(.standard) private var peerLedger
+    private let peerLedger = PeerDemandLedger(.standard)
     private var localRevision = UserDefaults.standard.string(forKey: "localPeerRevisionV3").flatMap(UInt64.init) ?? 0
     private var peerTimer: Timer?
 
@@ -143,21 +139,20 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         }
         UserDefaults.standard.set(deviceName, forKey: "deviceName")
         do {
-            let peers = try PairingStore.peers()
-            pairedPeers = peers
+            let saved = try PairingStore.Restored()
+            pendingBLE = saved.ble
+            for peer in saved.peers { startPeer(peer) }
+            for peer in saved.wifi { startPeer(peer, activation: .waitingForLink) }
+            if let issue = saved.issue { pairingStatus = L("Pending pairing unavailable: %@", issue) }
             refreshDisplays()
-            microphone.update(peers: peers)
-            speaker.update(peers: peers)
-            do { pendingBLE = try PairingStore.pending() }
-            catch { pairingStatus = L("Pending pairing unavailable: %@", error.localizedDescription) }
+            microphone.update(peers: saved.peers)
+            speaker.update(peers: saved.peers)
             volume = VolumeCoordinator()
             status = volume == nil ? LocalizedStatus("Media volume control is incompatible with this system") : LocalizedStatus("Waiting for Bluetooth")
             if volume == nil { startupIssue = status }
             note("BLUETOOTH_AUTHORIZATION \(CBPeripheralManager.authorization.rawValue)")
             manager = CBPeripheralManager(delegate: self, queue: .main,
                                           options: [CBPeripheralManagerOptionRestoreIdentifierKey: "ShenglinPeripheral"])
-            pendingWiFiPeers = try PairingStore.pendingWiFi()
-            startWiFi()
             note("BLUETOOTH_MANAGER_CREATED")
             peerTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
                 Task { @MainActor [weak self] in
@@ -177,21 +172,18 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     func setMicrophoneEnabled(_ value: Bool) { microphone.setEnabled(value) }
 
     func change(_ setting: PairingStore.Setting, for id: String) {
-        guard let peer = pairedPeers.first(where: { sourceID(for: $0.key) == id }) else { return }
+        guard let session = paired.first(where: { $0.id == id }) else { return }
         do {
-            let saved = try PairingStore.change(setting, for: peer.key)
-            pairedPeers = saved.peers
-            switch setting {
-            case .remoteDucking(let allowed): controlLinks[id]?.receiving = allowed
-            case .share(let kind, _):
-                (kind == .microphone ? microphone : speaker).update(peers: pairedPeers)
+            try session.change(setting)
+            if case .share(let kind, _) = setting {
+                (kind == .microphone ? microphone : speaker).update(peers: paired.map(\.peer))
             }
             refreshDisplays()
             peerRemovalError = nil
         } catch {
             let message = error.localizedDescription
             peerRemovalError = switch setting {
-            case .remoteDucking: L("Could not save device settings. %@", message)
+            case .name, .remoteDucking: L("Could not save device settings. %@", message)
             case .share(.microphone, _): L("Could not save microphone access: %@", message)
             case .share(.speaker, _): L("Could not save speaker access. %@", message)
             }
@@ -211,15 +203,14 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     }
 
     func setEnabled(_ value: Bool) {
+        guard enabled != value else { return }
         enabled = value
         UserDefaults.standard.set(value, forKey: "listeningEnabled")
-        publishWiFiState()
+        refreshSpace(reset: true)
         if value {
-            refreshSpace()
             guard manager?.state == .poweredOn else { return }
             publishService()
         } else {
-            publishLocalState()
             rejectPairing()
             pairingStatus = L("Pairing stopped")
             manager?.stopAdvertising()
@@ -233,7 +224,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             subscribed.removeAll()
             bleSessions.removeAll()
             readSnapshots.removeAll()
-            refreshSpace()
+            refreshDisplays()
             let change = peerLedger.stopResponding(at: Int64(Date().timeIntervalSince1970))
             _ = volume?.release(manual: change == .ended(manual: true))
             status = LocalizedStatus("Listening stopped")
@@ -241,13 +232,15 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     }
 
     func setNetworkScope(_ scope: NetworkScope) {
+        guard networkScope != scope else { return }
         networkScope = scope
         UserDefaults.standard.set(scope.rawValue, forKey: "networkScope")
-        for peer in wifiPeers.values { peer.setNetworkScope(scope) }
+        for session in sessions { session.lan?.setNetworkScope(scope) }
         refreshSpace(reset: true)
     }
 
     func setSpaceMode(_ mode: SpaceMode) {
+        guard spaceMode != mode else { return }
         spaceMode = mode
         UserDefaults.standard.set(mode.rawValue, forKey: "spaceMode")
         refreshSpace(reset: true)
@@ -261,19 +254,12 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             bleSessions[id]?.ack = nil
             if !subscribed.contains(id) { bleSessions[id] = nil }
         }
-        var next = [String: SpaceGate]()
-        for peer in pairedPeers where enabled {
-            let source = sourceID(for: peer.key)
-            var gate = reset ? SpaceGate() : spaceGates[source] ?? SpaceGate()
-            let ble = bleSessions.values.contains { $0.verifiedKey == peer.key }
-            if gate.allows(spaceMode, ble: ble, wifi: wifiPeers[source]?.inScope == true, at: now) { next[source] = gate }
-        }
-        let removed = spaceGates.keys.filter { next[$0] == nil }
-        let changed = !removed.isEmpty || next.count != spaceGates.count
-        spaceGates = next
-        for source in removed where enabled {
-            let change = peerLedger.stopResponding(to: source, at: now)
-            if case let .ended(manual) = change { _ = volume?.release(manual: manual) }
+        var changed = false
+        for device in paired {
+            let ble = bleSessions.values.contains { $0.verified === device }
+            guard device.refreshSpace(enabled ? spaceMode : nil, ble: ble, reset: reset, at: now) else { continue }
+            changed = true
+            if enabled && !device.allowed { releaseDemand(device.id) }
         }
         refreshDisplays()
         if changed || reset {
@@ -283,13 +269,15 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     }
 
     private func refreshDisplays() {
-        let displays = pairedPeers.map { peer in
-            let source = sourceID(for: peer.key)
-            let ble = bleSessions.values.contains { $0.verifiedKey == peer.key }
-            let wifi = wifiPeers[source]?.verified == true
-            let control = controlLinks[source]?.status ?? .unconfigured
+        let issue = sessions.compactMap(\.lanIssue).min()
+        if wifiIssue != issue { wifiIssue = issue }
+        let displays = paired.map { device in
+            let peer = device.peer
+            let ble = bleSessions.values.contains { $0.verified === device }
+            let wifi = device.lan?.verified == true
+            let control = device.control?.status ?? .unconfigured
             let direct = control.connected
-            let nearby = spaceGates[source] != nil
+            let nearby = device.allowed
             let receives = peer.remoteDucking == true
             let connected = ble || wifi || direct
             let route = ble ? L("Bluetooth") : wifi ? L("LAN") : direct ? L("Direct") : L("Waiting to connect")
@@ -300,7 +288,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
                 activity = control.activity(receiving: receives)
             } else if spaceMode.requiresBluetooth && !ble { activity = L("Waiting for Bluetooth") }
             else { activity = L("Waiting for proximity") }
-            return PairedPeerDisplay(id: source, name: peer.name,
+            return PairedPeerDisplay(id: device.id, name: peer.name,
                 link: "\(peer.platform.displayName) · \(route)", space: activity,
                 ble: ble, lan: wifi, allowsCoordination: nearby || (enabled && direct && (receives || control.peerAccepts)),
                 microphoneShared: peer.microphoneShared == true, speakerShared: peer.speakerShared == true,
@@ -311,17 +299,16 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     }
 
     func removePeer(_ id: String) {
-        guard let peer = pairedPeers.first(where: { sourceID(for: $0.key) == id }) else { return }
+        guard let session = paired.first(where: { $0.id == id }) else { return }
         do {
             // Persist first: a Keychain error must leave the live relationship intact.
-            let remaining = try PairingStore.removePeer(peer.key)
-            pairedPeers = remaining
+            let remaining = try PairingStore.removePeer(session.peer.key)
+            sessions.removeAll { $0 === session }
             microphone.update(peers: remaining)
             speaker.update(peers: remaining)
-            controlLinks.removeValue(forKey: id)?.stop()
-            wifiPeers.removeValue(forKey: id)?.stop()
-            wifiIssues.removeValue(forKey: id)
-            for (central, session) in bleSessions where session.key == peer.key {
+            session.stop()
+            releaseDemand(id)
+            for (central, proof) in bleSessions where proof.device === session {
                 bleSessions.removeValue(forKey: central)
                 readSnapshots.removeValue(forKey: central)
             }
@@ -365,10 +352,9 @@ struct PairedPeerDisplay: Identifiable, Equatable {
 
     private func stageWiFi(_ peer: PairedPeer) throws {
         try PairingStore.stageWiFi(peer)
-        pendingWiFiPeers = try PairingStore.pendingWiFi()
+        startPeer(peer, activation: .waitingForLink)
         pairingPhase = .idle
         pairingStatus = L("Code verified. Waiting for the new device to connect.")
-        startWiFi()
     }
 
     private func expirePendingPairs() {
@@ -376,24 +362,16 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             self.pendingBLE = nil
             pairingStatus = L("Pairing verification timed out. Add the device again.")
         }
-        guard !pendingWiFiPeers.isEmpty else { return }
+        guard sessions.contains(where: \.pending) else { return }
         do {
-            let active = try PairingStore.pendingWiFi()
-            let keys = Set(active.map(\.key))
-            for peer in pendingWiFiPeers where !keys.contains(peer.key) && !pairedPeers.contains(where: { $0.key == peer.key }) {
-                let source = sourceID(for: peer.key)
-                wifiPeers.removeValue(forKey: source)?.stop()
-                wifiIssues.removeValue(forKey: source)
-            }
-            if active.count != pendingWiFiPeers.count {
-                pendingWiFiPeers = active
+            let keys = Set(try PairingStore.pendingWiFi().map(\.key))
+            for device in sessions where device.pending && !keys.contains(device.peer.key) {
+                sessions.removeAll { $0 === device }
+                device.stop()
+                refreshDisplays()
                 pairingStatus = L("Pairing verification timed out. Add the device again.")
             }
         } catch { pairingStatus = L("Could not check pending pairing: %@", error.localizedDescription) }
-    }
-
-    private func localRole(for key: Data) -> PeerRole {
-        (pairedPeers + pendingWiFiPeers).first(where: { $0.key == key })?.localRole ?? .responder
     }
 
     func beginPairing() {
@@ -568,7 +546,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
                 snapshot = bleSessions[central]?.ack ?? Data()
             case Self.peerStateID:
                 expirePeerRequests()
-                snapshot = bleSessions[central]?.verifiedKey.flatMap { currentLocalState(key: $0) } ?? Data()
+                snapshot = bleSessions[central]?.verified.map { makeLocalState($0).wire } ?? Data()
             case Self.pairInfoID:
                 snapshot = PairingFrame(kind: .info, session: Data(),
                     name: deviceName, pairingMode: pairingMode && (pairingDeadline.map { $0 > Date() } ?? false)).wire
@@ -686,25 +664,25 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         let now = Int64(Date().timeIntervalSince1970)
         let central = request.central.identifier
         let previous = bleSessions[central]
-        func verify(_ key: Data, _ remote: PeerRole) -> BLESession? {
-            let evidence = previous.flatMap { $0.key == key ? $0.evidence : nil } ?? PeerLinkProof()
-            guard evidence.accept(update, key: key, remoteOrigin: remote.rawValue, now: now) else { return nil }
-            return BLESession(key: key, evidence: evidence)
+        func verify(_ key: Data, _ remote: PeerRole) -> PeerLinkProof? {
+            let evidence = previous.flatMap { $0.device.peer.key == key ? $0.evidence : nil } ?? PeerLinkProof()
+            return evidence.accept(update, key: key, remoteOrigin: remote.rawValue, now: now) ? evidence : nil
         }
         let proof: BLESession
-        if let pendingKey = pendingBLE?.key, let pending = verify(pendingKey, .initiator) {
+        if let key = pendingBLE?.key, let evidence = verify(key, .initiator) {
             do {
-                pairedPeers = try PairingStore.promotePending(pendingKey)
+                let device = startPeer(try PairingStore.promotePending(key))
                 pendingBLE = nil
-                startWiFi()
                 pairingStatus = L("Paired. Device added.")
-                proof = pending
+                proof = BLESession(device: device, evidence: evidence)
             } catch {
                 peripheral.respond(to: request, withResult: .unlikelyError)
                 pairingStatus = L("Could not activate new pairing: %@", error.localizedDescription)
                 return
             }
-        } else if let matched = pairedPeers.lazy.compactMap({ verify($0.key, $0.localRole.remote) }).first {
+        } else if let matched = paired.lazy.compactMap({ device in
+            verify(device.peer.key, device.peer.localRole.remote).map { BLESession(device: device, evidence: $0) }
+        }).first {
             proof = matched
         } else {
             peripheral.respond(to: request, withResult: .unlikelyError)
@@ -716,25 +694,24 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         }
         bleSessions[central] = proof
         refreshSpace()
-        let authenticatedKey = proof.key
-        let (result, target) = processPeerUpdate(update, key: authenticatedKey, now: now)
-        bleSessions[central]?.ack = PeerStateAck(origin: localRole(for: authenticatedKey).rawValue, revision: update.revision,
-            quiet: update.quiet, result: result, targetMilli: target, key: authenticatedKey).wire
+        let peer = proof.device.peer
+        let (result, target) = processPeerUpdate(update, from: proof.device, now: now)
+        bleSessions[central]?.ack = PeerStateAck(origin: peer.localRole.rawValue, revision: update.revision,
+            quiet: update.quiet, result: result, targetMilli: target, key: peer.key).wire
         peripheral.respond(to: request, withResult: .success)
         publishAck(to: central)
         publishLocalState()
     }
 
-    private func processPeerUpdate(_ update: PeerQuietUpdate, key: Data, now: Int64, direct: Bool = false) -> (String, Int64?) {
-        let id = sourceID(for: key)
-        let source = direct ? DirectCoordination.source(id) : id
+    private func processPeerUpdate(_ update: PeerQuietUpdate, from device: DeviceSession,
+                                   now: Int64, via path: DeviceSession.Path = .nearby) -> (String, Int64?) {
+        observeManualTakeover(at: now)
+        let (refusal, change) = device.receive(update, via: path, enabled: enabled, at: now, ledger: peerLedger)
         let result: String
-        if !enabled { result = "paused" }
-        else if !direct && spaceGates[id] == nil { result = "outsideSpace" }
-        else {
-            observeManualTakeover(at: now)
-            let change = peerLedger.accept(update, from: source, expectedOrigin: localRole(for: key).remote.rawValue,
-                                           key: key, at: now)
+        if let refusal {
+            if case let .ended(manual) = change.transition { _ = coordinateOutput(at: now, manualAtEnd: manual) }
+            result = refusal.rawValue
+        } else {
             if change.accepted, let target = update.targetMilli {
                 UserDefaults.standard.set(Double(target) / 1000, forKey: "targetVolume")
             }
@@ -745,23 +722,18 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         return (result, Int64((target * 1000).rounded()))
     }
 
-    private func currentLocalState(key: Data) -> Data? { makeLocalState(key: key).wire }
+    // Our own capture cannot prove that other apps are idle.
+    private var recording: Bool? { microphone.running ? nil : sampleRecording() }
 
-    private func makeLocalState(key: Data) -> PeerQuietUpdate {
-        // The system exposes no recording owner, so our capture cannot prove another app is idle.
-        let recording = microphone.running ? nil : sampleRecording()
-        return signLocalState(key: key, recording: recording, allowed: spaceGates[sourceID(for: key)] != nil)
+    private func makeLocalState(_ device: DeviceSession) -> PeerQuietUpdate {
+        device.state(.monitoring(recording: recording), revision: nextRevision())
     }
 
-    private func signLocalState(key: Data, recording: Bool?, allowed: Bool) -> PeerQuietUpdate {
-        let now = Int64(Date().timeIntervalSince1970)
+    private func nextRevision() -> UInt64 {
         let clock = UInt64(Date().timeIntervalSince1970 * 1000)
         localRevision = max(clock, localRevision &+ 1)
         UserDefaults.standard.set(String(localRevision), forKey: "localPeerRevisionV3")
-        let activity: LocalActivity = enabled
-            ? .monitoring(enabled: allowed, recording: recording) : .released
-        return localUpdate(origin: localRole(for: key).rawValue, revision: localRevision,
-                           activity: activity, now: now, targetMilli: nil, key: key)
+        return localRevision
     }
 
     private func sampleRecording() -> Bool? {
@@ -774,65 +746,58 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         return recording
     }
 
-    private func startWiFi() {
-        startPairedLinks()
-        for record in pairedPeers + pendingWiFiPeers {
-            let peerKey = record.key
-            let source = sourceID(for: peerKey)
-            guard wifiPeers[source] == nil else { continue }
-            let peer = WiFiPeer(role: record.localRole,
-                                listens: record.transport == .wifiDirect && record.localRole == .initiator,
-                                key: peerKey, localUpdate: { [unowned self] in
-                self.makeLocalState(key: peerKey)
-            }, localName: { [unowned self] in self.deviceName },
-            receiveName: { [unowned self] name in
-                guard let index = self.pairedPeers.firstIndex(where: { $0.key == peerKey }),
-                      self.pairedPeers[index].name != name else { return }
+    @discardableResult private func startPeer(_ peer: PairedPeer, activation: DeviceSession.Activation = .active) -> DeviceSession {
+        if let existing = sessions.first(where: { $0.peer.key == peer.key }) { return existing }
+        let device = DeviceSession(peer, activation: activation)
+        sessions.append(device)
+        if !device.pending { configureDirect(device) }
+        device.lan = WiFiPeer(role: peer.localRole, listens: peer.transport == .wifiDirect && peer.localRole == .initiator,
+            key: peer.key, localUpdate: { [unowned self, unowned device] in makeLocalState(device) },
+            localName: { [unowned self] in deviceName },
+            receiveName: { [unowned self, unowned device] name in
+                guard !device.pending, device.peer.name != name else { return }
                 do {
-                    try PairingStore.updateName(peerKey, name: name)
-                    self.pairedPeers[index].name = name
-                    self.refreshDisplays()
-                } catch { self.pairingStatus = L("Could not save device name: %@", error.localizedDescription) }
-            }, receiveUpdate: { [unowned self] update in
-                guard self.pairedPeers.contains(where: { $0.key == peerKey }) else { return ("stalePairing", nil) }
-                return self.processPeerUpdate(update, key: peerKey, now: Int64(Date().timeIntervalSince1970))
-            }, verifiedChanged: { [unowned self] verified in
-                if verified, self.pendingWiFiPeers.contains(where: { $0.key == peerKey }) {
+                    try device.change(.name(name))
+                    refreshDisplays()
+                } catch { pairingStatus = L("Could not save device name: %@", error.localizedDescription) }
+            }, receiveUpdate: { [unowned self, unowned device] update in
+                guard !device.pending else { return ("stalePairing", nil) }
+                return processPeerUpdate(update, from: device, now: Int64(Date().timeIntervalSince1970))
+            }, verifiedChanged: { [weak self, weak device] verified in
+                guard let self, let device, sessions.contains(where: { $0 === device }) else { return }
+                if verified && device.pending {
                     do {
-                        self.pairedPeers = try PairingStore.promoteWiFi(peerKey)
-                        self.startPairedLinks()
-                        self.pendingWiFiPeers.removeAll { $0.key == peerKey }
-                        self.pairingStatus = L("Paired. Device added.")
-                    } catch { self.pairingStatus = L("Could not activate new pairing: %@", error.localizedDescription); return }
+                        device.activate(try PairingStore.promoteWiFi(peer.key))
+                        configureDirect(device)
+                        pairingStatus = L("Paired. Device added.")
+                    } catch { pairingStatus = L("Could not activate new pairing: %@", error.localizedDescription) }
                 }
-                self.refreshSpace()
-            }, networkScope: networkScope, onIssue: { [unowned self] issue in
-                self.wifiIssues[source] = issue
-                self.wifiIssue = self.wifiIssues.values.sorted().first
+                refreshSpace()
+            }, networkScope: networkScope, onIssue: { [weak self, weak device] issue in
+                device?.lanIssue = issue
+                self?.refreshDisplays()
             })
-            wifiPeers[source] = peer
-            peer.start()
-        }
+        device.lan?.start()
+        return device
     }
 
     private func publishWiFiState() {
-        for peer in wifiPeers.values { peer.sendCurrentState() }
+        for device in sessions { device.lan?.sendCurrentState() }
     }
 
     private func publishLocalState() {
         guard let manager, let characteristic = peerStateCharacteristic else { return }
         for central in characteristic.subscribedCentrals ?? [] {
-            guard let key = bleSessions[central.identifier]?.verifiedKey,
-                  let data = currentLocalState(key: key) else { continue }
-            _ = manager.updateValue(data, for: characteristic, onSubscribedCentrals: [central])
+            guard let device = bleSessions[central.identifier]?.verified else { continue }
+            _ = manager.updateValue(makeLocalState(device).wire, for: characteristic, onSubscribedCentrals: [central])
         }
     }
 
     private func receivePeerAck(_ request: CBATTRequest, peripheral: CBPeripheralManager) {
-        guard let key = bleSessions[request.central.identifier]?.verifiedKey,
+        guard let peer = bleSessions[request.central.identifier]?.verified?.peer,
               let data = request.value, data.count <= 512,
               let ack = try? PeerStateAck(wire: data),
-              ack.valid(key: key, expectedOrigin: localRole(for: key).remote.rawValue) else {
+              ack.valid(key: peer.key, expectedOrigin: peer.localRole.remote.rawValue) else {
             peripheral.respond(to: request, withResult: .unlikelyError)
             return
         }
@@ -933,36 +898,22 @@ struct PairedPeerDisplay: Identifiable, Equatable {
 }
 
 extension BLEServer {
-    private func clearRemoteDemand(_ id: String) {
-        let source = DirectCoordination.source(id)
-        guard peerLedger.records[source]?.validUntil != nil else { return }
+    private func releaseDemand(_ source: String) {
         let now = Int64(Date().timeIntervalSince1970)
         let change = peerLedger.stopResponding(to: source, at: now)
         if case let .ended(manual) = change { _ = coordinateOutput(at: now, manualAtEnd: manual) }
     }
 
-    private func startPairedLinks() {
-        for peer in pairedPeers where peer.platform == .mac {
-            let id = sourceID(for: peer.key)
-            if controlLinks[id] == nil { configureDirect(peer, id: id) }
-        }
-    }
-
-    private func configureDirect(_ peer: PairedPeer, id: String) {
-        let link = DirectCoordination(peer: peer, audioPort: { [unowned self] in
-            guard let current = pairedPeers.first(where: { $0.key == peer.key }),
-                  current.microphoneShared == true || current.speakerShared == true else { return nil }
-            return current.directAudioPort
-        }, enabled: { [unowned self] in enabled },
-            request: { [unowned self] in
-                let recording = microphone.running ? nil : sampleRecording()
-                guard recording != false else { return nil }
-                return signLocalState(key: peer.key, recording: recording, allowed: true)
-            }, incoming: { [unowned self] request in
-                guard let request else { clearRemoteDemand(id); return }
-                _ = processPeerUpdate(request, key: peer.key, now: Int64(Date().timeIntervalSince1970), direct: true)
+    private func configureDirect(_ device: DeviceSession) {
+        guard device.peer.platform == .mac else { return }
+        device.control = DirectCoordination(peer: { [unowned device] in device.peer },
+            enabled: { [unowned self] in enabled },
+            request: { [unowned self, unowned device] in
+                device.directRequest(recording: recording, revision: nextRevision())
+            }, incoming: { [unowned self, unowned device] request in
+                guard let request else { releaseDemand(DirectCoordination.source(device.id)); return }
+                _ = processPeerUpdate(request, from: device, now: Int64(Date().timeIntervalSince1970), via: .direct)
             }, changed: { [weak self] in self?.refreshDisplays() })
-        controlLinks[id] = link
-        link.start()
+        device.control?.start()
     }
 }

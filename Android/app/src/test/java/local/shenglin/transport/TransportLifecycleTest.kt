@@ -27,6 +27,7 @@ class TransportLifecycleTest {
     @Test fun pendingPairExpiresAtItsOriginalDeadline() {
         val deadline = 1_000_000L
         assertFalse(pendingExpired(deadline, deadline - 1))
+        assertFalse(pendingExpired(null, deadline))
         assertTrue(pendingExpired(deadline, deadline))
         assertTrue(pendingExpired(deadline, deadline + 1))
     }
@@ -114,11 +115,14 @@ class TransportLifecycleTest {
     @Test fun onlyTheVerifiedDeviceCanCompleteOrClearPairing() {
         val verified = PairingState.Verified("peer-a")
         assertSame(verified, verified.at(500))
+        assertSame(verified, verified.expire("peer-b"))
+        assertSame(PairingState.Expired, verified.expire("peer-a"))
         assertSame(verified, verified.activate("peer-b"))
         assertSame(PairingState.Idle, verified.forget("peer-a"))
         val activated = verified.activate("peer-a")
         assertTrue(activated is PairingState.Activated)
         assertSame(activated, activated.at(500))
+        assertSame(activated, activated.expire("peer-a"))
         assertSame(activated, activated.forget("peer-b"))
         assertSame(PairingState.Idle, activated.forget("peer-a"))
     }

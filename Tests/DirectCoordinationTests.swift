@@ -28,6 +28,66 @@ final class DirectCoordinationTests: XCTestCase {
         XCTAssertEqual(SpaceMode(rawValue: "nearbyAndWiFi"), .nearbyAndWiFi)
     }
 
+    @MainActor func testProvisionalPairingCannotRespondAndLossPublishesKnownRelease() throws {
+        let key = Data(repeating: 2, count: 32)
+        let peer = try PairedPeer(key: key, name: "iPad", platform: .ipad, localRole: .initiator)
+        let device = DeviceSession(peer, activation: .waitingForAck(until: .distantFuture))
+        var samples = 0
+        func recording() -> LocalActivity { samples += 1; return .monitoring(recording: nil) }
+        XCTAssertFalse(device.refreshSpace(.bluetoothOnly, ble: true, reset: false, at: 100))
+        XCTAssertTrue(device.state(recording(), revision: 1).known)
+        XCTAssertEqual(samples, 0)
+        let peripheral = UUID()
+        try device.change(.name("Studio"))
+        try device.change(.peripheral(peripheral))
+        XCTAssertEqual(device.peer.name, "Studio")
+        XCTAssertEqual(device.peer.peripheralID, peripheral)
+        XCTAssertThrowsError(try device.change(.remoteDucking(true)))
+        XCTAssertNil(device.peer.remoteDucking)
+        device.activate(device.peer)
+        XCTAssertTrue(device.refreshSpace(.bluetoothOnly, ble: true, reset: false, at: 100))
+        XCTAssertFalse(device.state(recording(), revision: 2).known)
+        XCTAssertFalse(device.refreshSpace(.bluetoothOnly, ble: false, reset: false, at: 119))
+        XCTAssertTrue(device.allowed)
+        XCTAssertTrue(device.refreshSpace(.bluetoothOnly, ble: false, reset: false, at: 120))
+        let release = device.state(recording(), revision: 3, targetMilli: 110)
+        XCTAssertTrue(release.known)
+        XCTAssertFalse(release.quiet)
+        XCTAssertEqual(release.targetMilli, 110)
+        XCTAssertEqual(samples, 1)
+        XCTAssertTrue(device.refreshSpace(.bluetoothOnly, ble: true, reset: false, at: 121))
+        XCTAssertTrue(device.refreshSpace(.networkOnly, ble: true, reset: true, at: 122))
+        XCTAssertFalse(device.allowed)
+    }
+
+    @MainActor func testBlockedSequenceCannotReopenDemandAndDirectLeaseIsIndependent() throws {
+        let key = Data(repeating: 3, count: 32)
+        let peer = try PairedPeer(key: key, name: "Mac", platform: .mac, localRole: .responder)
+        let device = DeviceSession(peer)
+        let ledger = PeerDemandLedger()
+        let update = PeerQuietUpdate(origin: "initiator", revision: 9, quiet: true, validUntil: 120, key: key)
+        func receive(_ path: DeviceSession.Path, enabled: Bool = true) -> (DeviceSession.Refusal?, RustQuietChange) {
+            device.receive(update, via: path, enabled: enabled, at: 100, ledger: ledger)
+        }
+        XCTAssertEqual(receive(.nearby).0, .outsideSpace)
+        XCTAssertTrue(device.refreshSpace(.bluetoothOnly, ble: true, reset: false, at: 100))
+        XCTAssertFalse(receive(.nearby).1.accepted)
+        XCTAssertEqual(ledger.activeCount(at: 100), 0)
+        XCTAssertEqual(receive(.direct).1.transition, .started)
+        XCTAssertTrue(device.refreshSpace(nil, ble: true, reset: false, at: 100))
+        XCTAssertEqual(receive(.nearby, enabled: false).0, .paused)
+        XCTAssertEqual(ledger.activeCount(at: 100), 1)
+        XCTAssertEqual(ledger.stopResponding(to: DirectCoordination.source(device.id), at: 101), .ended(manual: false))
+        var revision: UInt64 = 0
+        func next() -> UInt64 { revision += 1; return revision }
+        XCTAssertNil(device.directRequest(recording: false, revision: next()))
+        XCTAssertEqual(revision, 0)
+        let unknown = try XCTUnwrap(device.directRequest(recording: nil, revision: next()))
+        XCTAssertNil(unknown.targetMilli)
+        XCTAssertFalse(unknown.known)
+        XCTAssertTrue(try XCTUnwrap(device.directRequest(recording: true, revision: next())).quiet)
+    }
+
     func testOldAudioGrantsNeverEnableRemoteDucking() throws {
         var peer = try PairedPeer(key: Data(repeating: 7, count: 32), name: "Mac", platform: .mac, localRole: .responder)
         peer.directAudioPort = 42470
@@ -188,7 +248,7 @@ final class DirectCoordinationTests: XCTestCase {
         pad.audioAddress = try DirectAudioAddress(host: host, controlPort: availablePort())
         pad.discoveredRoute = DeviceRoute(host: host, port: port, audioPort: nil)
         var learned: DeviceRoute?
-        let sender = DirectCoordination(peer: pad, routeChanged: { learned = $0 },
+        let sender = DirectCoordination(peer: { pad }, routeChanged: { learned = $0 },
             enabled: { true }, request: { nil }, incoming: { XCTAssertNil($0) })
         sender.start()
         defer { sender.stop() }
@@ -205,10 +265,10 @@ final class DirectCoordinationTests: XCTestCase {
         var stranger = try PairedPeer(key: Data(repeating: 2, count: 32), name: "iPad", platform: .ipad, localRole: .initiator)
         stranger.audioAddress = try DirectAudioAddress(host: "127.0.0.1", controlPort: mac.directControlPort)
         var learned: DeviceRoute?
-        var advertisedPort: UInt16?
-        let receiver = DirectCoordination(peer: mac, audioPort: { advertisedPort }, enabled: { true },
+        mac.directAudioPort = 42472
+        let receiver = DirectCoordination(peer: { mac }, enabled: { true },
             request: { nil }, incoming: { XCTAssertNil($0) })
-        let wrong = DirectCoordination(peer: stranger, routeChanged: { _ in XCTFail("Cached an unverified host") },
+        let wrong = DirectCoordination(peer: { stranger }, routeChanged: { _ in XCTFail("Cached an unverified host") },
             enabled: { true }, request: { nil }, incoming: { XCTAssertNil($0) })
         receiver.start()
         wrong.start()
@@ -218,22 +278,28 @@ final class DirectCoordinationTests: XCTestCase {
         XCTAssertFalse(wrong.status.connected)
         wrong.stop()
         XCTAssertNil(pad.audioAddress)
-        let sender = DirectCoordination(peer: pad, routeChanged: { learned = $0 },
-            enabled: { true }, request: { nil }, incoming: { XCTAssertNil($0) })
+        var attempts = 0
+        let sender = DirectCoordination(peer: { pad }, routeChanged: { route in
+            attempts += 1
+            if attempts == 1 { return } // The first write failed. The next frame must retry.
+            pad.discoveredRoute = route
+            learned = route
+        }, enabled: { true }, request: { nil }, incoming: { XCTAssertNil($0) })
         sender.start()
         defer { sender.stop() }
         try await eventually { sender.status.connected && receiver.status.connected && learned != nil }
+        XCTAssertEqual(attempts, 2)
         let route = try XCTUnwrap(learned)
         XCTAssertEqual(route.port, mac.directControlPort)
         XCTAssertNil(route.audioAddress)
-        advertisedPort = 42472
+        mac.speakerShared = true
         try await eventually { learned?.audioPort != nil }
         XCTAssertEqual(learned?.audioAddress?.speakerPort, 42473)
-        advertisedPort = nil
+        mac.speakerShared = false
         try await eventually { learned?.audioPort == nil }
         XCTAssertEqual(learned, route)
         XCTAssertTrue(sender.status.connected && receiver.status.connected)
-        pad.discoveredRoute = route
+        XCTAssertEqual(attempts, 4)
         XCTAssertEqual(try JSONDecoder().decode(PairedPeer.self, from: JSONEncoder().encode(pad)).discoveredRoute, route)
     }
 
@@ -246,14 +312,14 @@ final class DirectCoordinationTests: XCTestCase {
         pad.audioAddress = try DirectAudioAddress(host: "127.0.0.1", controlPort: port)
         var enabled = true, sent = 0, received = 0
         var demand = false
-        let receiver = DirectCoordination(peer: mac, enabled: { enabled }, request: {
+        let receiver = DirectCoordination(peer: { mac }, enabled: { enabled }, request: {
             XCTFail("The Mac did not grant permission in the opposite direction")
             return nil
         }, incoming: { update in
             demand = update?.quiet == true
             if demand { received += 1 }
         })
-        let sender = DirectCoordination(peer: pad, enabled: { true }, request: {
+        let sender = DirectCoordination(peer: { pad }, enabled: { true }, request: {
             sent += 1
             return PeerQuietUpdate(origin: "initiator", revision: UInt64(sent), quiet: true,
                                    validUntil: Int64(Date().timeIntervalSince1970) + PeerTiming.leaseSeconds, key: key)
@@ -264,15 +330,16 @@ final class DirectCoordinationTests: XCTestCase {
         try await eventually { receiver.status.connected && sender.status.connected }
         XCTAssertEqual(sent, 0)
         XCTAssertFalse(sender.status.peerAccepts)
-        receiver.receiving = true
+        mac.remoteDucking = true
         try await eventually { sender.status.peerAccepts && demand }
         let accepted = received
-        receiver.receiving = false
+        mac.remoteDucking = false
+        receiver.revoke()
         XCTAssertFalse(demand)
         try await eventually { !sender.status.peerAccepts }
         XCTAssertEqual(received, accepted, "A frame already in flight must not renew a revoked grant")
         enabled = false
-        receiver.receiving = true
+        mac.remoteDucking = true
         let before = sent
         try await Task.sleep(nanoseconds: 1_300_000_000)
         XCTAssertTrue(sender.status.connected && receiver.status.connected)

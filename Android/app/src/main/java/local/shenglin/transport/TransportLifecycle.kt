@@ -20,10 +20,11 @@ sealed class PairingState {
 
     fun at(now: Long) = if (this is Active && now >= deadline) Expired else this
     fun forget(peer: String) = if (this is Paired && id == peer) Idle else this
+    fun expire(peer: String) = if (this is Verified && id == peer) Expired else this
     fun activate(peer: String) = if (this is Verified && id == peer) Activated(id) else this
 }
 
-internal fun pendingExpired(expiresAtMillis: Long, nowMillis: Long) = expiresAtMillis <= nowMillis
+internal fun pendingExpired(expiresAtMillis: Long?, nowMillis: Long) = expiresAtMillis != null && expiresAtMillis <= nowMillis
 
 internal data class LocalPairEndpoint(val addresses: Set<InetAddress>, val port: Int, val expiresAt: Long) {
     fun matches(address: InetAddress?, port: Int) = port == this.port && address in addresses
@@ -50,4 +51,4 @@ internal data class SpaceEvidence(val predicate: Boolean, val wallMillis: Long, 
 }
 
 internal fun SpaceEvidence?.activity(recording: Boolean?, now: Long) =
-    if (this?.allows(now) == true) LocalActivity.Monitoring(true, recording) else LocalActivity.Released
+    if (this?.allows(now) == true) LocalActivity.Monitoring(recording) else LocalActivity.Released

@@ -41,7 +41,7 @@ struct PeerQuietUpdate: Codable {
 final class Server {
  static let stateAckID = "ack", peerStateID = "state", pairInfoID = "info", pairResponseID = "pairResponse"
  static let pairWriteID = "pairWrite", peerAckWriteID = "peerAck", stateWriteID = "stateWrite"
- struct Proof { let key: Data; var ack: Data?; var verifiedKey: Data? { key } }
+ struct Proof { let key: Data; var ack: Data?; var verified: Data? { key } }
  var bleSessions = [UUID: Proof]()
  var readSnapshots = [UUID: [CBUUID: Data]]()
  var deviceName = "iPad"
@@ -51,7 +51,8 @@ final class Server {
  var generated = 0
  var writes = [Data]()
  func expirePeerRequests() {}
- func currentLocalState(key: Data) -> Data? { generated += 1; return Data("signed-state-\(generated)".utf8) }
+ struct State { let wire: Data }
+ func makeLocalState(_ key: Data) -> State { generated += 1; return State(wire: Data("signed-state-\(generated)".utf8)) }
  func receivePairWrite(_ request: CBATTRequest, peripheral: CBPeripheralManager) { writes.append(request.value!); peripheral.respond(to: request, withResult: .success) }
  func receivePeerAck(_ request: CBATTRequest, peripheral: CBPeripheralManager) { writes.append(request.value!); peripheral.respond(to: request, withResult: .success) }
  func receivePeerUpdate(_ update: PeerQuietUpdate, request: CBATTRequest, peripheral: CBPeripheralManager) { writes.append(request.value!); peripheral.respond(to: request, withResult: .success) }

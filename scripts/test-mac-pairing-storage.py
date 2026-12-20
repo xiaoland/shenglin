@@ -51,13 +51,20 @@ try check(PairingStore.pendingWiFi().count == 2, "failed commit must be retryabl
 PairingStore.failedWrite = "pendingMacPeersV3"
 try PairingStore.promoteWiFi(wifi.key)
 try check(PairingStore.pendingWiFi().map(\.key) == [other.key], "stale cleanup cannot hide other peers")
+let broken = PairingStore.values["pendingPeerV3"]
+PairingStore.values["pendingPeerV3"] = Data("not json".utf8)
+let recovered = try PairingStore.Restored()
+check(recovered.issue != nil && recovered.ble == nil, "corrupt pending BLE record must be reported")
+check(recovered.peers.map(\.key) == [wifi.key] && recovered.wifi.map(\.key) == [other.key], "saved and pending LAN relationships must survive")
+PairingStore.values["pendingPeerV3"] = broken
 let address = try DirectAudioAddress(host: "studio.example.net")
 try PairingStore.change(.address(address), for: wifi.key)
 do {
     try PairingStore.change(.remoteDucking(true), for: wifi.key)
     preconditionFailure("Android cannot be granted direct coordination")
 } catch PairingError.invalidMessage {}
-try PairingStore.updateName(wifi.key, name: "Renamed")
+let renamed = try PairingStore.change(.name("  Renamed  "), for: wifi.key)
+check(renamed.name == "Renamed", "live state must use the persisted display name")
 try check(PairingStore.peers().first?.audioAddress == address, "renaming must preserve the audio address")
 try PairingStore.promoteWiFi(wifi.key)
 try check(PairingStore.peers().first?.name == "Renamed", "duplicate promotion must keep saved metadata")
@@ -75,7 +82,14 @@ PairingStore.failedWrite = "pendingPeerV3"
 try PairingStore.promotePending(legacy, name: "iPad", peripheralID: peripheral)
 try check(PairingStore.peers().map(\.key) == [legacy], "iPad promotion commits before cleanup")
 let learned = DeviceRoute(host: "192.0.2.10", port: 42469, audioPort: 42470)!
-try PairingStore.rememberRoute(learned, for: legacy)
+let replacement = UUID()
+try PairingStore.change(.peripheral(replacement), for: legacy)
+PairingStore.failedWrite = "pairedPeersV3"
+try expectWriteFailure { try PairingStore.change(.route(learned), for: legacy) }
+try check(PairingStore.peers().first?.discoveredRoute == nil, "a failed route write is retryable")
+PairingStore.failedWrite = "pendingPeerV3"
+let routed = try PairingStore.change(.route(learned), for: legacy)
+check(routed.peripheralID == replacement, "route update must preserve Bluetooth identity")
 try check(PairingStore.peers().first?.effectiveAudioAddress?.host == learned.host, "use authenticated discovery")
 try PairingStore.change(.address(address), for: legacy)
 try check(PairingStore.peers().first?.effectiveAudioAddress == address, "manual port mapping takes precedence")
@@ -87,7 +101,10 @@ try expectWriteFailure { try PairingStore.removePeer(legacy) }
 try check(PairingStore.peers().map(\.key) == [legacy], "failed iPad cleanup must preserve the saved key")
 PairingStore.failedWrite = nil
 try PairingStore.removePeer(legacy)
-try PairingStore.rememberRoute(learned, for: legacy)
+do {
+    try PairingStore.change(.route(learned), for: legacy)
+    preconditionFailure("late route updates must be rejected")
+} catch PairingError.invalidMessage {}
 try check(PairingStore.peers().isEmpty, "late callbacks cannot restore a removed route")
 try check(PairingStore.pending(excluding: PairingStore.peers()) == nil &&
           PairingStore.pendingWiFi().map(\.key) == [other.key], "iPad revocation must survive reload")
@@ -102,8 +119,8 @@ let mac = Data(repeating: 4, count: 32)
 let old: [String: Any] = ["key": mac.base64EncodedString(), "name": "Old Mac",
                           "expiresAt": Date().addingTimeInterval(90).timeIntervalSinceReferenceDate]
 PairingStore.values["ShenglinPendingPeerV3"] = try JSONSerialization.data(withJSONObject: old)
-let saved = try PairingStore.promotePending(mac)
-check(saved.first?.platform == .mac && saved.first?.localRole == .responder, "legacy iPad pairing")
+let paired = try PairingStore.promotePending(mac)
+check(paired.platform == .mac && paired.localRole == .responder, "legacy iPad pairing")
 check(PairingStore.values["ShenglinPairedPeersV3"] != nil, "iPad account")
 _ = try PairingStore.change(.share(.speaker, true), for: mac)
 try PairingStore.stageWiFi(wifi)
@@ -117,7 +134,6 @@ do {
     try PairingStore.change(.remoteDucking(true), for: wifi.key)
     preconditionFailure("Only a Mac can request remote ducking")
 } catch PairingError.invalidMessage {}
-let paired = saved[0]
 check(paired.directControlPort == DirectAudioAddress.firstControlPort && paired.directAudioPort == DirectAudioAddress.firstPort,
       "pairing assigns both ports")
 check(paired.remoteDucking == nil && paired.microphoneShared == nil && paired.speakerShared == nil, "no implicit grants")
@@ -125,7 +141,7 @@ try PairingStore.change(.remoteDucking(true), for: mac)
 PairingStore.failedWrite = "ShenglinPairedPeersV3"
 try expectWriteFailure { try PairingStore.change(.remoteDucking(false), for: mac) }
 PairingStore.failedWrite = nil
-let revoked = try PairingStore.change(.share(.microphone, false), for: mac).peer
+let revoked = try PairingStore.change(.share(.microphone, false), for: mac)
 check(revoked.directControlPort == paired.directControlPort && revoked.remoteDucking == true &&
       revoked.directAudioPort == paired.directAudioPort && revoked.speakerShared == true,
       "failed writes and unrelated revocation preserve other grants")
