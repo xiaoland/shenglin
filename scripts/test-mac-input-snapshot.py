@@ -31,14 +31,11 @@ struct DedicatedMicrophone: Equatable {
     var deviceName: String { selector }
 }
 enum VirtualMicrophone { static func deviceID(uid: String) -> AudioObjectID? { UInt32(uid) } }
-enum MicrophoneStore {
-    static func load() throws -> [DedicatedMicrophone] {
-        [.init(selector: "bundle:a", uid: "101"), .init(selector: "bundle:b", uid: "102")]
-    }
-}
-enum MuteStore {
-    static var muted = Set<String>()
-    static func load() throws -> Set<String> { muted }
+struct MicrophoneStore {
+    static var settings = Self()
+    var muted = Set<String>()
+    let devices = [DedicatedMicrophone(selector: "bundle:a", uid: "101"), DedicatedMicrophone(selector: "bundle:b", uid: "102")]
+    static func load() throws -> Self { settings }
 }
 enum ExclusionStore {
     static var excluded = Set<String>()
@@ -78,7 +75,7 @@ source += r"""
 
     names = [41: ["bundle:a"], 42: ["bundle:b"], 43: ["bundle:web"]]
     devices = [41: [101], 42: [102], 43: [103]]
-    MuteStore.muted = ["bundle:a"]
+    MicrophoneStore.settings.muted = ["bundle:a"]
     ExclusionStore.excluded = ["bundle:b"]
     let silent = try InputSnapshot()
     model.input = silent

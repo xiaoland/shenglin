@@ -7,10 +7,8 @@ cat > "$work/stubs.swift" <<'SWIFT'
 import Foundation
 struct CaptureDiagnostics: Codable, Equatable {}
 struct ForensicStatus: Codable, Equatable { let coverageSeconds: Int }
-struct Device { let selector: String }
 enum MicrophoneStore {
     static let url = URL(fileURLWithPath: CommandLine.arguments[1]).appendingPathComponent("microphones.json")
-    static func load() throws -> [Device] { [Device(selector: "remote")] }
 }
 final class State {
     let lock = NSLock()
@@ -37,6 +35,7 @@ final class RemoteSpeaker {
     func poll() {}
 }
 final class MicrophoneCapture {
+    let selectors = ["remote"]
     let error: String? = nil
     let captureDiagnostics = CaptureDiagnostics()
     func poll() { state.poll() }

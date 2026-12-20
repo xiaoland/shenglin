@@ -207,7 +207,6 @@
 "Could not read iPad pairing service" = "无法读取 iPad 配对服务";
 "Could not read local control message" = "读取本机控制消息失败";
 "Could not read microphone buffer size" = "无法读取麦克风缓冲大小";
-"Could not read microphone mute settings: %@" = "无法读取麦克风静音设置：%@";
 "Could not read pairing key: %@" = "无法读取配对密钥：%@";
 "Could not read pairing: %@" = "无法读取配对：%@";
 "Could not read pending pairing: %@" = "无法读取待激活配对：%@";

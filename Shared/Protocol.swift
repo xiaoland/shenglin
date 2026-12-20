@@ -101,23 +101,6 @@ public enum InputExclusionStore {
     }
 }
 
-public enum InputMuteStore {
-    private struct Configuration: Codable { let muted: [String] }
-
-    public static func load(at url: URL) throws -> Set<String> {
-        guard FileManager.default.fileExists(atPath: url.path) else { return [] }
-        return Set(try JSONDecoder().decode(Configuration.self, from: Data(contentsOf: url)).muted)
-    }
-
-    public static func change(_ selector: String, add: Bool, at url: URL) throws {
-        var muted = try load(at: url)
-        guard muted.contains(selector) != add else { return }
-        if add { muted.insert(selector) } else { muted.remove(selector) }
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try JSONEncoder().encode(Configuration(muted: muted.sorted())).write(to: url, options: .atomic)
-    }
-}
-
 /// 用户显式分配的专用输入设备；应用重启或改名不会改变设备 UID。
 public struct RemoteMicrophoneSource: Codable, Hashable {
     public let peerID: String
@@ -178,7 +161,14 @@ public struct DedicatedMicrophone: Codable, Equatable {
     }
 }
 
-public enum DedicatedMicrophoneStore {
+public struct MicrophoneStore: Codable, Equatable {
+    public var devices: [DedicatedMicrophone] = []
+    public var muted: Set<String> = []
+
+    public mutating func setMuted(_ selector: String, _ value: Bool) {
+        if value { muted.insert(selector) } else { muted.remove(selector) }
+    }
+
     public static func validate(_ devices: [DedicatedMicrophone]) throws {
         let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-")
         guard devices.count <= 32, Set(devices.map(\.bundle)).count == devices.count,
@@ -191,17 +181,33 @@ public enum DedicatedMicrophoneStore {
         }
     }
 
-    public static func load(at url: URL) throws -> [DedicatedMicrophone] {
-        guard FileManager.default.fileExists(atPath: url.path) else { return [] }
-        let devices = try JSONDecoder().decode([DedicatedMicrophone].self, from: Data(contentsOf: url))
-        try validate(devices)
-        return devices
+    public static func load(at url: URL) throws -> Self {
+        struct LegacyMute: Decodable { let muted: Set<String> }
+        let decoder = JSONDecoder()
+        var settings = Self()
+        if FileManager.default.fileExists(atPath: url.path) {
+            let data = try Data(contentsOf: url)
+            if let current = try? decoder.decode(Self.self, from: data) {
+                try validate(current.devices)
+                return current
+            }
+            settings.devices = try decoder.decode([DedicatedMicrophone].self, from: data)
+            try validate(settings.devices)
+        }
+        // Import both legacy files together on the first edit. Polling never rewrites settings.
+        let legacy = url.deletingLastPathComponent().appendingPathComponent("muted.json")
+        if FileManager.default.fileExists(atPath: legacy.path) {
+            settings.muted = try decoder.decode(LegacyMute.self, from: Data(contentsOf: legacy)).muted
+        }
+        return settings
     }
 
-    public static func save(_ devices: [DedicatedMicrophone], at url: URL) throws {
-        try validate(devices)
+    public func save(at url: URL) throws {
+        try Self.validate(devices)
+        var ordered = self
+        ordered.devices.sort { $0.bundle < $1.bundle }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try JSONEncoder().encode(devices.sorted { $0.bundle < $1.bundle }).write(to: url, options: .atomic)
+        try JSONEncoder().encode(ordered).write(to: url, options: .atomic)
     }
 }
 

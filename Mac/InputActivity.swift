@@ -79,8 +79,9 @@ struct InputSnapshot: Equatable {
 
     init() throws {
         excluded = try ExclusionStore.load()
-        muted = try MuteStore.load()
-        microphones = try MicrophoneStore.load()
+        let settings = try MicrophoneStore.load()
+        muted = settings.muted
+        microphones = settings.devices
         let scan = activeInputDevices()
         let inputs = scan ?? [:]
         let active = Set(inputs.values.joined())
@@ -139,10 +140,14 @@ final class MicrophoneCapture {
             pushedFrames: values.reduce(0) { $0 + $1.pushedFrames })
     }
 
+    private(set) var selectors = [String]()
+
     func poll() {
         do {
-            let microphones = try MicrophoneStore.load()
-            let muted = try MuteStore.load()
+            let settings = try MicrophoneStore.load()
+            let microphones = settings.devices
+            let muted = settings.muted
+            selectors = microphones.map(\.selector)
             let ids = try VirtualMicrophone.prepare(microphones, muted: muted)
             let groups = Dictionary(grouping: microphones, by: Group.init)
             for key in Array(captures.keys) where groups[key] == nil { captures.removeValue(forKey: key)?.suspend() }

@@ -82,7 +82,7 @@ case "exclude", "mute":
     do {
         switch parts.first {
         case "list":
-            let values = try exclude ? ExclusionStore.load() : MuteStore.load()
+            let values = try exclude ? ExclusionStore.load() : MicrophoneStore.load().muted
             let empty = exclude ? L("No exclusions. All active recording processes participate by default.") : L("No muted apps")
             print(values.isEmpty ? empty : values.sorted().joined(separator: "\n"))
         case "add", "remove":
@@ -90,8 +90,9 @@ case "exclude", "mute":
                 print(exclude ? L("Enter a bundle ID (e.g. nz.owo.koe) or path:/absolute/path/to/executable") : L("Enter a bundle ID or path:/absolute/path/to/executable"))
                 exit(2)
             }
-            let change = exclude ? ExclusionStore.change : MuteStore.change
-            try change(selector, parts[0] == "add")
+            let add = parts[0] == "add"
+            if exclude { try ExclusionStore.change(selector, add: add) }
+            else { try MicrophoneStore.update { $0.setMuted(selector, add) } }
             print(exclude ? L("Exclusions updated. Running apps will be checked again within 250 ms.")
                           : L("Mute settings updated. Running apps will be checked again within 250 ms."))
         default:

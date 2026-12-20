@@ -505,7 +505,7 @@ struct PeerDisplay: Identifiable, Equatable {
         guard enabled != value else { return }
         enabled = value
         preferences.set(value, forKey: "coordinationEnabled")
-        for device in (try? MicrophoneStore.load()) ?? [] {
+        for device in (try? MicrophoneStore.load().devices) ?? [] {
             AudioForensics.shared.event(device.selector, "coordination-changed", ["enabled": value])
         }
         if !value { stopResponding() }
@@ -693,14 +693,11 @@ struct PeerDisplay: Identifiable, Equatable {
     }
 
     private func toggleMute(_ selector: String) {
-        do {
-            if editMicrophone(selector, .mute(!(try MuteStore.load()).contains(selector))), !sharedShortcutEnabled {
-                muteFeedback?.stop()
-                muteFeedback?.currentTime = 0
-                muteFeedback?.play()
-            }
+        if editMicrophone(selector, .toggleMute), !sharedShortcutEnabled {
+            muteFeedback?.stop()
+            muteFeedback?.currentTime = 0
+            muteFeedback?.play()
         }
-        catch { errorMessage = L("Could not read microphone mute settings: %@", error.localizedDescription) }
     }
 
     var sharedShortcutStatus: String? {
@@ -726,7 +723,7 @@ struct PeerDisplay: Identifiable, Equatable {
 
     private func restoreMicrophoneShortcuts() {
         do {
-            let devices = Set(try MicrophoneStore.load().map(\.selector))
+            let devices = Set(try MicrophoneStore.load().devices.map(\.selector))
             var saved = try HotKeyStore.load()
             saved = saved.filter { devices.contains($0.key) }
             try HotKeyStore.save(saved)
@@ -912,11 +909,12 @@ struct PeerDisplay: Identifiable, Equatable {
 
     @discardableResult func editMicrophone(_ selector: String, _ edit: MicrophoneStore.Edit) -> Bool {
         do {
-            try MicrophoneStore.apply(edit, to: selector)
-            if case .remove = edit, microphoneShortcuts[selector] != nil || recordingShortcutFor == selector {
-                setShortcut(nil, for: selector)
+            switch try MicrophoneStore.apply(edit, to: selector) {
+            case .configured: break
+            case .removed:
+                if microphoneShortcuts[selector] != nil || recordingShortcutFor == selector { setShortcut(nil, for: selector) }
+            case .muted(let muted): AudioForensics.shared.event(selector, "mute-changed", ["muted": muted])
             }
-            if case .mute(let muted) = edit { AudioForensics.shared.event(selector, "mute-changed", ["muted": muted]) }
             refreshSources()
             if errorMessage == microphoneUpdateError { errorMessage = "" }
             microphoneUpdateError = nil
@@ -931,7 +929,7 @@ struct PeerDisplay: Identifiable, Equatable {
     func installDriver() {
         guard !driverInstalling else { return }
         do {
-            let ids = Set(try MicrophoneStore.load().compactMap { VirtualMicrophone.deviceID(uid: $0.uid) })
+            let ids = Set(try MicrophoneStore.load().devices.compactMap { VirtualMicrophone.deviceID(uid: $0.uid) })
             if !ids.isEmpty, activeInputDevices()?.values.allSatisfy({ ids.isDisjoint(with: $0) }) != true {
                 driverInstallStatus = L("Stop using dedicated microphones before installing the driver.")
                 return
@@ -1159,7 +1157,7 @@ struct PeerDisplay: Identifiable, Equatable {
                     let peers = try PairingStore.peers().map { ControlMicrophonePeer(id: MicrophoneProtocol.peerID($0), name: $0.name, platform: $0.platform) }
                     return ControlResponse(ok: true, message: nil, status: nil, microphonePeers: peers)
                 case "microphone.remote.mounts":
-                    return ControlResponse(ok: true, message: nil, status: nil, mounts: try MicrophoneStore.load().filter { $0.remoteSource != nil })
+                    return ControlResponse(ok: true, message: nil, status: nil, mounts: try MicrophoneStore.load().devices.filter { $0.remoteSource != nil })
                 case "microphone.remote.gain":
                     guard let selector = request.value, let gain = request.gain else {
                         throw MicrophoneProtocol.failure(L("Missing mount ID or input gain"))

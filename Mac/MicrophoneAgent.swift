@@ -1,6 +1,9 @@
 import Darwin
 import Foundation
 import ServiceManagement
+#if canImport(ShenglinCore)
+import ShenglinCore
+#endif
 
 struct MicrophoneAgentStatus: Codable {
     let pid: pid_t
@@ -43,9 +46,9 @@ enum MicrophoneAgent {
                 forensicCheckPending = true
                 lastForensicCheck = Date()
                 // 诊断队列可能正在扫描磁盘，录音需求检测不能等待它。
+                let selectors = activity.selectors
                 DispatchQueue.global(qos: .utility).async {
-                    let snapshot = Dictionary(uniqueKeysWithValues: ((try? MicrophoneStore.load()) ?? [])
-                        .map { ($0.selector, AudioForensics.shared.status(for: $0.selector)) })
+                    let snapshot = Dictionary(uniqueKeysWithValues: selectors.map { ($0, AudioForensics.shared.status(for: $0)) })
                     DispatchQueue.main.async {
                         forensics = snapshot
                         forensicCheckPending = false

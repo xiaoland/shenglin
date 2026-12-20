@@ -7,8 +7,8 @@ import tempfile
 root = Path(__file__).resolve().parents[1]
 protocol = (root / 'Shared/Protocol.swift').read_text()
 selection = (root / 'Mac/Selection.swift').read_text()
-stores = selection[selection.index('enum MuteStore'):selection.index('struct PhysicalInputSource')]
-stores = stores.replace('try DedicatedMicrophoneStore.save', 'if failSave { throw CocoaError(.fileWriteNoPermission) }; try DedicatedMicrophoneStore.save')
+stores = selection[selection.index('extension MicrophoneStore'):selection.index('struct PhysicalInputSource')]
+stores = stores.replace('try next.save', 'if failSave { throw CocoaError(.fileWriteNoPermission) }; try next.save')
 source = r'''
 import Foundation
 func L(_ text: String, _ args: CVarArg...) -> String { text }
@@ -31,7 +31,7 @@ enum VirtualMicrophone {
 var clients: Set<Int>? = []
 func activeInputPIDs(on: Int) -> Set<Int>? { clients }
 var failSave = false
-''' + protocol[protocol.index('public enum InputMuteStore'):protocol.index('public enum DedicatedInputPolicy')] + stores
+''' + protocol[protocol.index('public struct RemoteMicrophoneSource'):protocol.index('public enum DedicatedInputPolicy')] + stores
 source += (root / 'Mac/MicrophoneEdit.swift').read_text() + r'''
 func rejected(_ selector: String, _ edit: MicrophoneStore.Edit) throws {
     let before = try MicrophoneStore.load()
@@ -51,7 +51,7 @@ try MicrophoneStore.apply(.addDefault(name: "C"), to: local)
 let remote = try mount().selector
 try MicrophoneStore.apply(.gain(4), to: remote)
 let again = try mount()
-let localDevice = try MicrophoneStore.load().first
+let localDevice = try MicrophoneStore.load().devices.first
 precondition(again.inputGain == 4 && localDevice?.sourceUID == "usb")
 try rejected(local, .gain(4))
 try rejected(local, .remove(.remoteOnly))
@@ -63,24 +63,34 @@ for active: Set<Int>? in [nil, [42]] {
     try rejected(remote, .remove(.remoteOnly))
 }
 clients = []
-try MuteStore.change("path:/other", add: true)
+try MicrophoneStore.update { $0.setMuted("path:/other", true) }
 for (selector, scope) in [(local, MicrophoneStore.Removal.any), (remote, .remoteOnly)] {
     try MicrophoneStore.apply(.mute(true), to: selector)
     failSave = true
     try rejected(selector, .remove(scope))
     failSave = false
-    let muted = try MuteStore.load()
+    let muted = try MicrophoneStore.load().muted
     precondition(muted == [selector, "path:/other"])
-    let data = try Data(contentsOf: MuteStore.url)
-    try Data("invalid".utf8).write(to: MuteStore.url)
-    try rejected(selector, .remove(scope))
-    try data.write(to: MuteStore.url)
+    let data = try Data(contentsOf: MicrophoneStore.url)
+    try Data("invalid".utf8).write(to: MicrophoneStore.url)
+    do { try MicrophoneStore.apply(.remove(scope), to: selector); fatalError("overwrote invalid config") } catch {}
+    let stillInvalid = try Data(contentsOf: MicrophoneStore.url)
+    precondition(stillInvalid == Data("invalid".utf8))
+    try data.write(to: MicrophoneStore.url)
+    let value = try MicrophoneStore.apply(.toggleMute, to: selector)
+    precondition(value == .muted(false))
+    try MicrophoneStore.apply(.toggleMute, to: selector)
     try MicrophoneStore.apply(.remove(scope), to: selector)
-    let remaining = try MuteStore.load()
+    let remaining = try MicrophoneStore.load().muted
     precondition(remaining == ["path:/other"])
 }
 let devices = try MicrophoneStore.load()
-precondition(devices.isEmpty)
+precondition(devices.devices.isEmpty)
+DispatchQueue.concurrentPerform(iterations: 32) { index in
+    try! MicrophoneStore.update { $0.setMuted("bundle:parallel." + String(index), true) }
+}
+let concurrent = try MicrophoneStore.load()
+precondition(concurrent.muted.count == 33 && concurrent.devices.isEmpty)
 print("本地和远端麦克风配置、活动保护、失败恢复和静音清理通过")
 '''
 with tempfile.TemporaryDirectory() as directory:

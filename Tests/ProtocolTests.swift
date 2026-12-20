@@ -21,14 +21,14 @@ final class ProtocolTests: XCTestCase {
         for partial in [DedicatedMicrophone(bundle: "test", name: "Mic", sampleRate: 48000),
                         DedicatedMicrophone(bundle: "test", name: "Mic", channels: 1),
                         DedicatedMicrophone(bundle: "test", name: "Mic", sourceUID: "")] {
-            XCTAssertThrowsError(try DedicatedMicrophoneStore.validate([partial]))
+            XCTAssertThrowsError(try MicrophoneStore.validate([partial]))
         }
         let remote = RemoteMicrophoneSource(peerID: "Shenglin-0123456789abcdef", sourceID: "capture-endpoint")
         let mount = DedicatedMicrophone(bundle: "remote.example", name: "Peer mic", sampleRate: 48000, channels: 1, remoteSource: remote)
-        try DedicatedMicrophoneStore.validate([legacy, mount])
+        try MicrophoneStore.validate([legacy, mount])
         XCTAssertEqual(try JSONDecoder().decode(DedicatedMicrophone.self, from: JSONEncoder().encode(mount)), mount)
-        XCTAssertThrowsError(try DedicatedMicrophoneStore.validate([DedicatedMicrophone(bundle: "remote.example", name: "Invalid", sourceUID: "usb", sampleRate: 48000, channels: 1, remoteSource: remote)]))
-        XCTAssertThrowsError(try DedicatedMicrophoneStore.validate([DedicatedMicrophone(bundle: "remote.example", name: "Invalid", sampleRate: 48000, channels: 2, remoteSource: remote)]))
+        XCTAssertThrowsError(try MicrophoneStore.validate([DedicatedMicrophone(bundle: "remote.example", name: "Invalid", sourceUID: "usb", sampleRate: 48000, channels: 1, remoteSource: remote)]))
+        XCTAssertThrowsError(try MicrophoneStore.validate([DedicatedMicrophone(bundle: "remote.example", name: "Invalid", sampleRate: 48000, channels: 2, remoteSource: remote)]))
         XCTAssertFalse(RemoteMicrophoneSource(peerID: "unknown", sourceID: "endpoint").valid)
         XCTAssertFalse(RemoteMicrophoneSource(peerID: remote.peerID, sourceID: "").valid)
     }
@@ -42,20 +42,20 @@ final class ProtocolTests: XCTestCase {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
         let url = folder.appendingPathComponent("microphones.json")
-        try DedicatedMicrophoneStore.save([legacy, device], at: url)
-        XCTAssertEqual(try DedicatedMicrophoneStore.load(at: url), [legacy, device])
+        try MicrophoneStore(devices: [legacy, device]).save(at: url)
+        XCTAssertEqual(try MicrophoneStore.load(at: url).devices, [legacy, device])
         let uid = device.uid
         device.gain = 1
         XCTAssertEqual(device.uid, uid)
         for invalid: Float in [0, -1, 3, 9, .infinity, .nan] {
             device.gain = invalid
-            XCTAssertThrowsError(try DedicatedMicrophoneStore.save([device], at: url))
+            XCTAssertThrowsError(try MicrophoneStore(devices: [device]).save(at: url))
         }
-        XCTAssertEqual(try DedicatedMicrophoneStore.load(at: url), [legacy, DedicatedMicrophone(
+        XCTAssertEqual(try MicrophoneStore.load(at: url).devices, [legacy, DedicatedMicrophone(
             bundle: "remote.test", name: "Mic", sampleRate: 48000, channels: 1, remoteSource: remote, gain: 8)])
         var local = legacy
         local.gain = 8
-        XCTAssertThrowsError(try DedicatedMicrophoneStore.validate([local]))
+        XCTAssertThrowsError(try MicrophoneStore.validate([local]))
         let signal: [Float] = [-0.25, -0.125, -0.01, 0, 0.01, 0.125, 0.25]
         XCTAssertEqual(MicrophoneGain.apply(signal, gain: 1), signal)
         XCTAssertEqual(MicrophoneGain.apply(signal, gain: 8), [-1, -1, -0.08, 0, 0.08, 1, 1])
@@ -346,26 +346,26 @@ final class ProtocolTests: XCTestCase {
         let url = directory.appendingPathComponent("microphones.json")
         let a = DedicatedMicrophone(bundle: "test.a", name: "A")
         let b = DedicatedMicrophone(bundle: "test.b", name: "B")
-        XCTAssertEqual(try DedicatedMicrophoneStore.load(at: url), [])
-        try DedicatedMicrophoneStore.save([b, a], at: url)
-        XCTAssertEqual(try DedicatedMicrophoneStore.load(at: url), [a, b])
+        XCTAssertEqual(try MicrophoneStore.load(at: url).devices, [])
+        try MicrophoneStore(devices: [b, a]).save(at: url)
+        XCTAssertEqual(try MicrophoneStore.load(at: url).devices, [a, b])
         XCTAssertEqual(a.uid, DedicatedMicrophone(bundle: "test.a", name: "Renamed").uid)
         XCTAssertEqual(a.outputSampleRate, 48000)
         XCTAssertEqual(a.outputChannels, 2)
         let selected = DedicatedMicrophone(bundle: "test.a", name: "A", sourceUID: "usb.audio.1",
             sampleRate: 44100, channels: 1)
-        try DedicatedMicrophoneStore.save([selected, b], at: url)
-        XCTAssertEqual(try DedicatedMicrophoneStore.load(at: url), [selected, b])
+        try MicrophoneStore(devices: [selected, b]).save(at: url)
+        XCTAssertEqual(try MicrophoneStore.load(at: url).devices, [selected, b])
         XCTAssertEqual(selected.uid, a.uid)
-        XCTAssertThrowsError(try DedicatedMicrophoneStore.save([
+        XCTAssertThrowsError(try MicrophoneStore(devices: [
             .init(bundle: "test.a", name: "A", sourceUID: "usb.audio.1", sampleRate: 44100, channels: 3)
-        ], at: url))
-        try DedicatedMicrophoneStore.save([a, b], at: url)
-        XCTAssertThrowsError(try DedicatedMicrophoneStore.save([a, a], at: url))
-        XCTAssertThrowsError(try DedicatedMicrophoneStore.save([.init(bundle: "bad/id", name: "Bad")], at: url))
-        XCTAssertEqual(try DedicatedMicrophoneStore.load(at: url), [a, b])
-        try DedicatedMicrophoneStore.save([b], at: url)
-        XCTAssertEqual(try DedicatedMicrophoneStore.load(at: url), [b])
+        ]).save(at: url))
+        try MicrophoneStore(devices: [a, b]).save(at: url)
+        XCTAssertThrowsError(try MicrophoneStore(devices: [a, a]).save(at: url))
+        XCTAssertThrowsError(try MicrophoneStore(devices: [.init(bundle: "bad/id", name: "Bad")]).save(at: url))
+        XCTAssertEqual(try MicrophoneStore.load(at: url).devices, [a, b])
+        try MicrophoneStore(devices: [b]).save(at: url)
+        XCTAssertEqual(try MicrophoneStore.load(at: url).devices, [b])
         XCTAssertEqual(DedicatedInputPolicy.mutedPIDs([1: [10], 2: [20], 3: [10, 20], 4: []], mutedDevices: [10]), [1])
         XCTAssertEqual(DedicatedInputPolicy.mutedPIDs([1: [10], 2: [20], 3: [10, 20]], mutedDevices: [10, 20]), [1, 2, 3])
     }
@@ -374,13 +374,25 @@ final class ProtocolTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let muted = directory.appendingPathComponent("muted.json")
-        XCTAssertEqual(try InputMuteStore.load(at: muted), [])
-        try InputMuteStore.change("bundle:nz.owo.koe", add: true, at: muted)
-        try InputMuteStore.change("bundle:com.openai.codex", add: true, at: muted)
-        XCTAssertEqual(try InputMuteStore.load(at: muted),
-                       ["bundle:nz.owo.koe", "bundle:com.openai.codex"])
-        try InputMuteStore.change("bundle:nz.owo.koe", add: false, at: muted)
-        XCTAssertEqual(try InputMuteStore.load(at: muted), ["bundle:com.openai.codex"])
+        let file = directory.appendingPathComponent("microphones.json")
+        XCTAssertEqual(try MicrophoneStore.load(at: file).muted, [])
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data(#"{"muted":["bundle:a","path:/other"]}"#.utf8).write(to: muted)
+        XCTAssertEqual(try MicrophoneStore.load(at: file).muted, ["bundle:a", "path:/other"])
+        let old = Data(#"[{"bundle":"a","name":"A"}]"#.utf8)
+        try old.write(to: file)
+        var settings = try MicrophoneStore.load(at: file)
+        XCTAssertEqual(settings.devices.first?.outputChannels, 2)
+        XCTAssertEqual(try Data(contentsOf: file), old)
+        settings.setMuted("bundle:a", false)
+        settings.setMuted("bundle:b", true)
+        try settings.save(at: file)
+        try Data("invalid".utf8).write(to: muted)
+        XCTAssertEqual(try MicrophoneStore.load(at: file), settings)
+        try old.write(to: file)
+        XCTAssertThrowsError(try MicrophoneStore.load(at: file))
+        try Data(#"{"devices":[]}"#.utf8).write(to: file)
+        XCTAssertThrowsError(try MicrophoneStore.load(at: file))
     }
 
     private func isolatedLedgerStorage() throws -> UserDefaults {

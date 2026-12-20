@@ -20,11 +20,11 @@ extension MicrophoneStore {
         let digest = SHA256.hash(data: Data("\(peerID)\0\(microphone.id)".utf8)).map { String(format: "%02x", $0) }.joined()
         let device = DedicatedMicrophone(bundle: "remote.\(digest)", name: String("\(peer.name) · \(microphone.name)".prefix(36)),
             sampleRate: 48000, channels: 1, remoteSource: source)
-        var devices = try load()
-        if let existing = devices.first(where: { $0.remoteSource == source }) { return existing }
-        devices.append(device)
-        try save(devices)
-        return device
+        return try update { settings in
+            if let existing = settings.devices.first(where: { $0.remoteSource == source }) { return existing }
+            settings.devices.append(device)
+            return device
+        }
     }
 
     enum Removal { case any, remoteOnly }
@@ -32,12 +32,17 @@ extension MicrophoneStore {
         case addDefault(name: String)
         case select(name: String, source: PhysicalInputSource)
         case gain(Float)
-        case mute(Bool)
+        case mute(Bool), toggleMute
         case remove(Removal)
     }
 
-    static func apply(_ edit: Edit, to selector: String) throws {
-        let devices = try load()
+    enum Effect: Equatable { case configured, removed, muted(Bool) }
+
+    @discardableResult static func apply(_ edit: Edit, to selector: String) throws -> Effect {
+        try update { try $0.apply(edit, to: selector) }
+    }
+
+    private mutating func apply(_ edit: Edit, to selector: String) throws -> Effect {
         let index = devices.firstIndex { $0.selector == selector }
         let current = index.map { devices[$0] }
         func requireIdle(_ message: String) throws {
@@ -49,45 +54,42 @@ extension MicrophoneStore {
             DedicatedMicrophone(bundle: String(selector.dropFirst(7)), name: name, sourceUID: source.id,
                                 sampleRate: source.sampleRate, channels: source.channels)
         }
-        var updated = devices
         switch edit {
         case .addDefault(let name):
-            try requireDriver(selector)
-            guard current == nil else { return }
+            try Self.requireDriver(selector)
+            guard current == nil else { return .configured }
             guard let source = PhysicalInputSource.available().first(where: \.isDefault) else {
                 throw MicrophoneProtocol.failure(L("Connect and select a physical microphone first"))
             }
-            updated.append(local(name, source))
+            devices.append(local(name, source))
         case .select(let name, let source):
-            try requireDriver(selector)
+            try Self.requireDriver(selector)
             guard current?.remoteSource == nil else { throw MicrophoneProtocol.failure(L("Invalid remote microphone configuration")) }
             try requireIdle(L("Stop using this dedicated microphone before changing sources"))
-            if let index { updated[index] = local(name, source) } else { updated.append(local(name, source)) }
+            if let index { devices[index] = local(name, source) } else { devices.append(local(name, source)) }
         case .gain(let gain):
             guard let index, current?.remoteSource != nil else { throw MicrophoneProtocol.failure(L("Remote microphone not found")) }
-            updated[index].gain = gain == 1 ? nil : gain
-        case .mute(let muted):
+            devices[index].gain = gain == 1 ? nil : gain
+        case .mute, .toggleMute:
             guard current != nil else { throw MicrophoneProtocol.failure(L("Add a dedicated microphone for this app first")) }
-            return try MuteStore.change(selector, add: muted)
+            let value: Bool
+            if case .mute(let requested) = edit { value = requested } else { value = !muted.contains(selector) }
+            setMuted(selector, value)
+            return .muted(value)
         case .remove(let scope):
             switch scope {
             case .any:
-                try requireDriver(selector)
+                try Self.requireDriver(selector)
                 try requireIdle(L("Stop using this dedicated microphone before removing it"))
             case .remoteOnly:
                 guard current?.remoteSource != nil else { throw MicrophoneProtocol.failure(L("Remote microphone not found")) }
                 try requireIdle(L("Stop using the remote microphone before unmounting it"))
             }
-            if let index { updated.remove(at: index) }
-            try save(updated)
-            do { try MuteStore.change(selector, add: false) }
-            catch {
-                try save(devices)
-                throw error
-            }
-            return
+            if let index { devices.remove(at: index) }
+            muted.remove(selector)
+            return .removed
         }
-        try save(updated)
+        return .configured
     }
 
     private static func requireDriver(_ selector: String) throws {

@@ -29,19 +29,23 @@ enum ExclusionStore {
     }
 }
 
-enum MuteStore {
-    static let url = ExclusionStore.url.deletingLastPathComponent().appendingPathComponent("muted.json")
-
-    static func load() throws -> Set<String> { try InputMuteStore.load(at: url) }
-    static func change(_ selector: String, add: Bool) throws {
-        try InputMuteStore.change(selector, add: add, at: url)
-    }
-}
-
-enum MicrophoneStore {
+extension MicrophoneStore {
     static let url = ExclusionStore.url.deletingLastPathComponent().appendingPathComponent("microphones.json")
-    static func load() throws -> [DedicatedMicrophone] { try DedicatedMicrophoneStore.load(at: url) }
-    static func save(_ devices: [DedicatedMicrophone]) throws { try DedicatedMicrophoneStore.save(devices, at: url) }
+    static func load() throws -> Self { try load(at: url) }
+
+    // Atomic replacement protects readers. Lock a stable file across GUI and offline CLI edits.
+    static func update<T>(_ edit: (inout Self) throws -> T) throws -> T {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let fd = open(url.path + ".lock", O_CREAT | O_RDWR, 0o600)
+        guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        defer { close(fd) }
+        guard flock(fd, LOCK_EX) == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        let previous = try load()
+        var next = previous
+        let result = try edit(&next)
+        if next != previous { try next.save(at: url) }
+        return result
+    }
 }
 
 struct PhysicalInputSource: Identifiable {
