@@ -79,6 +79,75 @@ public struct SpeakerInvitation: Equatable, Sendable {
     }
 }
 
+/// Media volume in ten-thousandths, transmitted big-endian only after both peers opt in.
+public struct SpeakerLevel: Equatable {
+    public let value: Int
+    public var scalar: Float { Float(value) / 10_000 }
+
+    public init?(_ scalar: Float) {
+        guard (0...1).contains(scalar) else { return nil }
+        value = Int((scalar * 10_000).rounded())
+    }
+
+    public init?(value: Int) {
+        guard (0...10_000).contains(value) else { return nil }
+        self.value = value
+    }
+
+    fileprivate init(frame: Data) throws {
+        guard frame.count == 3,
+              let level = Self(value: frame.dropFirst().reduce(0) { $0 * 256 + Int($1) }) else {
+            throw audioFailure(L("Invalid audio control message"))
+        }
+        self = level
+    }
+
+    fileprivate func frame(_ type: UInt8) -> Data {
+        Data([type, UInt8(value >> 8), UInt8(truncatingIfNeeded: value)])
+    }
+}
+
+/// Owned by the sender's network worker, never the real-time capture callback.
+public final class SpeakerVolumeSync {
+    public struct Controls: Equatable {
+        public let level: SpeakerLevel
+        public let muted: Bool
+        public init(level: SpeakerLevel, muted: Bool) {
+            self.level = level
+            self.muted = muted
+        }
+        var effective: SpeakerLevel { muted ? SpeakerLevel(value: 0)! : level }
+    }
+
+    private let read: () -> Controls?
+    private let write: (Controls) -> Controls?
+    private var baseline: Controls?
+    private var lastEdit = 0
+
+    public init(initial: SpeakerLevel, read: @escaping () -> Controls?, write: @escaping (Controls) -> Controls?) {
+        self.read = read
+        self.write = write
+        // The receiver owns the starting level. Never push a remembered Mac value on connect.
+        baseline = write(Controls(level: initial, muted: false))
+    }
+
+    func change(for batch: Int) -> SpeakerLevel? {
+        guard let baseline, let current = read(), current != baseline else { return nil }
+        self.baseline = current
+        lastEdit = batch
+        return current.effective
+    }
+
+    func receive(_ level: SpeakerLevel, for batch: Int) {
+        // A delayed receipt cannot undo a slider edit or a key press during the read.
+        guard batch >= lastEdit else { return }
+        if let baseline {
+            guard baseline.effective != level, read() == baseline else { return }
+        }
+        baseline = write(Controls(level: level, muted: false))
+    }
+}
+
 public enum SpeakerProtocol {
     public static let sampleRate = 48000
     public static let channels = 2
@@ -87,17 +156,33 @@ public enum SpeakerProtocol {
     public static let acknowledgementInterval = 4
     public static let acknowledgement = Data([3])
 
-    public static func play(over wire: PeerAudioConnection, packets: AudioPacketBuffer, acknowledged: () -> Void) throws {
+    public static func receipt(level: SpeakerLevel?) -> Data {
+        level?.frame(3) ?? acknowledgement
+    }
+
+    public static func volumeCommand(from frame: Data) throws -> SpeakerLevel? {
+        guard frame.first == 4 else { return nil }
+        return try SpeakerLevel(frame: frame)
+    }
+
+    public static func play(over wire: PeerAudioConnection, packets: AudioPacketBuffer,
+                            volume: SpeakerVolumeSync? = nil, acknowledged: () -> Void) throws {
         let silence = Data(count: packetBytes)
         var batches = 0
         while true {
+            if let edit = volume?.change(for: batches + 1) { try wire.send(edit.frame(4)) }
             for _ in 0..<acknowledgementInterval {
                 try wire.send(Data([2]) + (try packets.read(until: Date().addingTimeInterval(0.02)) ?? silence))
             }
             // Keep the v1 acknowledgement cadence, with at most three unacknowledged batches (240 ms).
             batches += 1
             if batches < 3 { continue }
-            guard try wire.next(timeout: 1) == acknowledgement else { throw audioFailure(L("Invalid playback acknowledgment")) }
+            let receipt = try wire.next(timeout: 1)
+            if let volume, receipt.first == 3, receipt.count == 3 {
+                volume.receive(try SpeakerLevel(frame: receipt), for: batches - 2)
+            } else if receipt != acknowledgement {
+                throw audioFailure(L("Invalid playback acknowledgment"))
+            }
             if batches == 3 { acknowledged() }
         }
     }
@@ -222,17 +307,25 @@ public final class PeerAudioConnection: @unchecked Sendable {
         }
     }
 
-    /// The direct listener only exists while this peer has an active grant. Do not start media.
-    public func probe(peer: PairedPeer, invitations: [SpeakerInvitation] = []) throws {
+    /// Probe the authorized listener without starting media. Older peers omit volume.
+    public struct Capabilities {
+        public let volume: Bool
+    }
+
+    @discardableResult
+    public func probe(peer: PairedPeer, invitations: [SpeakerInvitation] = [],
+                      discoveredEndpoint: NWEndpoint? = nil) throws -> Capabilities {
         defer { cancel() }
-        guard let address = peer.effectiveAudioAddress else { throw audioFailure(L("No audio address configured")) }
-        try startDirect(address)
+        if let discoveredEndpoint { try startLAN(peer, endpoint: discoveredEndpoint) }
+        else if let address = peer.effectiveAudioAddress { try startDirect(address) }
+        else { throw audioFailure(L("No audio address configured")) }
         try authenticate(peer)
         var fields = kind == .speaker && peer.platform == .ipad ? SpeakerInvitation.fields(invitations) : [:]
         fields["operation"] = "probe"
         try request(fields)
         let reply = try JSONSerialization.jsonObject(with: response()) as? [String: Bool]
         guard reply?["available"] == true else { throw audioFailure(L("The other device did not confirm access")) }
+        return Capabilities(volume: reply?["volume"] == true)
     }
 
     private func discover(peer: PairedPeer, parameters: NWParameters) throws -> NWEndpoint {

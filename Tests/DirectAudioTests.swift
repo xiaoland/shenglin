@@ -83,7 +83,7 @@ final class DirectAudioTests: XCTestCase {
             XCTAssertEqual(request, ["operation": "probe"])
             try wire.respond(["available": true])
         } client: { peer in
-            try PeerAudioConnection(kind: .speaker).probe(peer: peer)
+            XCTAssertFalse(try PeerAudioConnection(kind: .speaker).probe(peer: peer).volume)
         }
         try exchange(kind: .speaker, wrongKey: true) { _ in XCTFail() } client: { peer in
             XCTAssertThrowsError(try PeerAudioConnection(kind: .speaker).probe(peer: peer))
@@ -96,9 +96,9 @@ final class DirectAudioTests: XCTestCase {
             let request = try JSONDecoder().decode([String: String].self, from: wire.response())
             XCTAssertEqual(request["operation"], "probe")
             XCTAssertEqual(SpeakerInvitation.slots.compactMap { SpeakerInvitation(request: request, slot: $0) }, tickets)
-            try wire.respond(["available": true])
+            try wire.respond(["available": true, "volume": true])
         } client: { peer in
-            try PeerAudioConnection(kind: .speaker).probe(peer: peer, invitations: tickets)
+            XCTAssertTrue(try PeerAudioConnection(kind: .speaker).probe(peer: peer, invitations: tickets).volume)
         }
     }
 
@@ -112,6 +112,73 @@ final class DirectAudioTests: XCTestCase {
         }
         try exchange(kind: .microphone, allowed: false) { _ in XCTFail() } client: { peer in
             XCTAssertThrowsError(try PeerAudioConnection().probe(peer: peer))
+        }
+    }
+
+    func testSpeakerVolumeStartsAtReceiverLevelAndIgnoresStaleReceipts() throws {
+        typealias Controls = SpeakerVolumeSync.Controls
+        let start = try XCTUnwrap(SpeakerLevel(0.25))
+        let edit = try XCTUnwrap(SpeakerLevel(0.125))
+        let zero = try XCTUnwrap(SpeakerLevel(0))
+        var hardware = Controls(level: try XCTUnwrap(SpeakerLevel(1)), muted: true)
+        let sync = SpeakerVolumeSync(initial: start, read: { hardware }, write: { hardware = $0; return hardware })
+        XCTAssertEqual(hardware, Controls(level: start, muted: false))
+        XCTAssertNil(sync.change(for: 1))
+        hardware = Controls(level: edit, muted: false)
+        sync.receive(start, for: 1)
+        XCTAssertEqual(sync.change(for: 2), edit)
+        sync.receive(start, for: 1)
+        XCTAssertEqual(hardware.level, edit)
+        sync.receive(edit, for: 2)
+        hardware = Controls(level: edit, muted: true)
+        XCTAssertEqual(sync.change(for: 3), zero)
+        sync.receive(zero, for: 3)
+        XCTAssertEqual(hardware, Controls(level: edit, muted: true))
+        hardware = Controls(level: edit, muted: false)
+        XCTAssertEqual(sync.change(for: 4), edit)
+        sync.receive(zero, for: 3)
+        XCTAssertEqual(hardware.level, edit)
+        sync.receive(start, for: 4)
+        XCTAssertEqual(hardware.level, start)
+        XCTAssertNil(sync.change(for: 5))
+        hardware = Controls(level: start, muted: true)
+        XCTAssertEqual(sync.change(for: 6), zero)
+        sync.receive(edit, for: 6)
+        XCTAssertEqual(hardware, Controls(level: edit, muted: false))
+        XCTAssertNil(sync.change(for: 7))
+    }
+
+    func testSpeakerVolumeFrameValidationAndFeedback() throws {
+        XCTAssertNil(SpeakerLevel(.nan))
+        XCTAssertNil(SpeakerLevel(1.1))
+        XCTAssertThrowsError(try SpeakerProtocol.volumeCommand(from: Data([4, 0])))
+        XCTAssertThrowsError(try SpeakerProtocol.volumeCommand(from: Data([4, 0x27, 0x11])))
+        XCTAssertThrowsError(try SpeakerProtocol.volumeCommand(from: Data([4, 0, 0, 0])))
+        XCTAssertNil(try SpeakerProtocol.volumeCommand(from: Data([2, 1, 0])))
+        XCTAssertEqual(try SpeakerProtocol.volumeCommand(from: Data([4, 0x27, 0x10]))?.scalar, 1)
+        XCTAssertEqual(SpeakerProtocol.receipt(level: nil), Data([3]))
+        let initial = try XCTUnwrap(SpeakerLevel(0.125))
+        let edited = try XCTUnwrap(SpeakerLevel(0.1875))
+        try exchange(kind: .speaker) { wire in
+            for batch in 1...6 {
+                if batch == 4 { XCTAssertEqual(try SpeakerProtocol.volumeCommand(from: wire.next()), edited) }
+                for _ in 0..<4 { _ = try SpeakerProtocol.pcm(from: wire.next()) }
+                if batch < 4 { try wire.send(SpeakerProtocol.receipt(level: initial)) }
+            }
+            try wire.send(SpeakerProtocol.receipt(level: edited))
+            for _ in 0..<4 { _ = try SpeakerProtocol.pcm(from: wire.next()) }
+            try wire.respond(["error": "结束"])
+        } client: { peer in
+            let wire = PeerAudioConnection(kind: .speaker)
+            defer { wire.cancel() }
+            try wire.connect(peer: peer)
+            var hardware: SpeakerVolumeSync.Controls?
+            let sync = SpeakerVolumeSync(initial: initial, read: { hardware }, write: { hardware = $0; return hardware })
+            let buffer = AudioPacketBuffer(packetBytes: SpeakerProtocol.packetBytes)
+            XCTAssertThrowsError(try SpeakerProtocol.play(over: wire, packets: buffer, volume: sync) {
+                hardware = .init(level: edited, muted: false)
+            }) { XCTAssertTrue($0.localizedDescription.contains("结束"), $0.localizedDescription) }
+            XCTAssertEqual(hardware?.level, edited)
         }
     }
 

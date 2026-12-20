@@ -26,6 +26,7 @@ constexpr AudioObjectPropertySelector AudioPush = 'NAMP';
 constexpr AudioObjectPropertySelector DeviceMute = 'NAMD';
 constexpr AudioObjectPropertySelector DeviceList = 'NADS';
 constexpr AudioObjectPropertySelector SpeakerList = 'NASS';
+constexpr AudioObjectPropertySelector SpeakerVolumeList = 'NASV';
 constexpr AudioObjectPropertySelector Diagnostics = 'NAMT';
 constexpr AudioObjectPropertySelector ClientDiagnostics = 'NAMC';
 constexpr AudioObjectPropertySelector AudioTrace = 'NAMA';
@@ -378,7 +379,7 @@ std::shared_ptr<aspl::Device> CreateDevice(std::shared_ptr<aspl::Context> contex
 }
 
 std::shared_ptr<aspl::Device> CreateSpeakerDevice(const std::shared_ptr<aspl::Context>& context,
-                                                  const std::string& id, const std::string& name) {
+                                                  const std::string& id, const std::string& name, bool volume) {
     aspl::DeviceParameters parameters;
     parameters.Name = "声邻 · " + name;
     parameters.Manufacturer = "声邻";
@@ -393,6 +394,14 @@ std::shared_ptr<aspl::Device> CreateSpeakerDevice(const std::shared_ptr<aspl::Co
     stream.Direction = aspl::Direction::Output;
     stream.Format = FloatPCM(parameters.SampleRate, parameters.ChannelCount);
     device->AddStreamAsync(stream);
+    if (volume) {
+        // Expose hardware controls without applying gain to the stream. The receiver applies it once.
+        aspl::VolumeControlParameters level;
+        level.Scope = kAudioObjectPropertyScopeOutput;
+        level.MaxRawVolume = 65535;
+        device->AddVolumeControlAsync(level);
+        device->AddMuteControlAsync(kAudioObjectPropertyScopeOutput);
+    }
     return device;
 }
 
@@ -411,18 +420,20 @@ public:
                 std::lock_guard lock(mutex_);
                 return CFDataCreate(nullptr, configuration_.data(), configuration_.size());
             }, [](CFPropertyListRef) {});
-        RegisterCustomProperty(SpeakerList,
-            []() -> CFPropertyListRef { return CFDataCreate(nullptr, nullptr, 0); },
-            [](CFPropertyListRef) {});
+        for (auto selector : {SpeakerList, SpeakerVolumeList}) {
+            RegisterCustomProperty(selector,
+                []() -> CFPropertyListRef { return CFDataCreate(nullptr, nullptr, 0); },
+                [](CFPropertyListRef) {});
+        }
     }
 
-    OSStatus ConfigureSpeakers(CFPropertyListRef value) {
+    OSStatus ConfigureSpeakers(CFPropertyListRef value, bool hasOptions) {
         if (!value || CFGetTypeID(value) != CFDataGetTypeID()) return kAudioHardwareIllegalOperationError;
         auto data = static_cast<CFDataRef>(value);
         if (CFDataGetLength(data) > 16384) return kAudioHardwareBadPropertySizeError;
         auto list = CFPropertyListCreateWithData(nullptr, data, kCFPropertyListImmutable, nullptr, nullptr);
         if (!list) return kAudioHardwareIllegalOperationError;
-        std::map<std::string, std::string> requested;
+        std::map<std::string, std::pair<std::string, bool>> requested;
         bool valid = CFGetTypeID(list) == CFDictionaryGetTypeID();
         if (valid) {
             auto dictionary = static_cast<CFDictionaryRef>(list);
@@ -433,10 +444,20 @@ public:
                 CFDictionaryGetKeysAndValues(dictionary, keys.data(), names.data());
                 for (CFIndex index = 0; valid && index < count; ++index) {
                     auto id = String(keys[index], 64);
-                    auto name = String(names[index], 160);
+                    auto label = names[index];
+                    bool volume = false;
+                    if (hasOptions) {
+                        if (CFGetTypeID(label) != CFDictionaryGetTypeID()) { valid = false; break; }
+                        auto spec = static_cast<CFDictionaryRef>(label);
+                        auto flag = CFDictionaryGetValue(spec, CFSTR("volume"));
+                        if (flag != kCFBooleanTrue && flag != kCFBooleanFalse) { valid = false; break; }
+                        volume = flag == kCFBooleanTrue;
+                        label = CFDictionaryGetValue(spec, CFSTR("name"));
+                    }
+                    auto name = String(label, 160);
                     valid = !id.empty() && !name.empty() &&
                         id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") == std::string::npos &&
-                        requested.emplace(id, name).second;
+                        requested.emplace(id, std::make_pair(name, volume)).second;
                 }
             }
         }
@@ -445,16 +466,18 @@ public:
         std::lock_guard lock(mutex_);
         for (auto it = speakers_.begin(); it != speakers_.end();) {
             const auto wanted = requested.find(it->first);
-            if (wanted == requested.end() || wanted->second != it->second.name) {
+            if (wanted == requested.end() || wanted->second.first != it->second.name ||
+                wanted->second.second != it->second.volume) {
                 it->second.device->SetIsAlive(false);
                 RemoveDevice(it->second.device);
                 it = speakers_.erase(it);
             } else ++it;
         }
-        for (const auto& [id, name] : requested) {
+        for (const auto& [id, spec] : requested) {
+            const auto& [name, volume] = spec;
             if (speakers_.count(id)) continue;
-            auto device = CreateSpeakerDevice(context_, id, name);
-            speakers_.emplace(id, SpeakerDevice{name, device});
+            auto device = CreateSpeakerDevice(context_, id, name, volume);
+            speakers_.emplace(id, SpeakerDevice{name, volume, device});
             AddDevice(device);
         }
         return noErr;
@@ -533,10 +556,12 @@ public:
     OSStatus SetPropertyData(AudioObjectID objectID, pid_t pid,
         const AudioObjectPropertyAddress* address, UInt32 qualifierSize, const void* qualifier,
         UInt32 size, const void* data) override {
-        if (address && (address->mSelector == DeviceList || address->mSelector == SpeakerList)) {
+        if (address && (address->mSelector == DeviceList || address->mSelector == SpeakerList ||
+                        address->mSelector == SpeakerVolumeList)) {
             if (size != sizeof(CFPropertyListRef) || !data) return kAudioHardwareBadPropertySizeError;
             const auto value = *static_cast<const CFPropertyListRef*>(data);
-            return address->mSelector == SpeakerList ? ConfigureSpeakers(value) : Configure(value, true);
+            return address->mSelector == DeviceList ? Configure(value, true)
+                : ConfigureSpeakers(value, address->mSelector == SpeakerVolumeList);
         }
         return aspl::Plugin::SetPropertyData(objectID, pid, address, qualifierSize, qualifier, size, data);
     }
@@ -555,6 +580,7 @@ private:
     std::vector<UInt8> configuration_;
     struct SpeakerDevice {
         std::string name;
+        bool volume;
         std::shared_ptr<aspl::Device> device;
     };
     std::map<std::string, SpeakerDevice> speakers_;

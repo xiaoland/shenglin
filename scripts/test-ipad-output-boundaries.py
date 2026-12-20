@@ -63,6 +63,7 @@ source = r'''import Foundation
  }
  func tick(_ now: Int64) -> String { observeManualTakeover(at: now); return coordinateOutput(at: now).0 }
  func direct(_ now: Int64) -> String { coordinateOutput(at: now).0 }
+ func speaker(_ value: Float, at now: Int64) { setSpeakerVolume(value, at: now) }
  func prepare(_ now: Int64) throws { try prepareForSharedInput(at: now) }
 '''+server_methods+r'''
 }
@@ -81,6 +82,26 @@ source = r'''import Foundation
 }
 @main struct Check {
  @MainActor static func main() throws {
+   let pad = Receiver(), level = pad.volume!
+   pad.request(revision: 1, at: 100)
+   assert(pad.tick(100) == "applied")
+   level.writeFails = true
+   pad.speaker(0.4, at: 101)
+   assert(!pad.peerLedger.manualTakeover && level.hasSnapshot)
+   level.writeFails = false
+   pad.speaker(.nan, at: 101)
+   assert(!pad.peerLedger.manualTakeover && level.value == 0.2)
+   pad.speaker(0.4, at: 102)
+   assert(pad.peerLedger.manualTakeover && !level.hasSnapshot)
+   _ = pad.tick(103); _ = pad.end(at: 104)
+   assert(level.value == 0.4)
+   pad.request(revision: 2, at: 106)
+   _ = pad.tick(106)
+   assert(pad.end(at: 107) == "restoring")
+   pad.speaker(0.125, at: 108)
+   level.finishRamp()
+   assert(level.value == 0.125 && !level.isRestoring && !level.hasSnapshot)
+
    let a = Receiver(), va = a.volume!
    a.request(revision: 1, at: 100)
    assert(a.tick(100) == "applied" && abs(va.value - 0.2) < 0.001)

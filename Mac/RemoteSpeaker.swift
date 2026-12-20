@@ -5,11 +5,49 @@ import Network
 import ShenglinCore
 #endif
 
+/// Only touch this session's virtual device while it is the selected output.
+private struct SpeakerControls {
+    let uid: String
+
+    private var route: OutputRoute? {
+        guard let route = try? OutputRoute.current(), route.uid == uid, route.isRemoteSpeaker else { return nil }
+        return route
+    }
+
+    func read() -> SpeakerVolumeSync.Controls? {
+        guard let route, let scalar = route.volume, let level = SpeakerLevel(scalar) else { return nil }
+        var mute = outputAddress(kAudioDevicePropertyMute, scope: kAudioObjectPropertyScopeOutput)
+        var value: UInt32 = 0
+        var size = UInt32(MemoryLayout.size(ofValue: value))
+        guard AudioObjectGetPropertyData(route.id, &mute, 0, nil, &size, &value) == noErr else { return nil }
+        return .init(level: level, muted: value != 0)
+    }
+
+    func write(_ controls: SpeakerVolumeSync.Controls) -> SpeakerVolumeSync.Controls? {
+        guard let route else { return nil }
+        var volume = outputAddress(kAudioDevicePropertyVolumeScalar, scope: kAudioObjectPropertyScopeOutput)
+        var mute = outputAddress(kAudioDevicePropertyMute, scope: kAudioObjectPropertyScopeOutput)
+        var scalar = controls.level.scalar
+        var muted: UInt32 = controls.muted ? 1 : 0
+        guard AudioObjectSetPropertyData(route.id, &volume, 0, nil, UInt32(MemoryLayout.size(ofValue: scalar)), &scalar) == noErr,
+              AudioObjectSetPropertyData(route.id, &mute, 0, nil, UInt32(MemoryLayout.size(ofValue: muted)), &muted) == noErr else { return nil }
+        return read()
+    }
+}
+
 /// The background agent owns discovery, HAL devices and playback on its main queue.
 final class RemoteSpeaker {
     private static let list = AudioObjectPropertySelector(0x4e415353) // NASS
 
-    static var driver: AudioObjectID? {
+    private static let volumeList = AudioObjectPropertySelector(0x4e415356) // NASV
+
+    static var supportsVolume: Bool {
+        guard let driver else { return false }
+        var address = outputAddress(volumeList)
+        return AudioObjectHasProperty(driver, &address)
+    }
+
+    private static var driver: AudioObjectID? {
         guard let plugin = VirtualMicrophone.pluginID else { return nil }
         var address = outputAddress(list)
         return AudioObjectHasProperty(plugin, &address) ? plugin : nil
@@ -22,7 +60,12 @@ final class RemoteSpeaker {
     private let invitations = SpeakerInvitationServer()
     private var probes = [String: PeerAudioConnection]()
     private var nextProbe = [String: TimeInterval]()
-    private var published = [String: String]()
+    private struct SpeakerSpec: Encodable, Equatable {
+        let name: String
+        let volume: Bool
+    }
+    private var capabilities = [String: PeerAudioConnection.Capabilities]()
+    private var published = [String: SpeakerSpec]()
     private var plugin: AudioObjectID?
     private var localOutputUID: String?
     private var localSystemOutputID: AudioObjectID?
@@ -58,6 +101,7 @@ final class RemoteSpeaker {
             invitations.remove(id)
         }
         invitations.update(peers: receivers)
+        capabilities = capabilities.filter { paired[$0.key] != nil }
         for wire in probes.values { wire.cancel() }
         probes.removeAll()
         nextProbe.removeAll()
@@ -101,24 +145,32 @@ final class RemoteSpeaker {
         poll()
     }
 
-    private func probeDirectSpeakers() {
+    private func probeSpeakers() {
         let now = ProcessInfo.processInfo.systemUptime
-        for (id, peer) in paired where peer.effectiveAudioAddress != nil && probes[id] == nil &&
+        for (id, peer) in paired where probes[id] == nil &&
             selectedUID != OutputRoute.remoteSpeakerPrefix + id && now >= nextProbe[id, default: 0] {
             if invitations.isWaiting(id) && !directOnline.contains(id) { continue }
+            // Probe a newly advertised iPad on LAN first, then resume direct standby probes.
+            let endpoint = peer.platform == .ipad && (peer.effectiveAudioAddress == nil || nextProbe[id] == nil && capabilities[id] == nil)
+                ? advertised[id] : nil
+            guard endpoint != nil || peer.effectiveAudioAddress != nil else { continue }
             let probe = PeerAudioConnection(kind: .speaker)
             let tickets = invitations.invitations(for: id)
             probes[id] = probe
             DispatchQueue.global(qos: .utility).async { [weak self] in
-                let available = (try? probe.probe(peer: peer, invitations: tickets)) != nil
+                let result = try? probe.probe(peer: peer, invitations: tickets, discoveredEndpoint: endpoint)
                 DispatchQueue.main.async {
                     guard let self, self.probes[id] === probe else { return }
                     self.probes[id] = nil
-                    let starting = tickets.isEmpty && !self.invitations.invitations(for: id).isEmpty
+                    let starting = (endpoint != nil && peer.effectiveAudioAddress != nil) ||
+                        (tickets.isEmpty && !self.invitations.invitations(for: id).isEmpty)
                     self.nextProbe[id] = ProcessInfo.processInfo.systemUptime + (starting ? 0 : 10)
                     guard self.selectedUID != OutputRoute.remoteSpeakerPrefix + id else { return }
-                    if available { self.directOnline.insert(id) }
-                    else { self.directOnline.remove(id) }
+                    if let result { self.capabilities[id] = result }
+                    if endpoint == nil {
+                        if result != nil { self.directOnline.insert(id) }
+                        else { self.directOnline.remove(id) }
+                    }
                     self.poll()
                 }
             }
@@ -131,13 +183,21 @@ final class RemoteSpeaker {
             return
         }
         let driver = Self.driver
-        if driver != nil { probeDirectSpeakers() }
-        let onlineIDs = paired.keys.filter { advertised[$0] != nil || directOnline.contains($0) || invitations.isWaiting($0) }.sorted().prefix(32)
+        if driver != nil { probeSpeakers() }
+        let onlineIDs = paired.keys.filter { id in
+            if directOnline.contains(id) || invitations.isWaiting(id) { return true }
+            // Avoid replacing a newly selected LAN device when its first probe completes.
+            if paired[id]?.platform == .ipad && capabilities[id] == nil && nextProbe[id] == nil { return false }
+            return advertised[id] != nil
+        }.sorted().prefix(32)
         let online = Dictionary(uniqueKeysWithValues: onlineIDs.compactMap { id in paired[id].map { (id, $0) } })
-        let names = online.mapValues { peer in
+        let volumeDriver = driver != nil && Self.supportsVolume
+        var specs = [String: SpeakerSpec]()
+        for (id, peer) in online {
             let clean = peer.name.replacingOccurrences(of: "\0", with: "")
             let label = PeerName.display(clean, fallback: peer.platform.displayName)
-            return String(decoding: label.utf8.prefix(156), as: UTF8.self)
+            specs[id] = SpeakerSpec(name: String(decoding: label.utf8.prefix(156), as: UTF8.self),
+                                    volume: volumeDriver && peer.platform == .ipad && capabilities[id]?.volume == true)
         }
         let route = try? OutputRoute.current()
         let system = AudioObjectID(kAudioObjectSystemObject)
@@ -152,18 +212,21 @@ final class RemoteSpeaker {
             restoreOutput(route)
             lastFailure = (peerID, L("Receiver offline or access revoked"))
         }
-        if let driver, plugin != driver || names != published ||
-            names.keys.contains(where: { VirtualMicrophone.deviceID(uid: OutputRoute.remoteSpeakerPrefix + $0) == nil }) {
+        if let driver, plugin != driver || specs != published ||
+            specs.keys.contains(where: { VirtualMicrophone.deviceID(uid: OutputRoute.remoteSpeakerPrefix + $0) == nil }) {
             do {
-                let data = try PropertyListEncoder().encode(names) as CFData
-                var value = data
-                var address = outputAddress(Self.list)
-                try outputCheck(AudioObjectSetPropertyData(driver, &address, 0, nil,
-                    UInt32(MemoryLayout<CFData>.size), &value), L("Update system sound outputs"))
-                if let failure = lastFailure, published[failure.id] == nil, names[failure.id] != nil {
+                let encoder = PropertyListEncoder()
+                let data = try volumeDriver ? encoder.encode(specs) : encoder.encode(specs.mapValues(\.name))
+                var value = data as CFData
+                var address = outputAddress(volumeDriver ? Self.volumeList : Self.list)
+                let result = withUnsafePointer(to: &value) {
+                    AudioObjectSetPropertyData(driver, &address, 0, nil, UInt32(MemoryLayout<CFData>.size), $0)
+                }
+                try outputCheck(result, L("Update system sound outputs"))
+                if let failure = lastFailure, published[failure.id] == nil, specs[failure.id] != nil {
                     lastFailure = nil
                 }
-                published = names
+                published = specs
                 plugin = driver
             } catch {
                 status = error.localizedDescription
@@ -180,7 +243,7 @@ final class RemoteSpeaker {
         guard let route, isRemote, let peer = online[peerID] else {
             stop()
             failedSelection = nil
-            status = lastFailure?.message ?? (names.isEmpty ? L("Waiting for an authorized receiver") : L("Select a device in Sound Output"))
+            status = lastFailure?.message ?? (specs.isEmpty ? L("Waiting for an authorized receiver") : L("Select a device in Sound Output"))
             return
         }
         guard selectedUID != route.uid, failedSelection != route.uid else { return }
@@ -214,6 +277,7 @@ final class RemoteSpeaker {
         selectedUID = uid
         status = L("Connecting to %@…", peer.name)
         let id = String(uid.dropFirst(OutputRoute.remoteSpeakerPrefix.count))
+        let controls = published[id]?.volume == true ? SpeakerControls(uid: uid) : nil
         // Prefer an already-awake receiver. When a recent probe is stale,
         // deliver exactly one invitation if the handshake doesn't finish.
         let wake = DispatchWorkItem { [weak self] in
@@ -236,11 +300,17 @@ final class RemoteSpeaker {
                     guard let self, self.wire === wire else { throw audioFailure(L("System audio output changed")) }
                     var fields = SpeakerInvitation.fields(self.invitations.invitations(for: id))
                     fields["operation"] = "play"
+                    if controls != nil { fields["volume"] = "1" }
                     return fields
                 }
                 try wire.request(request)
-                let response = try JSONSerialization.jsonObject(with: wire.response()) as? [String: Bool]
-                guard response?["ready"] == true else { throw audioFailure(L("The other device did not confirm playback")) }
+                struct Ready: Decodable { let ready: Bool; let volume: Int? }
+                let response = try JSONDecoder().decode(Ready.self, from: wire.response())
+                guard response.ready else { throw audioFailure(L("The other device did not confirm playback")) }
+                var volume: SpeakerVolumeSync?
+                if let controls, let value = response.volume, let initial = SpeakerLevel(value: value) {
+                    volume = SpeakerVolumeSync(initial: initial, read: controls.read, write: controls.write)
+                }
                 let packets = try DispatchQueue.main.sync {
                     guard let self, self.wire === wire, (try? OutputRoute.current().uid) == uid else {
                         throw audioFailure(L("System audio output changed"))
@@ -250,7 +320,7 @@ final class RemoteSpeaker {
                     self.capture = tap
                     return tap.packets
                 }
-                try SpeakerProtocol.play(over: wire, packets: packets) {
+                try SpeakerProtocol.play(over: wire, packets: packets, volume: volume) {
                     DispatchQueue.main.async { [weak self] in
                         guard let self, self.wire === wire else { return }
                         self.status = L("Playing on %@", peer.name)

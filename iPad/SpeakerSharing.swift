@@ -13,6 +13,9 @@ import UIKit
     private(set) var status = LocalizedStatus("Reception off")
     var changed: () -> Void = {}
     private let session: RemoteAudioSession
+    private let readVolume: () -> Float?
+    private let setVolume: (Float) -> Void
+    private var level: SpeakerLevel? { readVolume().flatMap(SpeakerLevel.init) }
 
     private var peers = [String: PairedPeer]()
     private let listeners = AudioListeners(.speaker)
@@ -23,8 +26,10 @@ import UIKit
     private var notifications = [NSObjectProtocol]()
     private var handoff: UIBackgroundTaskIdentifier = .invalid
 
-    init(session: RemoteAudioSession) {
+    init(session: RemoteAudioSession, readVolume: @escaping () -> Float?, setVolume: @escaping (Float) -> Void) {
         self.session = session
+        self.readVolume = readVolume
+        self.setVolume = setVolume
         SpeakerInvitations.shared.onInvitation = { [weak self] in
             self?.beginHandoff()
             self?.reconcile()
@@ -144,38 +149,46 @@ import UIKit
                           let operation = request["operation"], operation == "probe" || operation == "play" else {
                         throw audioFailure(L("Unsupported speaker request"))
                     }
-                    let slots: DispatchSemaphore? = try DispatchQueue.main.sync {
+                    let (slots, initial): (DispatchSemaphore?, SpeakerLevel?) = try DispatchQueue.main.sync {
                         guard let self, self.enabled, self.clients[id] != nil, binding.allowed(by: self.peers) else {
                             throw audioFailure(L("Sharing stopped"))
                         }
                         if binding.port != nil {
                             SpeakerInvitations.shared.listen(request, from: connection.endpoint, peer: peerID)
                         }
-                        guard operation == "play" else { return nil }
+                        guard operation == "play" else { return (nil, self.level) }
                         let player = try self.session.start(SpeakerPlayback { [weak self] in
                             guard let self, self.playingID == id else { return }
                             self.reconcile()
                         }, for: id)
                         self.reconcile()
-                        return player.slots
+                        return (player.slots, request["volume"] == "1" ? self.level : nil)
                     }
-                    guard let slots else { try wire.respond(["available": true]); return }
-                    try wire.respond(["ready": true])
+                    guard let slots else {
+                        try wire.respond(["available": true, "volume": initial != nil])
+                        return
+                    }
+                    if let initial { try wire.respond(["ready": true, "volume": initial.value]) }
+                    else { try wire.respond(["ready": true]) }
                     var received = 0
                     while true {
-                        let pcm = try SpeakerProtocol.pcm(from: wire.next())
+                        let frame = try wire.next()
+                        let boundary = received % SpeakerProtocol.acknowledgementInterval == 0
+                        let edit = initial != nil && boundary ? try SpeakerProtocol.volumeCommand(from: frame) : nil
+                        let pcm = try SpeakerProtocol.pcm(from: edit == nil ? frame : wire.next())
                         guard slots.wait(timeout: .now() + 0.3) == .success else {
                             playbackError = LocalizedStatus("Playback is falling behind. Start streaming again from your Mac.")
                             throw audioFailure(L("Remote playback buffer full"))
                         }
-                        try DispatchQueue.main.sync {
-                            guard let self, self.playingID == id, let player = self.player else { throw audioFailure(L("Reception stopped")) }
-                            try player.enqueue(pcm)
-                        }
                         received += 1
-                        if received % SpeakerProtocol.acknowledgementInterval == 0 {
-                            try wire.send(SpeakerProtocol.acknowledgement)
+                        let acknowledge = received % SpeakerProtocol.acknowledgementInterval == 0
+                        let level: SpeakerLevel? = try DispatchQueue.main.sync {
+                            guard let self, self.playingID == id, let player = self.player else { throw audioFailure(L("Reception stopped")) }
+                            if let edit { self.setVolume(edit.scalar) }
+                            try player.enqueue(pcm)
+                            return acknowledge && initial != nil ? self.level : nil
                         }
+                        if acknowledge { try wire.send(SpeakerProtocol.receipt(level: level)) }
                     }
                 } catch {
                     try? wire.respond(["error": String(error.localizedDescription.prefix(120))])

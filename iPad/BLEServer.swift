@@ -45,7 +45,11 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         if kind == .microphone { self?.publishLocalState(); self?.publishWiFiState() }
     })
     private lazy var microphone = MicrophoneSharing(session: remoteAudio)
-    private lazy var speaker = SpeakerSharing(session: remoteAudio)
+    private lazy var speaker = SpeakerSharing(session: remoteAudio,
+        readVolume: { [weak self] in self?.volume?.current() },
+        setVolume: { [weak self] value in
+            self?.setSpeakerVolume(value, at: Int64(Date().timeIntervalSince1970))
+        })
     @Published private(set) var speakerEnabled = false
     @Published private(set) var speakerStatus = LocalizedStatus("Reception off")
 
@@ -722,6 +726,13 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             persistPeerLedger()
         }
         outputPausedForInput = demand
+    }
+
+    private func setSpeakerVolume(_ value: Float, at now: Int64) {
+        guard volume?.setSpeakerVolume(value) == true,
+              !peerLedger.manualTakeover, peerLedger.activeCount(at: now) > 0 else { return }
+        peerLedger.takeOver(at: now)
+        persistPeerLedger()
     }
 
     private func coordinateOutput(at now: Int64, manualAtEnd: Bool = false) -> (String, Int) {

@@ -57,6 +57,13 @@ import Darwin
         UserDefaults.standard.synchronize()
     }
 
+    func setSpeakerVolume(_ value: Float) -> Bool {
+        guard (0...1).contains(value), write(value) else { return false }
+        // A deliberate edit also supersedes any pending automatic volume restoration.
+        _ = release(manual: true)
+        return true
+    }
+
     func manualOrRouteChanged() -> Bool {
         guard let saved = snapshot ?? roundBaseline else { return false }
         guard let now = current() else { return false }

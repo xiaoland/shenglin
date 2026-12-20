@@ -984,7 +984,7 @@ struct PeerDisplay: Identifiable, Equatable {
         lastAgentStatusRead = now
         let status = MicrophoneAgentStatus.current()
         if started && status == nil { checkMicrophoneService(registerIfNeeded: false) }
-        let driverReady = RemoteSpeaker.driver != nil
+        let driverReady = RemoteSpeaker.supportsVolume
         if speakerDriverReady != driverReady { speakerDriverReady = driverReady }
         let speakerMessage = status?.speaker ?? (microphoneServiceEnabled == false
             ? L("Allow Shenglin to run in the background in System Settings") : L("Background service status unavailable"))

@@ -44,9 +44,9 @@ int main() {
     assert(configure("<plist><array><dict><key>bundle</key><string>test.a</string><key>name</key><string>A</string></dict></array></plist>") == noErr);
     assert(plugin->GetDeviceCount() == 1 && plugin->GetDeviceByIndex(0)->GetDeviceUID() == device->GetDeviceUID());
 
-    auto configureSpeakers = [&](const char* xml) {
+    auto configureSpeakers = [&](const char* xml, AudioObjectPropertySelector selector = SpeakerList) {
         CFPropertyListRef value = CFDataCreate(nullptr, reinterpret_cast<const UInt8*>(xml), std::strlen(xml));
-        AudioObjectPropertyAddress address{SpeakerList, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+        AudioObjectPropertyAddress address{selector, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
         auto result = plugin->SetPropertyData(plugin->GetID(), 0, &address, 0, nullptr, sizeof(value), &value);
         CFRelease(value);
         return result;
@@ -67,6 +67,24 @@ int main() {
     assert(configureSpeakers("<plist><dict/></plist>") == noErr);
     assert(!speaker->GetIsAlive() && plugin->GetDeviceCount() == 1);
     assert(plugin->GetDeviceByIndex(0)->GetDeviceUID() == device->GetDeviceUID());
+
+    constexpr auto output = kAudioObjectPropertyScopeOutput;
+    assert(speaker->GetVolumeControlCount(output) == 0 && speaker->GetMuteControlCount(output) == 0);
+    const char* pad = "<plist><dict><key>pad</key><dict><key>name</key><string>iPad</string><key>volume</key><true/></dict></dict></plist>";
+    assert(configureSpeakers(pad, SpeakerVolumeList) == noErr);
+    auto padDevice = plugin->GetDeviceByIndex(1);
+    assert(padDevice->GetVolumeControlCount(output) == 1 && padDevice->GetMuteControlCount(output) == 1);
+    auto volume = padDevice->GetVolumeControlByIndex(output, 0);
+    assert(volume->SetScalarValue(0.3375f) == noErr);
+    assert(std::abs(volume->GetScalarValue() - 0.3375f) < 0.0001f);
+    auto mute = padDevice->GetMuteControlByIndex(output, 0);
+    assert(mute->SetIsMuted(true) == noErr && mute->GetIsMuted());
+    assert(configureSpeakers(pad, SpeakerVolumeList) == noErr && plugin->GetDeviceByIndex(1) == padDevice);
+    assert(configureSpeakers("<plist><dict><key>pad</key><dict><key>name</key><string>iPad</string><key>volume</key><integer>1</integer></dict></dict></plist>", SpeakerVolumeList) != noErr);
+    assert(plugin->GetDeviceByIndex(1) == padDevice);
+    assert(configureSpeakers("<plist><dict><key>pad</key><dict><key>name</key><string>iPad</string><key>volume</key><false/></dict></dict></plist>", SpeakerVolumeList) == noErr);
+    assert(!padDevice->GetIsAlive() && plugin->GetDeviceByIndex(1)->GetVolumeControlCount(output) == 0);
+    assert(configureSpeakers("<plist><dict/></plist>") == noErr);
 
     Microphone mono(44100, 1);
     mono.SetMute(false);
