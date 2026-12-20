@@ -434,16 +434,14 @@ class PeerTransport(private val context: Context, private val listener: Listener
     internal fun speakerPeers(): List<AudioPeer> = peers.values.filter { !it.pending && it.platform == "mac" && it.speakerShared }
         .map { AudioPeer(it.id, it.name, it.key.clone(), it.localRole, it.directAudioPort) }
 
-    fun setDirectAudio(id: String, enabled: Boolean) {
-        check(Looper.myLooper() == Looper.getMainLooper())
-        val peer = checkNotNull(peers[id]) { context.getString(R.string.no_longer_paired) }
-        check(!peer.pending && peer.platform == "mac") { context.getString(R.string.finish_mac_pairing) }
-        val previous = peer.directAudioPort
-        peer.directAudioPort = if (!enabled) null else previous ?: (42470..49150 step 2).first { port ->
-            peers.values.none { it.directAudioPort == port }
+    private fun assignAudioPorts() {
+        val used = peers.values.mapNotNullTo(mutableSetOf()) { it.directAudioPort }
+        for (peer in peers.values) {
+            if (!peer.pending && peer.platform == "mac" && peer.directAudioPort == null) {
+                peer.directAudioPort = nextAudioPort(used)
+                peer.directAudioPort?.let { used.add(it) }
+            }
         }
-        if (!persist()) { peer.directAudioPort = previous; error(context.getString(R.string.direct_save_failed)) }
-        publishPeers()
     }
 
     fun setSpeakerShared(id: String, shared: Boolean) {
@@ -896,7 +894,9 @@ class PeerTransport(private val context: Context, private val listener: Listener
             if (link.peer.pending) {
                 val pendingDeadline = link.peer.pendingExpiresAtMillis
                 link.peer.pending = false; link.peer.pendingExpiresAtMillis = 0
+                assignAudioPorts()
                 if (!persist()) {
+                    link.peer.directAudioPort = null
                     link.peer.pending = true; link.peer.pendingExpiresAtMillis = pendingDeadline
                     links.remove(link.peer.id); verifiedLan.remove(link.peer.id); verifiedWifi.remove(link.peer.id)
                     link.stop(); postStatus(context.getString(R.string.pairing_save_retry), isError = true); retryPending(link.peer); return
@@ -1073,6 +1073,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
             if (peer.id != item.getString("id")) throw JSONException(context.getString(R.string.invalid_id))
             peers[peer.id] = peer
         }
+        assignAudioPorts()
         val savedLedger = root.optJSONObject("ledger")
         if (savedLedger != null) {
             val rows = savedLedger.optJSONObject("records")

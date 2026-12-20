@@ -61,13 +61,36 @@ public struct PairedPeer: Codable, Sendable {
     public let transport: PeerTransport?
     public var microphoneShared: Bool?
     public var speakerShared: Bool?
-    /// On the sharing device, the two ports reserved for this Mac. Nil keeps LAN-only access.
+    /// On the sharing device, a stable port pair for this Mac. Each listener follows its own feature grant.
     public var directAudioPort: UInt16?
-    /// Separate opt-in. Older media grants never start a control listener.
+    /// A stable listening port assigned to each confirmed Mac on the iPad.
     public var directControlPort: UInt16?
     public var remoteDucking: Bool?
     /// On the Mac, the address to use for this specific pairing.
     public var audioAddress: DirectAudioAddress?
+    /// Learned only after a paired iPad answered the encrypted control channel.
+    public var discoveredRoute: DeviceRoute?
+    public var effectiveAudioAddress: DirectAudioAddress? {
+        audioAddress ?? discoveredRoute?.audioAddress
+    }
+
+    // Keep existing mappings stable across upgrades, reordering and unpairing.
+    static func assignDevicePorts(_ peers: inout [PairedPeer]) throws {
+        var used = Set(peers.compactMap(\.directControlPort))
+        for i in peers.indices where peers[i].platform == .mac && peers[i].directControlPort == nil {
+            guard let port = (42000...DirectAudioAddress.firstControlPort).reversed().first(where: { !used.contains($0) })
+            else { throw PairingError.invalidMessage }
+            peers[i].directControlPort = port
+            used.insert(port)
+        }
+        var audio = Set(peers.compactMap(\.directAudioPort))
+        for i in peers.indices where peers[i].platform == .mac && peers[i].directAudioPort == nil {
+            guard let port = stride(from: DirectAudioAddress.firstPort, through: 49150, by: 2)
+                .first(where: { !audio.contains($0) }) else { throw PairingError.invalidMessage }
+            peers[i].directAudioPort = port
+            audio.insert(port)
+        }
+    }
 
     public init(key: Data, name: String, platform: PeerPlatform, localRole: PeerRole,
                 peripheralID: UUID? = nil, transport: PeerTransport? = nil) throws {
@@ -78,6 +101,26 @@ public struct PairedPeer: Codable, Sendable {
         self.localRole = localRole
         self.peripheralID = peripheralID
         self.transport = transport
+    }
+}
+
+public struct DeviceRoute: Codable, Equatable, Sendable {
+    public let host: String
+    public let port: UInt16
+    public let audioPort: UInt16?
+
+    init?(host: String, port: UInt16, audioPort: UInt16?) {
+        guard DirectAudioAddress.valid(host), port != 0 else { return nil }
+        self.host = host
+        self.port = port
+        self.audioPort = audioPort
+    }
+
+    var audioAddress: DirectAudioAddress? {
+        guard let audioPort, (DirectAudioAddress.firstPort...49150).contains(audioPort),
+              audioPort.isMultiple(of: 2) else { return nil }
+        return try? DirectAudioAddress(host: host, microphonePort: audioPort,
+                                       speakerPort: audioPort + 1, controlPort: port)
     }
 }
 
@@ -104,7 +147,7 @@ public struct DirectAudioAddress: Codable, Equatable, Sendable {
         self.speakerPort = speakerPort
     }
 
-    private static func valid(_ name: String) -> Bool {
+    static func valid(_ name: String) -> Bool {
         guard !name.isEmpty, name.utf8.count <= 254 else { return false }
         if name.contains(":") {
             var ip = in6_addr()

@@ -20,6 +20,7 @@ struct ControlStatus: Codable {
         let platform: PeerPlatform
         let bluetoothVerified: Bool
         let wifiVerified: Bool
+        let directVerified: Bool?
         let spaceAllowed: Bool
         let target: Double?
     }

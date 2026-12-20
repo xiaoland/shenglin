@@ -103,7 +103,7 @@ public final class PeerAudioConnection: @unchecked Sendable {
     }
 
     public func connect(peer: PairedPeer, discoveredEndpoint: NWEndpoint? = nil) throws {
-        if discoveredEndpoint == nil, let address = peer.audioAddress {
+        if discoveredEndpoint == nil, let address = peer.effectiveAudioAddress {
             do { try startDirect(address) }
             catch {
                 // The speaker agent already tracks LAN availability. For a mounted microphone
@@ -149,8 +149,17 @@ public final class PeerAudioConnection: @unchecked Sendable {
         guard peer.platform == .ipad, let address = peer.audioAddress,
               let number = address.controlPort, number > 0, let port = NWEndpoint.Port(rawValue: number)
         else { throw audioFailure(L("Device port not set")) }
-        try start(NWConnection(host: .init(address.host), port: port, using: tcp))
+        _ = try connectControl(peer, to: .hostPort(host: .init(address.host), port: port))
+    }
+
+    func connectControl(_ peer: PairedPeer, to endpoint: NWEndpoint) throws -> NWEndpoint? {
+        guard peer.platform == .ipad else { throw PairingError.invalidMessage }
+        let candidate = NWConnection(to: endpoint, using: tcp)
+        try start(candidate)
         try authenticate(peer, service: "coordination")
+        // A Bonjour service resolves to a socket address only after connecting.
+        if case .hostPort = endpoint { return endpoint }
+        return candidate.currentPath?.remoteEndpoint
     }
 
     private func authenticate(_ peer: PairedPeer, service: String? = nil) throws {
@@ -173,7 +182,7 @@ public final class PeerAudioConnection: @unchecked Sendable {
     /// The direct listener only exists while this peer has an active grant. Do not start media.
     public func probe(peer: PairedPeer) throws {
         defer { cancel() }
-        guard let address = peer.audioAddress else { throw audioFailure(L("No audio address configured")) }
+        guard let address = peer.effectiveAudioAddress else { throw audioFailure(L("No audio address configured")) }
         try startDirect(address)
         try authenticate(peer)
         try request(["operation": "probe"])
@@ -241,7 +250,7 @@ public final class PeerAudioConnection: @unchecked Sendable {
     public func accept(_ candidate: NWConnection, peer: PairedPeer, direct: Bool = false) throws {
         try start(candidate)
         if direct {
-            guard peer.directAudioPort != nil && peer.platform == .mac else { throw audioFailure(L("Cross-network audio is not allowed")) }
+            guard peer.directAudioPort != nil && peer.platform == .mac else { throw audioFailure(L("Invalid cross-network audio port")) }
         } else {
             guard let path = candidate.currentPath,
                   path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet) else {
@@ -252,7 +261,7 @@ public final class PeerAudioConnection: @unchecked Sendable {
     }
 
     func acceptControl(_ candidate: NWConnection, peer: PairedPeer) throws {
-        guard peer.platform == .mac, peer.directControlPort != nil else { throw audioFailure(L("Direct connections are not allowed")) }
+        guard peer.platform == .mac else { throw PairingError.invalidMessage }
         try start(candidate)
         try proveIdentity(peer, domain: "coordination")
     }

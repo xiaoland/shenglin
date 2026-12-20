@@ -13,7 +13,6 @@
     <string name="advertise_failed">無法啟動藍牙廣播</string>
     <string name="advertise_restart_failed">無法重啟藍牙廣播</string>
     <string name="advertising_failed">藍牙廣播失敗：%1$s</string>
-    <string name="allow_direct">允許跨網音訊</string>
     <string name="allow_mic">允許使用內建麥克風</string>
     <string name="allow_playback">允許投放音訊</string>
     <string name="already_paired">該裝置已經配對</string>
@@ -74,9 +73,7 @@
     <string name="device_details">裝置詳情</string>
     <string name="device_unpaired">此裝置已取消配對</string>
     <string name="devices">裝置</string>
-    <string name="direct_description">允許此 Mac 透過 IP 或網域名稱直連，包括 VPN 和行動網路。</string>
-    <string name="direct_ports">麥克風 TCP %1$s · 揚聲器 TCP %2$s。僅開放已啟用且已授權的功能。</string>
-    <string name="direct_save_failed">無法儲存跨網音訊授權</string>
+    <string name="direct_ports">麥克風和揚聲器授權適用於所有可連線的網路。\n手動連線 · 麥克風 TCP %1$s · 揚聲器 TCP %2$s</string>
     <string name="discovery_failed">配對裝置發現失敗：%1$s</string>
     <string name="either_required">藍牙或網路滿足其一</string>
     <string name="eligible_count">%1$s 台符合協同空間條件</string>

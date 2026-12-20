@@ -10,6 +10,9 @@ views = (root / 'MacGUI/App.swift').read_text()
 pad_views = (root / 'iPad/App.swift').read_text()
 assert 'Button(L("Show Code on LAN")) { server.beginWiFiPairing() }' in pad_views
 assert 'Button(L("Pair with a Mac via Bluetooth")) { server.beginPairing() }' in pad_views
+assert 'Allow direct connections' not in pad_views
+assert 'Allow cross-network audio' not in pad_views and 'setDirectAudio' not in pad_views
+assert 'Let this Mac lower volume here remotely' in pad_views
 for settings in ((root / 'MacGUI/SettingsPanel.swift').read_text(), pad_views):
     assert '[.bluetoothOnly, .networkOnly, .nearbyOrWiFi, .nearbyAndWiFi]' in settings
     assert 'NetworkScope.allCases' in settings
@@ -187,7 +190,11 @@ remote.remoteAccepts = false
 state.peerDisplays = [remote]
 assert(state.coordinationStatus == "Nearby only")
 var offline = peer("ipad", connected: false, allowed: false)
-assert(offline.route == "Disconnected · No direct address")
+assert(offline.route == "Looking for paired devices")
+remote.localLink = true
+assert(remote.route == "LAN")
+remote.bluetooth = true
+assert(remote.route == "Bluetooth")
 offline.directConfigured = true
 assert(offline.route == "Retrying direct connection")
 state.pendingKey = Data([1])

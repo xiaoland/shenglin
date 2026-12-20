@@ -52,16 +52,17 @@ struct PeerDisplay: Identifiable, Equatable {
     var platform: PeerPlatform = .ipad
     var bluetooth = false
     var direct = false
+    var localLink = false
     var directConfigured = false
     var acceptsRemote = false
     var remoteAccepts = false
 
     var route: String {
         if pending { return L("Verifying pairing") }
-        if direct { return L("Direct") }
+        if direct && !localLink { return L("Direct") }
         if !connected {
             if directConfigured { return L("Retrying direct connection") }
-            return platform == .ipad ? L("Disconnected · No direct address") : L("Disconnected")
+            return platform == .ipad ? L("Looking for paired devices") : L("Disconnected")
         }
         return bluetooth ? L("Bluetooth") : L("LAN")
     }
@@ -231,6 +232,7 @@ struct PeerDisplay: Identifiable, Equatable {
                         connected: $0.connected, spaceAllowed: $0.spaceAllowed, pending: $0.pending, supportsAudio: $0.platform != .mac, platform: $0.platform, bluetooth: $0.bleAuthenticated)
         }).map { item in
             var row = item
+            row.localLink = item.connected
             row.direct = directOnline.contains(row.id)
             row.directConfigured = directConfigured.contains(row.id)
             row.connected = row.connected || row.direct
@@ -546,8 +548,8 @@ struct PeerDisplay: Identifiable, Equatable {
             do {
                 // Keep the old key until the iPad proves it accepted the new one.
                 let confirmedName = PeerName.display(pendingPadName ?? pairingPadName, fallback: "iPad")
-                try MacCredentials.promotePairing(key, name: confirmedName,
-                                                  peripheralID: pendingPadPeripheralID)
+                let peer = try MacCredentials.promotePairing(key, name: confirmedName,
+                                                             peripheralID: pendingPadPeripheralID)
                 pendingKey = nil
                 pendingExpiresAt = nil
                 pendingPadName = nil
@@ -555,6 +557,7 @@ struct PeerDisplay: Identifiable, Equatable {
                 preferences.set(sourceID(for: key), forKey: "pairedPadIdentity")
                 preferences.set(confirmedName, forKey: "pairedPadName")
                 padSessions[sourceID(for: key)]?.name = confirmedName
+                configureDirect(peer)
                 refreshPadDisplays()
                 pairingStatus = L("Paired. %@ accepted the new key.", confirmedName)
                 showPairing = false
@@ -633,6 +636,7 @@ struct PeerDisplay: Identifiable, Equatable {
                             self.pendingMacIDs.remove(source)
                             self.macPeerCount += 1
                             self.startDirectBLEPeer(peer)
+                            if peer.platform == .ipad { self.configureDirect(peer) }
                         } catch { self.errorMessage = L("Could not save verified device: %@", error.localizedDescription) }
                     }
                 }
@@ -1610,13 +1614,13 @@ struct PeerDisplay: Identifiable, Equatable {
         let peerStatuses = padSessions.values.map { session in
             ControlStatus.Peer(id: session.id, name: session.name, platform: .ipad,
                                bluetoothVerified: session.bleReachable, wifiVerified: session.wifiVerified,
-                               spaceAllowed: session.spaceAllowed,
+                               directVerified: directOnline.contains(session.id), spaceAllowed: session.spaceAllowed,
                                target: session.targetKnown ? session.target : nil)
         } + savedMacPeers.map { peer in
             let id = sourceID(for: peer.key)
             return ControlStatus.Peer(id: id, name: peer.name, platform: peer.platform,
                                       bluetoothVerified: directBLEVerified.contains(id), wifiVerified: macPeerVerified.contains(id),
-                                      spaceAllowed: macPeerAllowed.contains(id), target: nil)
+                                      directVerified: directOnline.contains(id), spaceAllowed: macPeerAllowed.contains(id), target: nil)
         }
         return ControlStatus(connection: connection, paired: paired, enabled: enabled, inputCount: inputCount,
                       captureDiagnostics: MicrophoneAgentStatus.current()?.diagnostics,
@@ -1792,6 +1796,10 @@ struct PeerDisplay: Identifiable, Equatable {
 }
 
 extension AppModel {
+    func hasDirectConnection(to id: String, at address: DirectAudioAddress) -> Bool {
+        controlLinks[id]?.isConnected(to: address) == true
+    }
+
     func setDirectAddress(_ address: DirectAudioAddress?, for id: String) throws {
         var peer = try audioPeer(id)
         try MacCredentials.setAudioAddress(address, for: peer.key)
@@ -1824,13 +1832,15 @@ extension AppModel {
         controlLinks.removeValue(forKey: id)?.stop()
         if peer.remoteDucking == true { remoteAllowed.insert(id) }
         else { remoteAllowed.remove(id) }
-        guard peer.audioAddress?.controlPort != nil else {
-            directConfigured.remove(id)
-            clearRemoteDemand(id)
-            return
-        }
-        directConfigured.insert(id)
-        let link = DirectCoordination(peer: peer, outgoing: { [unowned self] requested in
+        if peer.audioAddress != nil || peer.discoveredRoute != nil { directConfigured.insert(id) }
+        else { directConfigured.remove(id) }
+        let hosts = preferences.stringArray(forKey: "iPadDiscoveryHosts") ?? []
+        let link = DirectCoordination(peer: peer, hosts: hosts, routeChanged: { [unowned self] route in
+            do {
+                try MacCredentials.rememberRoute(route, for: peer.key)
+                self.directConfigured.insert(id)
+            } catch { self.errorMessage = error.localizedDescription }
+        }, outgoing: { [unowned self] requested in
             let active = self.enabled && !self.quitting
             return CoordinationFrame(acceptsRequests: active && self.remoteAllowed.contains(id),
                                      requestedByPeer: requested && active) {

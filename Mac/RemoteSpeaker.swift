@@ -53,7 +53,7 @@ final class RemoteSpeaker {
         for wire in probes.values { wire.cancel() }
         probes.removeAll()
         nextProbe.removeAll()
-        for id in directOnline where paired[id]?.audioAddress != previous[id]?.audioAddress {
+        for id in directOnline where paired[id]?.effectiveAudioAddress != previous[id]?.effectiveAudioAddress {
             directOnline.remove(id)
             if selectedUID == OutputRoute.remoteSpeakerPrefix + id {
                 let uid = selectedUID
@@ -95,7 +95,7 @@ final class RemoteSpeaker {
 
     private func probeDirectSpeakers() {
         let now = ProcessInfo.processInfo.systemUptime
-        for (id, peer) in paired where peer.audioAddress != nil && probes[id] == nil &&
+        for (id, peer) in paired where peer.effectiveAudioAddress != nil && probes[id] == nil &&
             selectedUID != OutputRoute.remoteSpeakerPrefix + id && now >= nextProbe[id, default: 0] {
             let probe = PeerAudioConnection(kind: .speaker)
             probes[id] = probe

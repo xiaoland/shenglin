@@ -13,7 +13,6 @@
     <string name="advertise_failed">无法启动蓝牙广播</string>
     <string name="advertise_restart_failed">无法重启蓝牙广播</string>
     <string name="advertising_failed">蓝牙广播失败：%1$s</string>
-    <string name="allow_direct">允许跨网音频</string>
     <string name="allow_mic">允许使用内置麦克风</string>
     <string name="allow_playback">允许投放音频</string>
     <string name="already_paired">该设备已经配对</string>
@@ -74,9 +73,7 @@
     <string name="device_details">设备详情</string>
     <string name="device_unpaired">此设备已取消配对</string>
     <string name="devices">设备</string>
-    <string name="direct_description">允许此 Mac 通过 IP 或域名直连，包括 VPN 和移动网络。</string>
-    <string name="direct_ports">麦克风 TCP %1$s · 扬声器 TCP %2$s。仅开放已授权且已开启的功能。</string>
-    <string name="direct_save_failed">无法保存跨网音频授权</string>
+    <string name="direct_ports">麦克风和扬声器授权适用于所有可达网络。\n手动连接 · 麦克风 TCP %1$s · 扬声器 TCP %2$s</string>
     <string name="discovery_failed">配对设备发现失败：%1$s</string>
     <string name="either_required">蓝牙或网络满足其一</string>
     <string name="eligible_count">%1$s 台符合协同空间条件</string>

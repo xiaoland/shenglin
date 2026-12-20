@@ -29,7 +29,9 @@ internal enum class AudioKind(val serviceType: String, val authenticationLabel: 
 
 internal data class AudioBinding(val peerID: String, val address: InetAddress?, val port: Int)
 
-/** LAN is advertised only on a physical address. A direct listener needs its own explicit grant. */
+internal fun nextAudioPort(used: Set<Int>): Int? = (42470..49150 step 2).firstOrNull { it !in used }
+
+/** Both routes use only peers authorized for this feature. Only the physical LAN advertises. */
 internal fun AudioKind.bindings(address: InetAddress?, peers: List<AudioPeer>) = buildMap {
     for (peer in peers) {
         if (address != null) put(AudioBinding(peer.id, address, 0), peer)

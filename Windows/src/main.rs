@@ -71,21 +71,6 @@ fn run() -> Result<()> {
             println!("{}", audio::probe(&args[1], seconds)?);
         }
         "status" => print_status(&store)?,
-        "direct" => {
-            ensure!(
-                args.len() == 3 && matches!(args[1].as_str(), "on" | "off"),
-                tr!(direct_usage)
-            );
-            let mut port = None;
-            store.change(|config| {
-                port = config.set_direct_audio(&args[2], args[1] == "on")?;
-                Ok(())
-            })?;
-            match port {
-                Some(base) => println!("{}", tr!(direct_enabled, base, base + 1)),
-                None => println!("{}", tr!(direct_disabled)),
-            }
-        }
         "speaker" => set_speaker(&store, &args[1..])?,
         "share" | "unshare" => {
             ensure!(args.len() == 3, tr!(share_usage));

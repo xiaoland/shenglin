@@ -1,7 +1,7 @@
 import Foundation
 import Network
 
-/// Keep Bonjour and explicitly permitted direct connections independent of one another.
+/// Bonjour and direct listeners use the same set of peers authorized for this feature.
 @MainActor final class AudioListeners {
     struct Binding: Hashable {
         let peerID: String

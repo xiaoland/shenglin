@@ -282,7 +282,6 @@ class PeerService : Service() {
     fun pair(id: String, code: String) { requireTransport().pair(id, code); publish() }
     fun setMicrophoneShared(id: String, shared: Boolean) { transport?.setMicrophoneShared(id, shared); publish() }
     fun forget(id: String) { checkNotNull(transport) { getString(R.string.connection_not_ready) }.forget(id); publish() }
-    fun setDirectAudio(id: String, enabled: Boolean) { checkNotNull(transport).setDirectAudio(id, enabled); publish() }
     fun setSpeakerShared(id: String, shared: Boolean) { transport?.setSpeakerShared(id, shared); publish() }
     fun refreshBluetooth() { transport?.refreshBluetooth(); publish() }
     private fun requireTransport(): PeerTransport {

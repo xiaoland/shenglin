@@ -13,7 +13,7 @@
     <key>NSBluetoothAlwaysUsageDescription</key><string>Use Bluetooth to coordinate recording activity and media volume with paired devices.</string>
     <key>NSLocalNetworkUsageDescription</key><string>Find paired devices, coordinate volume, and stream audio between authorized devices on your local network.</string>
     <key>NSMicrophoneUsageDescription</key><string>Share the built-in microphone with paired devices you authorize.</string>
-    <key>NSBonjourServices</key><array><string>_shenglin._tcp</string><string>_shenglin-pair4._tcp</string><string>_shenglin-mic._tcp</string><string>_shenglin-spk._tcp</string></array>
+    <key>NSBonjourServices</key><array><string>_shenglin._tcp</string><string>_shenglin-link._tcp</string><string>_shenglin-pair4._tcp</string><string>_shenglin-mic._tcp</string><string>_shenglin-spk._tcp</string></array>
     <key>UIBackgroundModes</key><array><string>bluetooth-peripheral</string><string>audio</string></array>
     <key>UILaunchScreen</key><dict/>
     <key>UISupportedInterfaceOrientations</key><array>

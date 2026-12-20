@@ -47,10 +47,11 @@ enum PairingStore {
 
     static func all() throws -> [PairedPeer] {
         guard let data = try read(peersAccount) else { return [] }
-        let peers = try JSONDecoder().decode([PairedPeer].self, from: data)
+        var peers = try JSONDecoder().decode([PairedPeer].self, from: data)
         guard peers.allSatisfy({ $0.key.count == 32 && !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }),
               Set(peers.map(\.key)).count == peers.count
         else { throw PairingError.invalidMessage }
+        try PairedPeer.assignDevicePorts(&peers)
         return peers
     }
 
@@ -71,33 +72,12 @@ enum PairingStore {
         return peers
     }
 
-    static func changeCoordination(_ key: Data, direct: Bool? = nil, ducking: Bool? = nil) throws -> [PairedPeer] {
+    static func setRemoteDucking(_ key: Data, enabled: Bool) throws -> [PairedPeer] {
         var peers = try all()
         guard let i = peers.firstIndex(where: { $0.key == key && $0.platform == .mac }) else {
             throw PairingError.invalidMessage
         }
-        if let direct {
-            let used = Set(peers.compactMap(\.directControlPort))
-            if direct && peers[i].directControlPort == nil {
-                guard let port = (42000...DirectAudioAddress.firstControlPort).reversed().first(where: { !used.contains($0) })
-                else { throw PairingError.invalidMessage }
-                peers[i].directControlPort = port
-            } else if !direct { peers[i].directControlPort = nil }
-        }
-        if let ducking { peers[i].remoteDucking = ducking }
-        try save(JSONEncoder().encode(peers), account: peersAccount)
-        return peers
-    }
-
-    static func setDirectAudio(_ key: Data, enabled: Bool) throws -> [PairedPeer] {
-        var peers = try all()
-        guard let index = peers.firstIndex(where: { $0.key == key && $0.platform == .mac }) else { throw PairingError.invalidMessage }
-        if enabled {
-            let used = Set(peers.compactMap(\.directAudioPort))
-            guard let port = peers[index].directAudioPort ?? stride(from: DirectAudioAddress.firstPort, through: 49150, by: 2)
-                .first(where: { !used.contains($0) }) else { throw audioFailure(L("No audio ports available")) }
-            peers[index].directAudioPort = port
-        } else { peers[index].directAudioPort = nil }
+        peers[i].remoteDucking = enabled
         try save(JSONEncoder().encode(peers), account: peersAccount)
         return peers
     }
@@ -144,6 +124,7 @@ enum PairingStore {
                                         name: PeerName.display(pending.name, fallback: "Mac"),
                                         platform: .mac, localRole: .responder))
         }
+        try PairedPeer.assignDevicePorts(&peers)
         try save(JSONEncoder().encode(peers), account: peersAccount)
         try? delete(pendingAccount)
         return peers
@@ -177,6 +158,7 @@ enum PairingStore {
         guard let peer = try pendingWiFi().first(where: { $0.key == key }) else { throw PairingError.expired }
         var peers = try all()
         peers.append(peer)
+        try PairedPeer.assignDevicePorts(&peers)
         try save(JSONEncoder().encode(peers), account: peersAccount)
         _ = try? pendingWiFi()
         return peers

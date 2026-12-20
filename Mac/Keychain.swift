@@ -34,14 +34,15 @@ enum MacCredentials {
         return peers
     }
 
-    private static func addPeer(key: Data, name: String, platform: PeerPlatform, localRole: PeerRole,
-                        peripheralID: UUID? = nil, transport: PeerTransport? = nil) throws {
+    @discardableResult private static func addPeer(key: Data, name: String, platform: PeerPlatform, localRole: PeerRole,
+                        peripheralID: UUID? = nil, transport: PeerTransport? = nil) throws -> PairedPeer {
         let peer = try PairedPeer(key: key, name: name, platform: platform,
                                   localRole: localRole, peripheralID: peripheralID, transport: transport)
         var records = try peers()
-        guard !records.contains(where: { $0.key == key }) else { return }
+        if let existing = records.first(where: { $0.key == key }) { return existing }
         records.append(peer)
         try save(JSONEncoder().encode(records), account: peersAccount)
+        return peer
     }
 
     private static func storedPendingMacPeers() throws -> [PendingMac] {
@@ -102,6 +103,14 @@ enum MacCredentials {
             throw PairingError.invalidMessage
         }
         records[index].remoteDucking = enabled
+        try save(JSONEncoder().encode(records), account: peersAccount)
+    }
+
+    static func rememberRoute(_ route: DeviceRoute, for key: Data) throws {
+        var records = try peers()
+        guard let i = records.firstIndex(where: { $0.key == key && $0.platform == .ipad }),
+              records[i].discoveredRoute != route else { return }
+        records[i].discoveredRoute = route
         try save(JSONEncoder().encode(records), account: peersAccount)
     }
 
@@ -193,12 +202,13 @@ enum MacCredentials {
         return deadline
     }
 
-    static func promotePairing(_ key: Data, name: String, peripheralID: UUID?) throws {
+    @discardableResult static func promotePairing(_ key: Data, name: String, peripheralID: UUID?) throws -> PairedPeer {
         guard let pending = try storedPendingPairing(), pending.key == key, pending.expiresAt > Date()
         else { throw PairingError.expired }
-        try addPeer(key: key, name: name, platform: .ipad, localRole: .initiator,
-                    peripheralID: peripheralID)
+        let peer = try addPeer(key: key, name: name, platform: .ipad, localRole: .initiator,
+                               peripheralID: peripheralID)
         try? delete(pendingAccount)
+        return peer
     }
 
     static func clearPendingPairing() throws { try delete(pendingAccount) }

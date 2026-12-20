@@ -65,15 +65,9 @@ Mac 需要本版 App 和已安装的声邻虚拟麦克风驱动。在“设置�
 
 ## 跨网音频
 
-在管理员 PowerShell 中使用已激活的 Mac 配对 ID 允许直连。命令会显示这台 Mac 的麦克风和扬声器 TCP 端口。每台 Mac 独立保存，重启后仍有效。
+与 Mac 配对后，麦克风和扬声器各授权一次，局域网、VPN 和可达的公网地址共用同一份授权。原有授权在更新后继续生效。仅配对不会开放音频。需要停止共享时，使用 `unshare` 撤回相应输入或 `speaker deny` 撤回扬声器权限，对所有网络同时生效。
 
-```powershell
-& $shenglin direct on '<Mac 配对 ID>'
-& $shenglin status
-& $shenglin direct off '<Mac 配对 ID>'
-```
-
-`status.peers[].directAudioPort` 是麦克风端口，扬声器使用下一端口。值为 `null` 表示已关闭直连。只有已共享的输入或已开启并授权的扬声器才监听对应端口。用 `direct off` 停止两项直连，保留原有功能授权。局域网发现仍使用单独的端口。
+用 `& $shenglin status` 查看 `peers[].directAudioPort`，这是该 Mac 的麦克风端口，扬声器使用下一端口。已分配的端口不代表正在监听。只有已共享的输入或已开启并授权的扬声器才监听对应端口。
 
 安装脚本的防火墙规则只覆盖本地子网。跨网使用时，请在已有 VPN 或防火墙策略中允许这台 Mac 访问实际需要的 TCP 端口。直连无需转发 mDNS，`--bind` 仍只选择用于局域网配对、发现和音量协同的物理地址。在 Mac「设备」中展开 Windows 设备，点「音频直连…」，填写可达的 IP 或域名和命令显示的两个端口。
 

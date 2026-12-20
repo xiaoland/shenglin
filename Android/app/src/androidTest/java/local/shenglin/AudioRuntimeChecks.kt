@@ -65,19 +65,20 @@ object AudioRuntimeChecks {
             test.runOnMainSync { context.startForegroundService(Intent(context, PeerService::class.java).setAction("START_MICROPHONE")) }
             await { state().microphoneEnabled }
             checkListenerIsolation(test)
-            val direct = enableDirect(test, service!!, id, false)
+            val direct = directAddress(service!!, id, false)
             Client(direct, key).use { mic ->
                 mic.probe()
                 check(!state().microphoneCapturing)
             }
             Client(direct, key).use { mic ->
                 mic.stream(); mic.packets(12)
-                test.runOnMainSync { service!!.setDirectAudio(id, false) }
+                test.runOnMainSync { service!!.setMicrophoneShared(id, false) }
                 await { !state().microphoneCapturing }
                 check(runCatching { mic.packets(50) }.exceptionOrNull() is java.io.IOException)
             }
             checkClosed(direct)
-            result.putString("direct", "麦克风直连、无采集探测及跨网撤权通过，继续检查局域网。")
+            test.runOnMainSync { service!!.setMicrophoneShared(id, true) }
+            result.putString("direct", "麦克风直连、无采集探测及撤销功能授权通过，继续检查局域网。")
             val nsd = context.getSystemService(NsdManager::class.java)
             val endpoint = resolve(nsd, "${Crypto.serviceName(key)}-responder")
             Client(endpoint, key).use { list ->
@@ -136,19 +137,20 @@ object AudioRuntimeChecks {
         test.runOnMainSync { context.startForegroundService(Intent(context, PeerService::class.java).setAction("START_SPEAKER")) }
         await { service.state.value.speakerEnabled }
         check(!service.state.value.enabled && !service.state.value.microphoneEnabled)
-        val direct = enableDirect(test, service, id, true)
+        val direct = directAddress(service, id, true)
         Client(direct, key, "speaker").use { it.probe() }
         check(mediaPlayers() == baseline)
         Client(direct, key, "speaker").use { client ->
             client.startPlayback()
             client.playPackets(12)
             await { mediaPlayers() > baseline }
-            test.runOnMainSync { service.setDirectAudio(id, false) }
+            test.runOnMainSync { service.setSpeakerShared(id, false) }
             await { mediaPlayers() == baseline }
             check(runCatching { client.playPackets(4) }.exceptionOrNull() is java.io.IOException)
         }
         checkClosed(direct)
-        result.putString("direct", "扬声器直连、无播放探测及跨网撤权通过，继续检查局域网。")
+        test.runOnMainSync { service.setSpeakerShared(id, true) }
+        result.putString("direct", "扬声器直连、无播放探测及撤销功能授权通过，继续检查局域网。")
         val nsd = context.getSystemService(NsdManager::class.java)
         val name = "${Crypto.serviceName(key)}-responder"
         var endpoint = resolve(nsd, name, "_shenglin-spk._tcp.")
@@ -194,11 +196,9 @@ object AudioRuntimeChecks {
         }
     }
 
-    private fun enableDirect(test: Instrumentation, service: PeerService, id: String, speaker: Boolean): InetSocketAddress {
-        fun port() = service.state.value.peers.single { it.id == id }.directAudioPort
-        check(port() == null)
-        test.runOnMainSync { service.setDirectAudio(id, true) }
-        return InetSocketAddress("127.0.0.1", checkNotNull(port()) + if (speaker) 1 else 0)
+    private fun directAddress(service: PeerService, id: String, speaker: Boolean): InetSocketAddress {
+        val port = service.state.value.peers.single { it.id == id }.directAudioPort
+        return InetSocketAddress("127.0.0.1", checkNotNull(port) + if (speaker) 1 else 0)
     }
 
     private fun checkClosed(endpoint: InetSocketAddress) {

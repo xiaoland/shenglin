@@ -94,28 +94,25 @@ private struct MainView: View {
                             LabeledContent(L("Connection"), value: peer.link)
                             LabeledContent(L("Automatic volume reduction"), value: server.enabled ? peer.space : L("Paused"))
                             if peer.canSendToSpeaker {
-                                DeviceSwitch(L("Allow direct connections"), value: Binding(
-                                    get: { peer.directControlPort != nil },
-                                    set: { server.changeCoordination(peer.id, direct: $0) }))
-                                if let port = peer.directControlPort {
-                                    Text(L("Device TCP %@ · Stays connected with audio sharing off.", String(port))).foregroundStyle(.secondary)
-                                }
                                 DeviceSwitch(L("Let this Mac lower volume here remotely"), value: Binding(
                                     get: { peer.remoteDucking },
-                                    set: { server.changeCoordination(peer.id, ducking: $0) }))
+                                    set: { server.setRemoteDucking(peer.id, enabled: $0) }))
                             }
                             DeviceSwitch(L("Allow microphone access"), value: Binding(
                                 get: { peer.microphoneShared }, set: { server.setMicrophoneShared(peer.id, shared: $0) }))
                             if peer.canSendToSpeaker {
                                 DeviceSwitch(L("Allow audio playback"), value: Binding(
                                     get: { peer.speakerShared }, set: { server.setSpeakerShared(peer.id, shared: $0) }))
-                                DeviceSwitch(L("Allow cross-network audio"), value: Binding(
-                                    get: { peer.directAudioPort != nil }, set: { server.setDirectAudio(peer.id, enabled: $0) }))
-                                if let port = peer.directAudioPort {
-                                    Text(L("Microphone TCP %@ · Speaker TCP %@. Only enabled features with permission are available.", String(port), String(Int(port) + 1)))
-                                        .foregroundStyle(.secondary)
-                                } else {
-                                    Text(L("Allow this Mac to connect by IP address or hostname, including over VPN or mobile networks.")).foregroundStyle(.secondary)
+                                Text(L("Microphone and speaker permissions apply on all reachable networks."))
+                                    .font(.footnote).foregroundStyle(.secondary)
+                                if let port = peer.directControlPort {
+                                    DisclosureGroup(L("Manual connection details")) {
+                                        LabeledContent(L("Device port"), value: String(port))
+                                        if let audio = peer.directAudioPort {
+                                            LabeledContent(L("Microphone port"), value: String(audio))
+                                            LabeledContent(L("Speaker port"), value: String(Int(audio) + 1))
+                                        }
+                                    }
                                 }
                             }
                             Button(L("Unpair"), role: .destructive) {

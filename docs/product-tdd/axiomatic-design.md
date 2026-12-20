@@ -25,7 +25,7 @@
 | D | 只向指定关系开放指定麦克风，撤权立即拒绝后续使用 | [逐输入授权](../../Windows/src/store.rs)和移动端逐关系的 `microphoneShared` |
 | E | 只接收获准 Mac 的扬声器请求，授权与麦克风分开 | [逐 Mac 的 speakerShared](../../iPad/BLEServer.swift) 及对应平台授权存储 |
 | F | 在物理局域网发布和发现获准的音频用途，单个监听失败不阻塞其他监听 | [Bonjour 与 NSD 绑定](../../Android/app/src/main/java/local/shenglin/transport/PeerAudioServer.kt)按关系、用途、地址维护，独立重试 |
-| G | 仅在另行允许时开放跨网音频。撤回跨网许可保留 LAN，探测不占用硬件 | [直连端口对与单独监听](../../iPad/AudioListeners.swift)、[地址、认证与探测](../../Shared/PeerAudioConnection.swift)。麦克风和扬声器仍各自验权 |
+| G | 每项音频授权适用于所有网络。撤权关闭该项的所有路径，探测不占用硬件 | [直连端口对与单独监听](../../iPad/AudioListeners.swift)、[地址、认证与探测](../../Shared/PeerAudioConnection.swift)。麦克风和扬声器仍各自验权 |
 | H | 将指定本地或远端输入挂载为稳定的 Mac 设备，能选择上游和单独移除 | [远端来源与设备标识](../../Mac/RemoteMicrophoneMount.swift)、[虚拟输入发布](../../Mac/VirtualMicrophone.swift) |
 | I | 单独切换某台虚拟设备的静音、快捷键和可用的输入增益，其他设备维持原状 | [按设备保存和应用控制值](../../MacGUI/AppModel.swift)、[独立样本与静音控制](../../Driver/Driver.cpp) |
 | J | 每个有效来源只记一次，拒绝过期和重放，结束或撤销一方不清除其他请求 | [DemandLedger](../../Core/src/lib.rs) 按关系、版本与失效时间受理，持久化后在恢复时重验 |

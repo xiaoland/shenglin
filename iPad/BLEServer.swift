@@ -165,7 +165,6 @@ struct PairedPeerDisplay: Identifiable, Equatable {
                                           options: [CBPeripheralManagerOptionRestoreIdentifierKey: "ShenglinPeripheral"])
             pendingWiFiPeers = try PairingStore.pendingWiFi()
             startWiFi()
-            for peer in pairedPeers where peer.directControlPort != nil { configureDirect(peer) }
             note("BLUETOOTH_MANAGER_CREATED")
             peerTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
                 Task { @MainActor [weak self] in
@@ -181,17 +180,6 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     }
 
     func setSpeakerEnabled(_ value: Bool) { speaker.setEnabled(value) }
-
-    func setDirectAudio(_ id: String, enabled: Bool) {
-        guard let peer = pairedPeers.first(where: { sourceID(for: $0.key) == id }) else { return }
-        do {
-            pairedPeers = try PairingStore.setDirectAudio(peer.key, enabled: enabled)
-            microphone.update(peers: pairedPeers)
-            speaker.update(peers: pairedPeers)
-            refreshPeerDisplays()
-            peerRemovalError = nil
-        } catch { peerRemovalError = L("Could not save cross-network audio access. %@", error.localizedDescription) }
-    }
 
     func setSpeakerShared(_ id: String, shared: Bool) {
         guard let peer = pairedPeers.first(where: { sourceID(for: $0.key) == id }) else { return }
@@ -320,7 +308,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             let receives = acceptsRemote(source)
             let sends = remoteReceivers.contains(source)
             let connected = ble || wifi || direct
-            let route = direct ? L("Direct") : ble ? L("Bluetooth") : wifi ? L("LAN") : L("Waiting to connect")
+            let route = ble ? L("Bluetooth") : wifi ? L("LAN") : direct ? L("Direct") : L("Waiting to connect")
             let activity: String
             if !enabled { activity = L("Paused") }
             else if nearby { activity = connected ? L("Ready") : L("Reconnecting") }
@@ -333,7 +321,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
                 connected: connected, allowsCoordination: nearby || (enabled && direct && (receives || sends)),
                 microphoneShared: peer.microphoneShared == true, speakerShared: peer.speakerShared == true,
                 canSendToSpeaker: peer.platform == .mac, directAudioPort: peer.directAudioPort,
-                directControlPort: peer.directControlPort, remoteDucking: peer.remoteDucking == true, direct: direct)
+                directControlPort: peer.directControlPort, remoteDucking: peer.remoteDucking == true, direct: direct && !ble && !wifi)
         }
         if displays != pairedPeerDisplays { pairedPeerDisplays = displays }
     }
@@ -882,6 +870,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     }
 
     private func startWiFi() {
+        startPairedLinks()
         for record in pairedPeers + pendingWiFiPeers {
             let peerKey = record.key
             let source = sourceID(for: peerKey)
@@ -910,6 +899,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
                     if self.pendingWiFiPeers.contains(where: { $0.key == peerKey }) {
                         do {
                             self.pairedPeers = try PairingStore.promoteWiFi(peerKey)
+                            self.startPairedLinks()
                             self.pendingWiFiPeers.removeAll { $0.key == peerKey }
                             self.pairedKeys = self.pairedPeers.map(\.key)
                             self.pairedCount = self.pairedKeys.count
@@ -1062,14 +1052,11 @@ extension BLEServer {
         enabled && pairedPeers.contains { $0.remoteDucking == true && sourceID(for: $0.key) == id }
     }
 
-    func changeCoordination(_ id: String, direct: Bool? = nil, ducking: Bool? = nil) {
+    func setRemoteDucking(_ id: String, enabled: Bool) {
         guard let peer = pairedPeers.first(where: { sourceID(for: $0.key) == id }) else { return }
         do {
-            pairedPeers = try PairingStore.changeCoordination(peer.key, direct: direct, ducking: ducking)
-            if let changed = pairedPeers.first(where: { $0.key == peer.key }), direct != nil {
-                configureDirect(changed)
-            }
-            if ducking == false || direct == false { clearRemoteDemand(id) }
+            pairedPeers = try PairingStore.setRemoteDucking(peer.key, enabled: enabled)
+            if !enabled { clearRemoteDemand(id) }
             refreshPeerDisplays()
             peerRemovalError = nil
         } catch { peerRemovalError = L("Could not save device settings. %@", error.localizedDescription) }
@@ -1084,16 +1071,25 @@ extension BLEServer {
         if change.ended { _ = coordinateOutput(at: now, manualAtEnd: change.manualAtEnd) }
     }
 
-    private func configureDirect(_ peer: PairedPeer) {
-        let id = sourceID(for: peer.key)
-        controlLinks.removeValue(forKey: id)?.stop()
-        guard peer.directControlPort != nil else { return }
+    private func startPairedLinks() {
+        for peer in pairedPeers where peer.platform == .mac {
+            let id = sourceID(for: peer.key)
+            if controlLinks[id] == nil { configureDirect(peer, id: id) }
+        }
+    }
+
+    private func configureDirect(_ peer: PairedPeer, id: String) {
         let link = DirectCoordination(peer: peer, outgoing: { [unowned self] requested in
-            CoordinationFrame(acceptsRequests: self.acceptsRemote(id), requestedByPeer: requested && self.enabled) {
+            var frame = CoordinationFrame(acceptsRequests: self.acceptsRemote(id), requestedByPeer: requested && self.enabled) {
                 let recording = self.microphone.capturing ? nil : self.sampleRecording()
                 guard recording != false else { return nil }
                 return self.signLocalState(key: peer.key, recording: recording, allowed: true)
             }
+            if let current = self.pairedPeers.first(where: { $0.key == peer.key }),
+               current.microphoneShared == true || current.speakerShared == true {
+                frame.audioPort = current.directAudioPort
+            }
+            return frame
         }, incoming: { [unowned self] request in
             guard let request else { self.clearRemoteDemand(id); return }
             let ack = self.processPeerUpdate(request, key: peer.key, now: Int64(Date().timeIntervalSince1970), direct: true)

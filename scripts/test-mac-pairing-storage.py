@@ -68,12 +68,21 @@ try check(MacCredentials.pendingPairing(excluding: MacCredentials.peers())?.key 
 MacCredentials.failedWrite = "pendingPeerV3"
 try MacCredentials.promotePairing(legacy, name: "iPad", peripheralID: peripheral)
 try check(MacCredentials.peers().map(\.key) == [legacy], "iPad promotion commits before cleanup")
+let learned = DeviceRoute(host: "192.0.2.10", port: 42469, audioPort: 42470)!
+try MacCredentials.rememberRoute(learned, for: legacy)
+try check(MacCredentials.peers().first?.effectiveAudioAddress?.host == learned.host, "use authenticated discovery")
+try MacCredentials.setAudioAddress(address, for: legacy)
+try check(MacCredentials.peers().first?.effectiveAudioAddress == address, "manual port mapping takes precedence")
+try MacCredentials.setAudioAddress(nil, for: legacy)
+try check(MacCredentials.peers().first?.discoveredRoute == learned, "restore discovery after removing manual address")
 try check(MacCredentials.pendingPairing(excluding: MacCredentials.peers()) == nil,
           "startup must not restore a promoted iPad as pending")
 try expectWriteFailure { try MacCredentials.removePeer(legacy) }
 try check(MacCredentials.peers().map(\.key) == [legacy], "failed iPad cleanup must preserve the saved key")
 MacCredentials.failedWrite = nil
 try MacCredentials.removePeer(legacy)
+try MacCredentials.rememberRoute(learned, for: legacy)
+try check(MacCredentials.peers().isEmpty, "late callbacks cannot restore a removed route")
 try check(MacCredentials.pendingPairing(excluding: MacCredentials.peers()) == nil &&
           MacCredentials.pendingMacPeers().map(\.key) == [other.key], "iPad revocation must survive reload")
 print("Mac 配对存储通过：提交、清理失败、重试、恢复和单设备撤销。")

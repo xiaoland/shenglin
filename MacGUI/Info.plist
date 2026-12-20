@@ -14,7 +14,7 @@
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSBluetoothAlwaysUsageDescription</key><string>Use Bluetooth to coordinate recording activity and media volume with paired devices.</string>
     <key>NSLocalNetworkUsageDescription</key><string>Find paired devices, coordinate volume, and stream audio between authorized devices on your local network.</string>
-    <key>NSBonjourServices</key><array><string>_shenglin._tcp</string><string>_shenglin-pair4._tcp</string><string>_shenglin-mic._tcp</string><string>_shenglin-spk._tcp</string></array>
+    <key>NSBonjourServices</key><array><string>_shenglin._tcp</string><string>_shenglin-link._tcp</string><string>_shenglin-pair4._tcp</string><string>_shenglin-mic._tcp</string><string>_shenglin-spk._tcp</string></array>
     <key>NSMicrophoneUsageDescription</key><string>Send microphone audio to apps using dedicated microphones and save audio locally for diagnostics.</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSAudioCaptureUsageDescription</key><string>Adjust audio from other apps or send the selected Shenglin output to a device on your local network.</string>

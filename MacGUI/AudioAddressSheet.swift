@@ -16,8 +16,8 @@ struct AudioAddressSheet: View {
         VStack(alignment: .leading, spacing: 16) {
             Text(L("Direct connection · %@", peer.name)).font(.title2.weight(.semibold))
             Text(peer.platform == .ipad
-                 ? L("Allow direct connections from this Mac on your iPad. Leave the device port blank for audio only. Testing does not record or play audio.")
-                 : L("Allow direct audio from this Mac on the other device, then enter its address and ports. Testing does not record or play audio."))
+                 ? L("Paired iPads connect automatically. Enter an address only if discovery fails or you use port forwarding. Testing does not record or play audio.")
+                 : L("Enter an address only if discovery fails. Microphone and speaker permissions apply on all reachable networks. Testing does not record or play audio."))
                 .foregroundStyle(.secondary)
             Form {
                 field(L("IP address or hostname"), $host, prompt: L("e.g. audio.example.com"))
@@ -43,7 +43,7 @@ struct AudioAddressSheet: View {
             do {
                 if let address = try model.audioPeer(peer.id).audioAddress {
                     host = address.host
-                    control = address.controlPort.map { String($0) } ?? ""
+                    control = String(address.controlPort ?? DirectAudioAddress.firstControlPort)
                     microphone = String(address.microphonePort)
                     speaker = String(address.speakerPort)
                     saved = true
@@ -60,7 +60,7 @@ struct AudioAddressSheet: View {
 
     private func address() throws -> DirectAudioAddress {
         try DirectAudioAddress(host: host, microphonePort: UInt16(microphone) ?? 0, speakerPort: UInt16(speaker) ?? 0,
-                               controlPort: peer.platform == .ipad && !control.isEmpty ? UInt16(control) ?? 0 : nil)
+                               controlPort: peer.platform == .ipad ? UInt16(control) ?? 0 : nil)
     }
 
     private func save(remove: Bool) {
@@ -75,8 +75,7 @@ struct AudioAddressSheet: View {
             var candidate = try model.audioPeer(peer.id)
             let proposed = try address()
             // Each paired Mac has one control slot. Reuse a verified session for this endpoint.
-            let verified = model.peerDisplays.contains { $0.id == peer.id && $0.direct }
-                && candidate.audioAddress?.host == proposed.host && candidate.audioAddress?.controlPort == proposed.controlPort
+            let verified = model.hasDirectConnection(to: peer.id, at: proposed)
             candidate.audioAddress = proposed
             checking = true
             message = ""

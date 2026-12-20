@@ -53,15 +53,10 @@
 "Allow Shenglin to use Bluetooth in Settings" = "请在系统设置中允许声邻使用蓝牙";
 "Allow Shenglin to use the microphone in the system prompt" = "请在系统弹窗中允许声邻使用麦克风";
 "Allow audio playback" = "允许投放音频";
-"Allow cross-network audio" = "允许跨网音频";
-"Allow direct audio from this Mac on the other device, then enter its address and ports. Testing does not record or play audio." = "在对方设备允许这台 Mac 跨网使用音频后，填写可达的地址和端口。测试不会录音或播放。";
-"Allow direct connections from this Mac on your iPad. Leave the device port blank for audio only. Testing does not record or play audio." = "在 iPad 的设备列表里允许这台 Mac 跨网连接。设备端口留空时只配置音频直连。测试不会录音或播放。";
-"Allow direct connections" = "允许跨网连接";
 "Allow microphone access for the receiving device" = "请为接收设备开启麦克风授权";
 "Allow microphone access in Settings" = "麦克风权限未授予，请在系统设置中允许";
 "Allow microphone access" = "允许使用内置麦克风";
 "Allow the Shenglin microphone service in System Settings" = "请在系统设置中允许声邻后台麦克风服务";
-"Allow this Mac to connect by IP address or hostname, including over VPN or mobile networks." = "允许此 Mac 通过 IP 或域名直连，包括 VPN 和移动网络。";
 "Also lower background volume when recording locally" = "本机录音时也降低背景音量";
 "Also send the shortcut to the active app" = "让前台应用也响应同一快捷键";
 "Another Mac is streaming audio" = "另一台 Mac 正在投放";
@@ -151,7 +146,6 @@
 "Code verified. Coordination will start once the connection is confirmed." = "验证码已验证，连接确认后加入协同。";
 "Code verified. Waiting for connection." = "验证码已通过，等待设备连接";
 "Code verified. Waiting for the new device to connect." = "验证码已通过，等待新设备连接";
-"Configure Direct…" = "配置直连…";
 "Connect and select a physical microphone first" = "请先连接并选择物理上游麦克风";
 "Connected · %@" = "已连接 · %@";
 "Connected · Direct · %@" = "已连接 · 跨网直连 · %@";
@@ -222,7 +216,6 @@
 "Could not restore microphone shortcuts: %@" = "无法恢复麦克风快捷键：%@";
 "Could not route the physical microphone to the dedicated device" = "无法把物理麦克风送入专用设备";
 "Could not save Bluetooth device ID: %@" = "无法保存蓝牙设备标识：%@";
-"Could not save cross-network audio access. %@" = "跨网音频授权保存失败。%@";
 "Could not save device ID: %@" = "无法保存设备标识：%@";
 "Could not save device name: %@" = "无法保存设备名称：%@";
 "Could not save device settings. %@" = "无法保存设备设置。%@";
@@ -268,12 +261,10 @@
 "Create system audio capture callback" = "创建系统音频采集回调";
 "Create system audio capture device" = "创建系统音频采集设备";
 "Create system audio tap (check system audio recording access)" = "创建系统音频 Tap（请检查系统音频录制授权）";
-"Cross-network audio is not allowed" = "未允许跨网音频";
 "Current media volume" = "当前媒体音量";
 "Dedicated Microphone" = "专用麦克风";
 "Dedicated microphone unavailable: %@" = "专用麦克风不可用：%@";
 "Default output unavailable" = "默认输出设备不可用";
-"Device TCP %@ · Stays connected with audio sharing off." = "设备 TCP %@ · 关闭音频共享后仍可连接。";
 "Device discovery failed: %@" = "设备发现失败：%@";
 "Device has been unpaired" = "设备已解除配对";
 "Device installation" = "设备安装";
@@ -303,10 +294,8 @@
 "Diagnostics…" = "诊断…";
 "Direct Audio…" = "音频直连…";
 "Direct connection · %@" = "配置直连 · %@";
-"Direct connections are not allowed" = "未允许设备直连";
 "Direct connections and audio sharing stay available when paused." = "暂停后仍可跨网直连、共享麦克风和扬声器。";
 "Direct" = "跨网直连";
-"Disconnected · No direct address" = "未连接 · 未配置直连";
 "Disconnected" = "未连接";
 "Done" = "完成";
 "Driver history blocks overwritten: %@" = "驱动取证流有 %@ 个块被覆盖";
@@ -317,6 +306,7 @@
 "Enter a bundle ID (e.g. nz.owo.koe) or path:/absolute/path/to/executable" = "请输入 bundle ID（如 nz.owo.koe）或 path:/可执行文件/绝对路径";
 "Enter a bundle ID or path:/absolute/path/to/executable" = "请输入 bundle ID 或 path:/可执行文件/绝对路径";
 "Enter an IP address or hostname and two different ports (1–65535)" = "请填写 IP 或域名，以及两个不同的有效端口（1–65535）";
+"Enter an address only if discovery fails. Microphone and speaker permissions apply on all reachable networks. Testing does not record or play audio." = "仅在找不到设备时填写地址。麦克风和扬声器授权适用于所有可达网络。测试不会录音或播放。";
 "Enter the 6-digit code on the iPad" = "请输入 iPad 显示的 6 位验证码";
 "Enter the 6-digit code shown on iPad: " = "请输入 iPad 显示的 6 位验证码：";
 "Enter the 6-digit code" = "请输入 6 位验证码";
@@ -414,13 +404,15 @@
 "Lower background apps on this Mac" = "本机录音时降低背景音量";
 "Lower media volume to" = "媒体音量降至";
 "Lowered volume: %@" = "已调低：%@";
+"Manual Address…" = "手动填写地址…";
+"Manual connection details" = "手动连接信息";
 "Mark Event" = "标记现场";
 "Marked an event for %@. Recording continues automatically." = "已标记 %@ 的现场；取证会持续自动记录。";
 "Maximum media volume on this device." = "此设备的媒体音量上限。";
 "Media volume control is incompatible with this system" = "当前系统的媒体音量接口不兼容";
 "Media volume when another device records" = "其他设备录音时的媒体音量";
 "Menu bar app is not running or local control is unavailable" = "菜单栏 App 未运行或本机控制入口不可用";
-"Microphone TCP %@ · Speaker TCP %@. Only enabled features with permission are available." = "麦克风 TCP %@ · 扬声器 TCP %@。仅开放已授权且已开启的功能。";
+"Microphone and speaker permissions apply on all reachable networks." = "麦克风和扬声器授权适用于所有可达网络。";
 "Microphone operation failed: %@" = "麦克风操作失败：%@";
 "Microphone port" = "麦克风端口";
 "Microphone unavailable or access denied" = "麦克风不存在或未授权";
@@ -450,7 +442,6 @@
 "No Shenglin recordings to export in this folder" = "当前取证目录没有可导出的声邻记录";
 "No attempts left. Start pairing again." = "验证码尝试次数已用完，请重新开启配对";
 "No audio address configured" = "未设置音频地址";
-"No audio ports available" = "没有可分配的音频端口";
 "No commands yet" = "尚无命令";
 "No devices added" = "尚未添加设备";
 "No devices paired" = "尚未配对设备";
@@ -478,6 +469,7 @@
 "Pair with a Mac via Bluetooth" = "通过蓝牙与 Mac 配对";
 "Paired device not found" = "找不到已配对设备";
 "Paired devices" = "已配对设备";
+"Paired iPads connect automatically. Enter an address only if discovery fails or you use port forwarding. Testing does not record or play audio." = "已配对的 iPad 会自动连接。仅在找不到设备或使用端口映射时填写。测试不会录音或播放。";
 "Paired · Waiting to connect" = "已配对 · 等待连接";
 "Paired" = "已配对";
 "Paired. %@ accepted the new key." = "配对完成，%@ 已接受新密钥";

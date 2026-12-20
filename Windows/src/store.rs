@@ -52,26 +52,33 @@ pub struct Config {
     pub peers: Vec<Peer>,
 }
 impl Config {
-    pub fn set_direct_audio(&mut self, id: &str, enabled: bool) -> Result<Option<u16>> {
-        let index = self
-            .peers
-            .iter()
-            .position(|p| p.pending_until.is_none() && p.platform == "mac" && p.id() == id)
-            .ok_or_else(|| anyhow::anyhow!(tr!(no_active_mac)))?;
-        let port = if !enabled {
-            None
-        } else if let Some(port) = self.peers[index].direct_audio_port {
-            Some(port)
-        } else {
-            let free = (42470..=49150).step_by(2).find(|port| {
-                self.peers
-                    .iter()
-                    .all(|p| p.direct_audio_port != Some(*port))
+    // Ports are addresses, not grants. Only shared sources and authorized speakers
+    // get workers, regardless of whether the route is LAN or direct.
+    fn assign_audio_ports(&mut self) -> Result<()> {
+        let mut used = std::collections::HashSet::new();
+        for peer in &mut self.peers {
+            peer.direct_audio_port = peer.direct_audio_port.filter(|port| {
+                peer.platform == "mac"
+                    && peer.pending_until.is_none()
+                    && (42470..=49150).contains(port)
+                    && port % 2 == 0
+                    && used.insert(*port)
             });
-            Some(free.ok_or_else(|| anyhow::anyhow!(tr!(no_port)))?)
-        };
-        self.peers[index].direct_audio_port = port;
-        Ok(port)
+        }
+        let mut available = (42470..=49150).step_by(2).filter(|p| !used.contains(p));
+        for peer in &mut self.peers {
+            if peer.platform == "mac"
+                && peer.pending_until.is_none()
+                && peer.direct_audio_port.is_none()
+            {
+                peer.direct_audio_port = Some(
+                    available
+                        .next()
+                        .ok_or_else(|| anyhow::anyhow!(tr!(no_port)))?,
+                );
+            }
+        }
+        Ok(())
     }
 }
 impl Default for Config {
@@ -155,12 +162,14 @@ impl Store {
         let now = crate::wire::now();
         c.peers
             .retain(|p| p.pending_until.is_none_or(|deadline| deadline > now));
+        c.assign_audio_ports()?;
         Ok(c)
     }
     pub fn change(&self, change: impl FnOnce(&mut Config) -> Result<()>) -> Result<()> {
         let _lock = self.lock("config.lock")?;
         let mut c = self.load_unlocked()?;
         change(&mut c)?;
+        c.assign_audio_ports()?;
         atomic(
             &self.0.join("settings.bin"),
             &protect(serde_json::to_vec(&c)?, true)?,
@@ -254,7 +263,7 @@ fn private_acl(path: &Path) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
-    fn direct_audio_is_explicit_stable_and_separate_from_grants() {
+    fn audio_ports_follow_confirmed_macs_and_preserve_grants() {
         let first: Peer = serde_json::from_value(serde_json::json!({
             "key": vec![1; 32], "name": "Mac", "platform": "mac", "role": "initiator"
         }))
@@ -266,25 +275,20 @@ mod tests {
             peers: vec![first.clone(), second.clone()],
             ..Config::default()
         };
-        assert_eq!(config.peers[0].direct_audio_port, None);
-        assert!(config.set_direct_audio(&second.id(), true).is_err());
-        assert_eq!(
-            config.set_direct_audio(&first.id(), true).unwrap(),
-            Some(42470)
-        );
+        config.assign_audio_ports().unwrap();
+        assert_eq!(config.peers[0].direct_audio_port, Some(42470));
+        assert_eq!(config.peers[1].direct_audio_port, None);
         assert!(config.peers[0].sources.is_empty() && !config.peers[0].speaker_granted());
         config.peers[1].pending_until = None;
         config.peers[1].speaker_shared = true;
-        assert_eq!(
-            config.set_direct_audio(&second.id(), true).unwrap(),
-            Some(42472)
-        );
-        config.set_direct_audio(&first.id(), false).unwrap();
-        assert_eq!(
-            config.set_direct_audio(&second.id(), true).unwrap(),
-            Some(42472)
-        );
-        config.set_direct_audio(&second.id(), false).unwrap();
-        assert!(config.peers[1].speaker_granted());
+        config.assign_audio_ports().unwrap();
+        assert_eq!(config.peers[1].direct_audio_port, Some(42472));
+        config.peers.remove(0);
+        config.assign_audio_ports().unwrap();
+        assert_eq!(config.peers[0].direct_audio_port, Some(42472));
+        assert!(config.peers[0].speaker_granted());
+        config.peers[0].platform = "android".into();
+        config.assign_audio_ports().unwrap();
+        assert_eq!(config.peers[0].direct_audio_port, None);
     }
 }

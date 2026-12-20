@@ -39,7 +39,7 @@ final class RemoteMicrophoneCapture {
                         }
                         guard finite else { throw MicrophoneProtocol.failure(L("Invalid sample in remote audio")) }
                         if Date().timeIntervalSince(lastAuthorization) > 1 {
-                            guard try MacCredentials.peers().contains(where: { $0.key == peer.key && $0.audioAddress == peer.audioAddress }) else { throw MicrophoneProtocol.failure(L("Pairing or audio address changed")) }
+                            guard try MacCredentials.peers().contains(where: { $0.key == peer.key && $0.effectiveAudioAddress == peer.effectiveAudioAddress }) else { throw MicrophoneProtocol.failure(L("Pairing or audio address changed")) }
                             lastAuthorization = Date()
                         }
                         try receive(pcm)

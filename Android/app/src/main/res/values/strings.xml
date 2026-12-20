@@ -13,7 +13,6 @@
     <string name="advertise_failed">Could not start Bluetooth advertising</string>
     <string name="advertise_restart_failed">Could not restart Bluetooth advertising</string>
     <string name="advertising_failed">Bluetooth advertising failed: %1$s</string>
-    <string name="allow_direct">Allow cross-network audio</string>
     <string name="allow_mic">Allow microphone access</string>
     <string name="allow_playback">Allow audio playback</string>
     <string name="already_paired">Device already paired</string>
@@ -74,9 +73,7 @@
     <string name="device_details">Device Details</string>
     <string name="device_unpaired">Device unpaired</string>
     <string name="devices">Devices</string>
-    <string name="direct_description">Allow this Mac to connect by IP address or hostname, including over VPN or mobile networks.</string>
-    <string name="direct_ports">Microphone TCP %1$s · Speaker TCP %2$s. Only enabled features with permission are available.</string>
-    <string name="direct_save_failed">Could not save cross-network audio access</string>
+    <string name="direct_ports">Microphone and speaker permissions apply on all reachable networks.\nManual connection · Microphone TCP %1$s · Speaker TCP %2$s</string>
     <string name="discovery_failed">Pairing discovery failed: %1$s</string>
     <string name="either_required">Bluetooth or network</string>
     <string name="eligible_count">Devices meeting proximity requirements: %1$s</string>

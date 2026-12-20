@@ -53,15 +53,10 @@
 "Allow Shenglin to use Bluetooth in Settings" = "請在系統設定中允許聲鄰使用藍牙";
 "Allow Shenglin to use the microphone in the system prompt" = "請在系統彈窗中允許聲鄰使用麥克風";
 "Allow audio playback" = "允許投放音訊";
-"Allow cross-network audio" = "允許跨網音訊";
-"Allow direct audio from this Mac on the other device, then enter its address and ports. Testing does not record or play audio." = "在對方裝置允許這台 Mac 跨網使用音訊後，填寫可連線的位址和埠。測試不會錄音或播放。";
-"Allow direct connections from this Mac on your iPad. Leave the device port blank for audio only. Testing does not record or play audio." = "在 iPad 的裝置列表裡允許這台 Mac 跨網連線。裝置埠留空時只設定音訊直連。測試不會錄音或播放。";
-"Allow direct connections" = "允許跨網連線";
 "Allow microphone access for the receiving device" = "請為接收裝置開啟麥克風授權";
 "Allow microphone access in Settings" = "麥克風權限未授予，請在系統設定中允許";
 "Allow microphone access" = "允許使用內建麥克風";
 "Allow the Shenglin microphone service in System Settings" = "請在系統設定中允許聲鄰背景麥克風服務";
-"Allow this Mac to connect by IP address or hostname, including over VPN or mobile networks." = "允許此 Mac 透過 IP 或網域名稱直連，包括 VPN 和行動網路。";
 "Also lower background volume when recording locally" = "本機錄音時也降低背景音量";
 "Also send the shortcut to the active app" = "讓前景 App 也回應同一快速鍵";
 "Another Mac is streaming audio" = "另一台 Mac 正在投放";
@@ -151,7 +146,6 @@
 "Code verified. Coordination will start once the connection is confirmed." = "驗證碼已驗證，連線確認後加入協同。";
 "Code verified. Waiting for connection." = "驗證碼已通過，等待裝置連線";
 "Code verified. Waiting for the new device to connect." = "驗證碼已通過，等待新裝置連線";
-"Configure Direct…" = "設定直連…";
 "Connect and select a physical microphone first" = "請先連線並選擇實體輸入來源麥克風";
 "Connected · %@" = "已連線 · %@";
 "Connected · Direct · %@" = "已連線 · 跨網直連 · %@";
@@ -222,7 +216,6 @@
 "Could not restore microphone shortcuts: %@" = "無法恢復麥克風快速鍵：%@";
 "Could not route the physical microphone to the dedicated device" = "無法把實體麥克風送入專用裝置";
 "Could not save Bluetooth device ID: %@" = "無法儲存藍牙裝置識別碼：%@";
-"Could not save cross-network audio access. %@" = "跨網音訊授權儲存失敗。%@";
 "Could not save device ID: %@" = "無法儲存裝置識別碼：%@";
 "Could not save device name: %@" = "無法儲存裝置名稱：%@";
 "Could not save device settings. %@" = "無法儲存裝置設定。%@";
@@ -268,12 +261,10 @@
 "Create system audio capture callback" = "建立系統音訊採集回呼";
 "Create system audio capture device" = "建立系統音訊採集裝置";
 "Create system audio tap (check system audio recording access)" = "建立系統音訊 Tap（請檢查系統音訊錄製授權）";
-"Cross-network audio is not allowed" = "未允許跨網音訊";
 "Current media volume" = "目前媒體音量";
 "Dedicated Microphone" = "專用麥克風";
 "Dedicated microphone unavailable: %@" = "專用麥克風不可用：%@";
 "Default output unavailable" = "預設輸出裝置不可用";
-"Device TCP %@ · Stays connected with audio sharing off." = "裝置 TCP %@ · 關閉音訊共享後仍可連線。";
 "Device discovery failed: %@" = "裝置發現失敗：%@";
 "Device has been unpaired" = "裝置已取消配對";
 "Device installation" = "裝置安裝";
@@ -303,10 +294,8 @@
 "Diagnostics…" = "診斷…";
 "Direct Audio…" = "音訊直連…";
 "Direct connection · %@" = "設定直連 · %@";
-"Direct connections are not allowed" = "未允許裝置直連";
 "Direct connections and audio sharing stay available when paused." = "暫停後仍可跨網直連、共享麥克風和揚聲器。";
 "Direct" = "跨網直連";
-"Disconnected · No direct address" = "未連線 · 未設定直連";
 "Disconnected" = "未連線";
 "Done" = "完成";
 "Driver history blocks overwritten: %@" = "驅動程式診斷記錄中有 %@ 個區塊遭覆寫";
@@ -317,6 +306,7 @@
 "Enter a bundle ID (e.g. nz.owo.koe) or path:/absolute/path/to/executable" = "請輸入 bundle ID（如 nz.owo.koe）或 path:/可執行檔案/絕對路徑";
 "Enter a bundle ID or path:/absolute/path/to/executable" = "請輸入 bundle ID 或 path:/可執行檔案/絕對路徑";
 "Enter an IP address or hostname and two different ports (1–65535)" = "請填寫 IP 或網域名稱，以及兩個不同的有效連接埠（1–65535）";
+"Enter an address only if discovery fails. Microphone and speaker permissions apply on all reachable networks. Testing does not record or play audio." = "僅在找不到裝置時填寫位址。麥克風和揚聲器授權適用於所有可連線的網路。測試不會錄音或播放。";
 "Enter the 6-digit code on the iPad" = "請輸入 iPad 顯示的 6 位驗證碼";
 "Enter the 6-digit code shown on iPad: " = "請輸入 iPad 顯示的 6 位驗證碼：";
 "Enter the 6-digit code" = "請輸入 6 位驗證碼";
@@ -414,13 +404,15 @@
 "Lower background apps on this Mac" = "本機錄音時降低背景音量";
 "Lower media volume to" = "媒體音量降至";
 "Lowered volume: %@" = "已調低：%@";
+"Manual Address…" = "手動輸入位址…";
+"Manual connection details" = "手動連線資訊";
 "Mark Event" = "標記現場";
 "Marked an event for %@. Recording continues automatically." = "已標記 %@ 的現場；診斷會持續自動記錄。";
 "Maximum media volume on this device." = "此裝置的媒體音量上限。";
 "Media volume control is incompatible with this system" = "目前系統的媒體音量介面不相容";
 "Media volume when another device records" = "其他裝置錄音時的媒體音量";
 "Menu bar app is not running or local control is unavailable" = "選單欄 App 未執行或本機控制入口不可用";
-"Microphone TCP %@ · Speaker TCP %@. Only enabled features with permission are available." = "麥克風 TCP %@ · 揚聲器 TCP %@。僅開放已啟用且已授權的功能。";
+"Microphone and speaker permissions apply on all reachable networks." = "麥克風和揚聲器授權適用於所有可連線的網路。";
 "Microphone operation failed: %@" = "麥克風操作失敗：%@";
 "Microphone port" = "麥克風連接埠";
 "Microphone unavailable or access denied" = "麥克風不存在或未授權";
@@ -450,7 +442,6 @@
 "No Shenglin recordings to export in this folder" = "目前診斷目錄沒有可匯出的聲鄰記錄";
 "No attempts left. Start pairing again." = "驗證碼嘗試次數已用完，請重新開啟配對";
 "No audio address configured" = "未設定音訊位址";
-"No audio ports available" = "沒有可分配的音訊連接埠";
 "No commands yet" = "尚無命令";
 "No devices added" = "尚未新增裝置";
 "No devices paired" = "尚未配對裝置";
@@ -478,6 +469,7 @@
 "Pair with a Mac via Bluetooth" = "透過藍牙與 Mac 配對";
 "Paired device not found" = "找不到已配對裝置";
 "Paired devices" = "已配對裝置";
+"Paired iPads connect automatically. Enter an address only if discovery fails or you use port forwarding. Testing does not record or play audio." = "已配對的 iPad 會自動連線。僅在找不到裝置或使用連接埠轉送時填寫。測試不會錄音或播放。";
 "Paired · Waiting to connect" = "已配對 · 等待連線";
 "Paired" = "已配對";
 "Paired. %@ accepted the new key." = "配對完成，%@ 已接受新金鑰";

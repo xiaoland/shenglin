@@ -207,7 +207,7 @@ private struct PeerRow: View {
                     }
                     HStack {
                         if peer.supportsAudio {
-                            NativeButton(peer.platform == .ipad ? L("Configure Direct…") : L("Direct Audio…")) { editingAudio = true }
+                            NativeButton(peer.platform == .ipad ? L("Manual Address…") : L("Direct Audio…")) { editingAudio = true }
                                 .sheet(isPresented: $editingAudio) { AudioAddressSheet(model: model, peer: peer) }
                             NativeButton(L("Mount Microphone…")) { showingMicrophone = true }
                                 .disabled(!model.virtualMicrophoneAvailable)

@@ -208,12 +208,11 @@ class MainActivity : ComponentActivity() {
                                 trailingContent = { Switch(peer.speakerShared, onCheckedChange = { act { service?.setSpeakerShared(peer.id, it) } }, enabled = !peer.pending,
                                     modifier = Modifier.semantics { contentDescription = context.getString(R.string.allow_playback) }) })
                         }
-                        if (peer.platform == "mac" && !peer.pending) item {
-                            ListItem(headlineContent = { Text(context.getString(R.string.allow_direct)) },
-                                supportingContent = { Text(peer.directAudioPort?.let { context.getString(R.string.direct_ports, it, it + 1) }
-                                    ?: context.getString(R.string.direct_description)) },
-                                trailingContent = { Switch(peer.directAudioPort != null, onCheckedChange = { act { service?.setDirectAudio(peer.id, it) } },
-                                    modifier = Modifier.semantics { contentDescription = context.getString(R.string.allow_direct) }) })
+                        peer.directAudioPort?.let { port ->
+                            item {
+                                Text(context.getString(R.string.direct_ports, port, port + 1),
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                         item { OutlinedButton(onClick = { forget = peer }, Modifier.fillMaxWidth()) { Text(context.getString(R.string.unpair), color = MaterialTheme.colorScheme.error) } }
                     }
