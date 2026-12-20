@@ -69,9 +69,13 @@ private struct SpeakerControls {
     private var plugin: AudioObjectID?
     private var localOutputUID: String?
     private var localSystemOutputID: AudioObjectID?
-    private var selectedUID: String?
-    private var wire: PeerAudioConnection?
-    private var capture: AnyObject?
+    private struct Playback {
+        enum Phase { case connecting, requesting, playing(stop: () -> Void) }
+        let id: String
+        let wire = PeerAudioConnection(kind: .speaker)
+        var phase = Phase.connecting
+    }
+    private var playback: Playback?
     private var pairingObserver: NSObjectProtocol?
     private var failedSelection: String?
     private var lastFailure: (id: String, message: String)?
@@ -109,8 +113,8 @@ private struct SpeakerControls {
         nextProbe.removeAll()
         for id in directOnline where paired[id]?.effectiveAudioAddress != previous[id]?.effectiveAudioAddress {
             directOnline.remove(id)
-            if selectedUID == OutputRoute.remoteSpeakerPrefix + id {
-                let uid = selectedUID
+            if playback?.id == id {
+                let uid = OutputRoute.remoteSpeakerPrefix + id
                 stop()
                 if let route = try? OutputRoute.current(), route.uid == uid { restoreOutput(route) }
             }
@@ -130,7 +134,7 @@ private struct SpeakerControls {
     private func probeSpeakers() {
         let now = ProcessInfo.processInfo.systemUptime
         for (id, peer) in paired where probes[id] == nil &&
-            selectedUID != OutputRoute.remoteSpeakerPrefix + id && now >= nextProbe[id, default: 0] {
+            playback?.id != id && now >= nextProbe[id, default: 0] {
             if invitations.isWaiting(id) && !directOnline.contains(id) { continue }
             // Probe a newly advertised iPad on LAN first, then resume direct standby probes.
             let endpoint = peer.platform == .ipad && (peer.effectiveAudioAddress == nil || nextProbe[id] == nil && capabilities[id] == nil)
@@ -147,7 +151,7 @@ private struct SpeakerControls {
                     let starting = (endpoint != nil && peer.effectiveAudioAddress != nil) ||
                         (tickets.isEmpty && !self.invitations.invitations(for: id).isEmpty)
                     self.nextProbe[id] = ProcessInfo.processInfo.systemUptime + (starting ? 0 : 10)
-                    guard self.selectedUID != OutputRoute.remoteSpeakerPrefix + id else { return }
+                    guard self.playback?.id != id else { return }
                     if let result { self.capabilities[id] = result }
                     if endpoint == nil {
                         if result != nil { self.directOnline.insert(id) }
@@ -228,12 +232,12 @@ private struct SpeakerControls {
             status = lastFailure?.message ?? (specs.isEmpty ? L("Waiting for an authorized receiver") : L("Select a device in Sound Output"))
             return
         }
-        guard selectedUID != route.uid, failedSelection != route.uid else { return }
+        guard playback?.id != peerID, failedSelection != route.uid else { return }
         stop()
         failedSelection = nil
         lastFailure = nil
         let useDirect = directOnline.contains(peerID) || invitations.isWaiting(peerID)
-        start(peer: peer, endpoint: useDirect ? nil : advertised[peerID], uid: route.uid)
+        start(peer: peer, endpoint: useDirect ? nil : advertised[peerID], id: peerID)
     }
 
     private func restoreOutput(_ route: OutputRoute) {
@@ -253,26 +257,24 @@ private struct SpeakerControls {
     }
 
     @available(macOS 14.2, *)
-    private func start(peer: PairedPeer, endpoint: NWEndpoint?, uid: String) {
-        let wire = PeerAudioConnection(kind: .speaker)
-        self.wire = wire
-        selectedUID = uid
+    private func start(peer: PairedPeer, endpoint: NWEndpoint?, id: String) {
+        let session = Playback(id: id)
+        playback = session
+        let wire = session.wire
+        let uid = OutputRoute.remoteSpeakerPrefix + id
         status = L("Connecting to %@…", peer.name)
-        let id = String(uid.dropFirst(OutputRoute.remoteSpeakerPrefix.count))
         let controls = published[id]?.volume == true ? SpeakerControls(uid: uid) : nil
         // Prefer an already-awake receiver. When a recent probe is stale,
         // deliver exactly one invitation if the handshake doesn't finish.
-        let wake = DispatchWorkItem { [weak self] in
-            guard let self, self.wire === wire else { return }
-            self.invitations.invite(id)
-        }
         let wakingReceiver = invitations.isWaiting(id)
         if wakingReceiver {
-            if directOnline.contains(id) {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: wake)
+            if directOnline.insert(id).inserted {
+                invitations.invite(id)
             } else {
-                directOnline.insert(id)
-                wake.perform()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                    guard let self, self.playback?.wire === wire, case .connecting? = self.playback?.phase else { return }
+                    self.invitations.invite(id)
+                }
             }
         }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -281,8 +283,8 @@ private struct SpeakerControls {
                 try wire.connect(peer: peer, discoveredEndpoint: endpoint, waitingForWake: wakingReceiver)
                 let encoder = peer.platform == .ipad ? SpeakerOpusEncoder() : nil
                 let tickets = try DispatchQueue.main.sync {
-                    wake.cancel()
-                    guard let self, self.wire === wire else { throw audioFailure(L("System audio output changed")) }
+                    guard let self, self.playback?.wire === wire else { throw audioFailure(L("System audio output changed")) }
+                    self.playback?.phase = .requesting
                     return self.invitations.invitations(for: id)
                 }
                 try wire.request(.play, invitations: tickets, volume: controls != nil, opus: encoder != nil)
@@ -293,31 +295,27 @@ private struct SpeakerControls {
                     volume = SpeakerVolumeSync(initial: initial, read: controls.read, write: controls.write)
                 }
                 let packets = try DispatchQueue.main.sync {
-                    guard let self, self.wire === wire, (try? OutputRoute.current().uid) == uid else {
+                    guard let self, self.playback?.wire === wire, (try? OutputRoute.current().uid) == uid else {
                         throw audioFailure(L("System audio output changed"))
                     }
                     let tap = try SpeakerCapture(uid: uid)
                     try tap.start()
-                    self.capture = tap
+                    self.playback?.phase = .playing(stop: tap.stop)
                     return tap.packets
                 }
                 let negotiated = response.codec == "opus" ? encoder : nil
                 try SpeakerProtocol.play(over: wire, packets: packets, volume: volume, encoder: negotiated,
                                          timing: negotiated != nil && endpoint == nil ? .directOpus : .standard) {
                     DispatchQueue.main.async { [weak self] in
-                        guard let self, self.wire === wire else { return }
+                        guard let self, self.playback?.wire === wire else { return }
                         self.status = L("Playing on %@", peer.name)
                     }
                 }
             } catch {
                 DispatchQueue.main.async { [weak self] in
-                    guard let self, self.wire === wire else { return }
+                    guard let self, self.playback?.wire === wire else { return }
                     self.stop()
-                    let id = String(uid.dropFirst(OutputRoute.remoteSpeakerPrefix.count))
-                    if endpoint == nil {
-                        self.directOnline.remove(id)
-                        self.nextProbe[id] = nil
-                    }
+                    if endpoint == nil { self.directOnline.remove(id) }
                     self.failedSelection = uid
                     if let route = try? OutputRoute.current(), route.uid == uid { self.restoreOutput(route) }
                     let message = L("Remote playback ended. %@", error.localizedDescription)
@@ -330,14 +328,11 @@ private struct SpeakerControls {
     }
 
     private func stop() {
-        if let selectedUID {
-            nextProbe[String(selectedUID.dropFirst(OutputRoute.remoteSpeakerPrefix.count))] = nil
-        }
-        wire?.cancel()
-        wire = nil
-        selectedUID = nil
-        if #available(macOS 14.2, *), let capture = capture as? SpeakerCapture { capture.stop() }
-        capture = nil
+        guard let playback else { return }
+        self.playback = nil
+        nextProbe[playback.id] = nil
+        playback.wire.cancel()
+        if case .playing(let stop) = playback.phase { stop() }
     }
 }
 
