@@ -241,7 +241,7 @@ private struct PairingView: View {
             Form {
                 Section {
                     LabeledContent(L("This device"), value: server.deviceName)
-                    if let code = server.shortCode {
+                    if let code = server.pairingPhase.code {
                         Text(code)
                             .font(.system(.largeTitle, design: .monospaced).weight(.semibold))
                             .tracking(6)
@@ -253,7 +253,7 @@ private struct PairingView: View {
                             .textSelection(.enabled)
                     }
                 } footer: {
-                    if server.shortCode != nil {
+                    if server.pairingPhase.code != nil {
                         Text(L("Add “%@” in Shenglin on the other device and enter this code within two minutes.", server.deviceName))
                     }
                 }
@@ -261,10 +261,10 @@ private struct PairingView: View {
                     Button(L("Show Code on LAN")) { server.beginWiFiPairing() }
                     Button(L("Pair with a Mac via Bluetooth")) { server.beginPairing() }
                     Button(L("Find Devices and Enter Code")) { server.browseWiFiPairing() }
-                    ForEach(server.nearbyPairingPeers) { peer in
+                    ForEach(server.pairingPhase.devices) { peer in
                         Button(peer.name) { server.chooseWiFiPeer(peer.id) }
                     }
-                    if server.awaitingWiFiCode {
+                    if server.pairingPhase.awaitingCode {
                         TextField(L("6-digit code from the other device"), text: $codeInput)
                             .keyboardType(.numberPad)
                         Button(L("Verify and Add")) { server.submitWiFiCode(codeInput); codeInput = "" }
@@ -291,6 +291,7 @@ private struct PairingView: View {
             .onAppear {
                 if !server.pairingMode && !server.pairingPendingActivation { server.beginWiFiPairing() }
             }
+            .onChange(of: server.pairingPhase) { _, _ in codeInput = "" }
             .onChange(of: server.pairedCount) { previous, current in
                 if current > previous { completed = true }
             }

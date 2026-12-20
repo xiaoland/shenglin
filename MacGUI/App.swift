@@ -183,7 +183,7 @@ private struct MainPanel: View {
         .sheet(isPresented: $showingPairing, onDismiss: model.endDevicePairingPresentation) {
             PairingSheet(model: model)
         }
-        .onAppear { showingPairing = model.showPairing || model.macPairCode != nil || model.macPairBrowsing }
+        .onAppear { showingPairing = model.showPairing }
         .onChange(of: model.showPairing) { _, visible in
             if visible { showingPairing = true }
         }
@@ -410,7 +410,7 @@ private struct DiagnosticsPanel: View {
 private struct PairingSheet: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var model: AppModel
-    @State private var selectedName: String?
+    @State private var codeInput = ""
     @State private var initialPeerIDs: Set<String>
     @FocusState private var codeFocused: Bool
 
@@ -425,26 +425,24 @@ private struct PairingSheet: View {
     private var pendingPeer: PeerDisplay? {
         model.peerDisplays.first { $0.pending && !initialPeerIDs.contains($0.id) }
     }
-    private var code: String {
-        (model.pairingAwaitingCode ? model.pairingCodeInput : model.macPairCodeInput)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-    }
+    private var code: String { codeInput.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var validCode: Bool { code.utf8.count == 6 && code.utf8.allSatisfy { (48...57).contains($0) } }
 
-    private func findDevices() {
-        selectedName = nil
-        model.beginDeviceDiscovery()
-    }
     private func submitCode() {
-        guard validCode else { return }
-        if model.pairingAwaitingCode { model.submitPairingCode(code) }
-        else { model.submitMacPairCode() }
+        if validCode { model.submitPairingCode(code) }
+    }
+
+    private func device(_ name: String, transport: String, select: @escaping () -> Void) -> some View {
+        Button(action: select) {
+            HStack { Text(name); Spacer(); Text(transport).foregroundStyle(.secondary) }
+                .frame(maxWidth: .infinity)
+        }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text(L("Add Device")).font(.title2).fontWeight(.semibold)
-            Group {
+            VStack(alignment: .leading, spacing: 12) {
                 if let peer = completedPeer {
                     Label(L("Added %@", peer.name), systemImage: "checkmark.circle.fill")
                         .font(.headline)
@@ -454,73 +452,43 @@ private struct PairingSheet: View {
                         Text(L("Waiting for %@ to confirm the connection. You can close this window.", peer.name))
                             .foregroundStyle(.secondary)
                     }
-                } else if let code = model.macPairCode {
-                    VStack(alignment: .leading, spacing: 12) {
+                } else {
+                    switch model.pairingPhase {
+                    case .offering(let code):
                         Text(model.localMacName).font(.headline)
-                        Text(code).font(.system(size: 34, weight: .medium, design: .monospaced))
-                            .textSelection(.enabled)
+                        Text(code).font(.system(size: 34, weight: .medium, design: .monospaced)).textSelection(.enabled)
                         Text(L("Select this device in Shenglin on a device that can search nearby, then enter the code within two minutes."))
                             .foregroundStyle(.secondary)
-                        Text(model.macPairStatus).font(.caption).foregroundStyle(.secondary)
-                    }
-                } else if model.pairingAwaitingCode || model.macPairAwaitingCode {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text(model.pairingAwaitingCode ? model.pairingPadName : selectedName ?? L("Selected device"))
-                            .font(.headline)
-                        TextField(L("6-digit code on the device"), text: model.pairingAwaitingCode ?
-                                  $model.pairingCodeInput : $model.macPairCodeInput)
-                            .textFieldStyle(.roundedBorder).focused($codeFocused)
-                            .onSubmit(submitCode)
-                        Text(model.pairingAwaitingCode ? model.pairingStatus : model.macPairStatus)
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                } else if selectedName != nil {
-                    VStack(alignment: .leading, spacing: 12) {
-                        if (model.pairingActive || model.macPairBrowsing) && model.errorMessage.isEmpty {
-                            HStack { ProgressView().controlSize(.small); Text(L("Pairing with %@", selectedName ?? "")) }
-                        } else {
-                            Label(L("Pairing incomplete"), systemImage: "exclamationmark.circle")
-                        }
-                        let status = model.showPairing ? model.pairingStatus : model.macPairStatus
-                        if status != model.errorMessage {
-                            Text(status).font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                } else {
-                    VStack(alignment: .leading, spacing: 12) {
+                    case .enteringCode(let name):
+                        Text(name).font(.headline)
+                        TextField(L("6-digit code on the device"), text: $codeInput)
+                            .textFieldStyle(.roundedBorder).focused($codeFocused).onSubmit(submitCode)
+                    case .connecting(let name), .verifying(let name):
+                        HStack { ProgressView().controlSize(.small); Text(L("Pairing with %@", name)) }
+                    case .failed:
+                        Label(L("Pairing incomplete"), systemImage: "exclamationmark.circle")
+                    case .idle:
+                        Text(L("Pairing ended. Search again.")).foregroundStyle(.secondary)
+                    case .searching(let peers):
                         Text(L("Start pairing in Shenglin on the other device, then select it here."))
                             .foregroundStyle(.secondary)
-                        if model.nearbyPads.isEmpty && model.nearbyMacs.isEmpty {
-                            if model.pairingActive || model.macPairBrowsing {
-                                HStack { ProgressView().controlSize(.small); Text(L("Searching for nearby devices…")) }
-                            } else {
-                                Text(L("Pairing ended. Search again.")).foregroundStyle(.secondary)
-                            }
+                        if peers.isEmpty && model.nearbyPads.isEmpty {
+                            HStack { ProgressView().controlSize(.small); Text(L("Searching for nearby devices…")) }
                         } else {
                             ScrollView {
                                 VStack(spacing: 8) {
-                                    ForEach(model.nearbyPads) { peer in
-                                        Button {
-                                            selectedName = peer.name
-                                            model.choosePad(peer.id)
-                                        } label: {
-                                            HStack { Text(peer.name); Spacer(); Text(L("Bluetooth")).foregroundStyle(.secondary) }
-                                                .frame(maxWidth: .infinity)
-                                        }
+                                    ForEach(model.nearbyPads) { pad in
+                                        device(pad.name, transport: L("Bluetooth")) { model.choosePad(pad.id) }
                                     }
-                                    ForEach(model.nearbyMacs) { peer in
-                                        Button {
-                                            selectedName = peer.name
-                                            model.chooseMac(peer.id)
-                                        } label: {
-                                            HStack { Text(peer.name); Spacer(); Text(L("LAN")).foregroundStyle(.secondary) }
-                                                .frame(maxWidth: .infinity)
-                                        }
+                                    ForEach(peers) { peer in
+                                        device(peer.name, transport: L("LAN")) { model.chooseMac(peer.id) }
                                     }
                                 }.buttonStyle(.bordered)
-                            }
-                            .frame(maxHeight: 180)
+                            }.frame(maxHeight: 180)
                         }
+                    }
+                    if model.pairingStatus != model.errorMessage {
+                        Text(model.pairingStatus).font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -531,25 +499,27 @@ private struct PairingSheet: View {
             Divider()
             HStack {
                 if completedPeer == nil && pendingPeer == nil {
-                    if selectedName == nil && model.macPairCode == nil && !model.pairingAwaitingCode && !model.macPairAwaitingCode {
+                    switch model.pairingPhase {
+                    case .searching, .idle, .failed:
                         Button(L("Show Pairing Code")) { model.offerDevicePairingCode() }
-                        Button(L("Search Again"), action: findDevices)
-                    } else {
-                        Button(L("Back to Search"), action: findDevices)
+                        Button(L("Search Again"), action: model.beginDeviceDiscovery)
+                    default:
+                        Button(L("Back to Search"), action: model.beginDeviceDiscovery)
                     }
                 }
                 Spacer()
                 Button(completedPeer != nil || pendingPeer != nil ? L("Done") : L("Cancel")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                if model.pairingAwaitingCode || model.macPairAwaitingCode {
+                if model.pairingPhase.awaitingCode {
                     Button(L("Verify and Pair"), action: submitCode)
                         .keyboardShortcut(.defaultAction).disabled(!validCode)
                 }
             }
         }
         .padding(24).frame(width: 500)
-        .onAppear { codeFocused = model.pairingAwaitingCode || model.macPairAwaitingCode }
-        .onChange(of: model.pairingAwaitingCode || model.macPairAwaitingCode) { _, awaiting in
+        .onAppear { codeFocused = model.pairingPhase.awaitingCode }
+        .onChange(of: model.pairingPhase.awaitingCode) { _, awaiting in
+            codeInput = ""
             codeFocused = awaiting
         }
     }

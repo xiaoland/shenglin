@@ -8,9 +8,9 @@ model = (Path(__file__).resolve().parents[1] / "MacGUI/AppModel.swift").read_tex
 handler = model[model.index("    private func stagePeer("):model.index("    private func publishInputDemandIfChanged(")]
 handler = handler.replace("private func ", "func ").replace("Date()", "now")
 detach = model[model.index("    private func detach("):model.index("    private func releaseDemand(")]
-pairing = model[model.index("    private func startMacPairing("):model.index("    func chooseMac(")]
+pairing = model[model.index("    func beginDeviceDiscovery("):model.index("    private func expirePendingPairing(")]
 assert "try self?.stagePeer(peer)" in pairing
-assert "startMacPairing().offer()" in pairing and "let session = startMacPairing()" in pairing and "session.browse(" in pairing
+assert "startLANPairing().offer()" in pairing and "startLANPairing().browse()" in pairing
 
 source = r'''import Foundation
 struct PairedPeer { let key: Data }

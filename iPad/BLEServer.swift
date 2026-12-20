@@ -62,13 +62,12 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     var pairedCount: Int { pairedPeers.count }
     @Published private(set) var peerRemovalError: String?
     @Published private(set) var pairedPeerDisplays = [PairedPeerDisplay]()
-    @Published private(set) var pairingMode = false
+    @Published private(set) var pairingPhase = PairingPhase.idle
+    var pairingMode: Bool { pairingPhase.active }
     @Published private(set) var pairingStatus = L("Pairing mode off")
     @Published private(set) var deviceName = String(PeerName.display(
         UserDefaults.standard.string(forKey: "deviceName"),
         fallback: PeerName.display(UIDevice.current.name, fallback: "iPad")).prefix(32))
-    @Published private(set) var shortCode: String?
-    @Published private(set) var peerName = ""
     @Published private(set) var lastAction = L("No commands yet")
     @Published private(set) var recordingStatus = LocalizedStatus("Waiting for recording status")
     @Published private(set) var enabled = UserDefaults.standard.object(forKey: "listeningEnabled") as? Bool ?? true
@@ -102,12 +101,9 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     private var readSnapshots = [UUID: [CBUUID: Data]]()
     private var pendingBLE: PairingStore.Pending?
     var pairingPendingActivation: Bool { pendingBLE != nil || !pendingWiFiPeers.isEmpty }
-    @Published private(set) var nearbyPairingPeers = [NearbyPairingPeer]()
-    @Published private(set) var awaitingWiFiCode = false
     private var pendingWiFiPeers = [PairedPeer]()
     private var wifiPairing: WiFiPairing?
-    private var pairing: PairingResponder?
-    private var pairingCentral: UUID?
+    private var pairing: (responder: PairingResponder, central: UUID, name: String)?
     private var pairingDeadline: Date?
     private var pairAttempts = 0
     private var pairingTimer: Timer?
@@ -342,32 +338,24 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         lastAction = PeerResult.message(result.rawValue, device: deviceName)
     }
 
-    private func wiFiPairStatus(_ status: WiFiPairStatus) {
-        pairingStatus = status.text
-        if status == .disconnected || status == .expired { awaitingWiFiCode = false }
-        if status == .expired { shortCode = nil; pairingMode = false }
-    }
-
     private func startWiFiPairing() -> WiFiPairing? {
         guard enabled else { pairingStatus = L("Turn on Auto Coordination first"); return nil }
         rejectPairing()
         let session = WiFiPairing(localName: deviceName, platform: .ipad,
-            onStatus: { [weak self] in self?.wiFiPairStatus($0) }, onComplete: { [weak self] peer in try self?.stageWiFi(peer) })
+            onPhase: { [weak self] in self?.pairingPhase = $0 },
+            onStatus: { [weak self] in self?.pairingStatus = $0.text },
+            onComplete: { [weak self] peer in try self?.stageWiFi(peer) })
         wifiPairing = session
-        pairingMode = true
         return session
     }
 
     func beginWiFiPairing() {
         guard let session = startWiFiPairing() else { return }
-        do { shortCode = try session.offer() }
-        catch { pairingStatus = L("Could not start pairing: %@", error.localizedDescription); pairingMode = false; shortCode = nil }
+        do { try session.offer() }
+        catch { pairingStatus = L("Could not start pairing: %@", error.localizedDescription) }
     }
 
-    func browseWiFiPairing() {
-        startWiFiPairing()?.browse(onDevices: { [weak self] in self?.nearbyPairingPeers = $0 },
-                                  onReadyForCode: { [weak self] in self?.awaitingWiFiCode = true })
-    }
+    func browseWiFiPairing() { startWiFiPairing()?.browse() }
 
     func chooseWiFiPeer(_ id: String) { wifiPairing?.choose(id) }
 
@@ -379,10 +367,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     private func stageWiFi(_ peer: PairedPeer) throws {
         try PairingStore.stageWiFi(peer)
         pendingWiFiPeers = try PairingStore.pendingWiFi()
-        shortCode = nil
-        pairingMode = false
-        awaitingWiFiCode = false
-        nearbyPairingPeers = []
+        pairingPhase = .idle
         pairingStatus = L("Code verified. Waiting for the new device to connect.")
         startWiFi()
     }
@@ -421,20 +406,16 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         do {
             try PairingStore.clearPending()
             pendingBLE = nil
-            pairing = nil
-            pairingCentral = nil
             pairResponseData = nil
             pairAttempts = 0
-            shortCode = try PairingCode.generate()
-            peerName = ""
-            pairingMode = true
+            pairingPhase = .offering(try PairingCode.generate())
             pairingDeadline = Date().addingTimeInterval(120)
             pairingStatus = L("You can try the code up to three times")
             pairingTimer?.invalidate()
             pairingTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     guard let self, let deadline = self.pairingDeadline, Date() >= deadline else { return }
-                    self.cancelPairing(reason: L("Pairing timed out. Start again."))
+                    self.endBluetoothPairing(reason: L("Pairing timed out. Start again."))
                 }
             }
         } catch { pairingStatus = L("Could not prepare pairing: %@", error.localizedDescription) }
@@ -442,20 +423,12 @@ struct PairedPeerDisplay: Identifiable, Equatable {
 
     func rejectPairing() {
         wifiPairing?.stop(); wifiPairing = nil
-        nearbyPairingPeers = []
-        awaitingWiFiCode = false
-        cancelPairing(reason: L("Unpaired"))
+        endBluetoothPairing(reason: L("Unpaired"))
     }
 
-    private func cancelPairing(reason: String) {
-        if let pairing, let central = pairingCentral {
-            publishPair(PairingFrame(kind: .reject, session: pairing.session), to: central)
-        }
-        pairing = nil
-        pairingCentral = nil
-        shortCode = nil
-        peerName = ""
-        pairingMode = false
+    private func endBluetoothPairing(reason: String) {
+        rejectAttempt()
+        pairingPhase = .idle
         pairingDeadline = nil
         pairingTimer?.invalidate()
         pairingTimer = nil
@@ -463,20 +436,13 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     }
 
     private func finishPairing(_ frame: PairingFrame) {
-        guard let key = pairing?.confirmedKey, let central = pairingCentral else { return }
+        guard let attempt = pairing, let key = attempt.responder.confirmedKey else { return }
         do {
-            pendingBLE = try PairingStore.stage(key, name: peerName)
-            pairingStatus = L("Code verified. Waiting for the new device to connect.")
-            pairingMode = false
-            pairingDeadline = nil
-            pairingTimer?.invalidate()
-            pairingTimer = nil
-            publishPair(frame, to: central)
+            pendingBLE = try PairingStore.stage(key, name: attempt.name)
             pairing = nil
-            pairingCentral = nil
-            shortCode = nil
-            peerName = ""
-        } catch { cancelPairing(reason: L("Could not save new pairing: %@", error.localizedDescription)) }
+            publishPair(frame, to: attempt.central)
+            endBluetoothPairing(reason: L("Code verified. Waiting for the new device to connect."))
+        } catch { endBluetoothPairing(reason: L("Could not save new pairing: %@", error.localizedDescription)) }
     }
 
     private func publishPair(_ frame: PairingFrame, to central: UUID) {
@@ -540,7 +506,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             bleProofs.removeAll()
             readSnapshots.removeAll()
             refreshSpace()
-            if pairingDeadline != nil { cancelPairing(reason: L("Bluetooth off. Pairing stopped.")) }
+            if pairingDeadline != nil { endBluetoothPairing(reason: L("Bluetooth off. Pairing stopped.")) }
         }
     }
 
@@ -869,7 +835,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             return
         }
         if frame.kind == .start {
-            guard pairingMode, let shortCode, let pairingDeadline, pairingDeadline > Date(),
+            guard case .offering(let shortCode) = pairingPhase, let pairingDeadline, pairingDeadline > Date(),
                   pairAttempts < 3, pairing == nil else {
                 peripheral.respond(to: request, withResult: .unlikelyError)
                 return
@@ -877,29 +843,28 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             do {
                 let session = try PairingResponder(start: frame, code: shortCode, responderName: deviceName)
                 pairAttempts += 1
-                pairing = session
-                pairingCentral = request.central.identifier
-                peerName = PeerName.display(frame.name, fallback: "Mac")
+                let peerName = PeerName.display(frame.name, fallback: "Mac")
+                pairing = (session, request.central.identifier, peerName)
                 pairingStatus = L("Checking the code entered on %@", peerName)
                 peripheral.respond(to: request, withResult: .success)
                 publishPair(session.offerFrame, to: request.central.identifier)
             } catch { peripheral.respond(to: request, withResult: .unlikelyError) }
             return
         }
-        guard let pairing, pairingCentral == request.central.identifier,
-              frame.session == pairing.session else {
+        guard let pairing, pairing.central == request.central.identifier,
+              frame.session == pairing.responder.session else {
             peripheral.respond(to: request, withResult: .unlikelyError)
             return
         }
         do {
             switch frame.kind {
             case .confirm:
-                let finish = try pairing.receiveConfirm(frame)
+                let finish = try pairing.responder.receiveConfirm(frame)
                 peripheral.respond(to: request, withResult: .success)
                 finishPairing(finish)
             case .reject:
                 peripheral.respond(to: request, withResult: .success)
-                cancelPairing(reason: L("The other device canceled pairing"))
+                endBluetoothPairing(reason: L("The other device canceled pairing"))
             default:
                 peripheral.respond(to: request, withResult: .unlikelyError)
             }
@@ -909,14 +874,14 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         }
     }
 
-    private func failPairingAttempt(reason: String) {
-        if let pairing, let central = pairingCentral {
-            publishPair(PairingFrame(kind: .reject, session: pairing.session), to: central)
-        }
+    private func rejectAttempt() {
+        if let pairing { publishPair(PairingFrame(kind: .reject, session: pairing.responder.session), to: pairing.central) }
         pairing = nil
-        pairingCentral = nil
-        peerName = ""
-        if pairAttempts >= 3 { cancelPairing(reason: L("No attempts left. Start pairing again.")) }
+    }
+
+    private func failPairingAttempt(reason: String) {
+        rejectAttempt()
+        if pairAttempts >= 3 { endBluetoothPairing(reason: L("No attempts left. Start pairing again.")) }
         else { pairingStatus = L("%@. Attempts left: %@", reason, 3 - pairAttempts) }
     }
 
@@ -933,12 +898,10 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     }
 
     func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral, didUnsubscribeFrom characteristic: CBCharacteristic) {
-        if characteristic.uuid == Self.pairResponseID, pairingCentral == central.identifier,
-           pairing?.confirmedKey == nil {
+        if characteristic.uuid == Self.pairResponseID, pairing?.central == central.identifier,
+           pairing?.responder.confirmedKey == nil {
             pairing = nil
-            pairingCentral = nil
             pairResponseData = nil
-            peerName = ""
             pairingStatus = L("Connection lost. Retry with the same code before it expires.")
         }
         readSnapshots[central.identifier]?.removeValue(forKey: characteristic.uuid)

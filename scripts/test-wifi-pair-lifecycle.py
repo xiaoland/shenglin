@@ -11,8 +11,16 @@ assert(!isLocalPairAdvertisement(.bonjour(NWTXTRecord(["instance":"same-name-oth
 assert(!isLocalPairAdvertisement(.bonjour(NWTXTRecord()), localID:"this-device"))
 assert(!isLocalPairAdvertisement(.none, localID:"this-device"))
 final class Session {
- var stopped=false; var statuses=[WiFiPairStatus]()
- func stop(){stopped=true}
+ var mode: Int? = 1
+ var stopped: Bool { mode == nil }
+ var endpoints = ["A":1]
+ var phase = PairingPhase.searching([NearbyPairingPeer(id:"A", name:"A")])
+ var statuses=[WiFiPairStatus]()
+ var timer: Timer?
+ var socket: Socket?
+ class Socket { func close() {} }
+''' + s[s.index('    public func stop()'):s.rindex('\n}')] + '''
+
  func onStatus(_ s:WiFiPairStatus){statuses.append(s)}
  func expired(){
 '''
@@ -24,6 +32,10 @@ source+=body+'''
 }
 let cancelled=Session();cancelled.stop();cancelled.expired();assert(cancelled.statuses.isEmpty)
 let active=Session();active.expired();assert(active.stopped && active.statuses == [.expired])
+assert(!active.phase.active && active.phase.devices.isEmpty && active.endpoints.isEmpty)
+assert(cancelled.phase.devices.isEmpty && cancelled.endpoints.isEmpty)
+assert(PairingPhase.enteringCode("A").awaitingCode && !PairingPhase.verifying("A").awaitingCode)
+assert(PairingPhase.offering("123456").code == "123456" && PairingPhase.failed.code == nil)
 assert(WiFiPairStatus.message(WiFiPairStatus.expired.text) != .expired)
 assert(WiFiPairStatus.message(WiFiPairStatus.disconnected.text) != .disconnected)
 print("Pairing self-discovery and stale timeout boundaries passed")

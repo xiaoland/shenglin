@@ -26,9 +26,14 @@ platform = member((root / 'Shared/PairingProtocol.swift').read_text(), 'public e
 direct = member((root / 'Shared/DirectCoordination.swift').read_text(), 'enum DirectStatus:', '@MainActor final class DirectCoordination')
 peers = direct + member(model, 'struct PeerDisplay:', '@MainActor private final class PeerSession')
 status = member(model, '    var coordinationStatus:', '    var inputError:')
-close = member(model, '    func endDevicePairingPresentation()', '    func offerDevicePairingCode()')
-stop = member(model, '    func cancelMacPairing()', '    private func restorePreviousPairing()')
-code = member(views, '    private var code: String', '    private func findDevices()')
+discovery = member(model, '    func beginDeviceDiscovery()', '        pairClient = PairClient(onDevices:') + '        pairClient = Session()\n    }\n'
+close = member(model, '    private func stopBluetoothPairing()', '    func choosePad(')
+cancel = member(model, '    private func cancelPairing()', '    private func startLANPairing(')
+client = (root / 'Mac/PairClient.swift').read_text()
+reject = member(client, '    func reject()', '    private func send(')
+fail = member(client, '    private func fail(', '    func stop()')
+phase = member((root / 'Shared/WiFiPairing.swift').read_text(), 'public struct NearbyPairingPeer:', '@MainActor public final class WiFiPairing')
+code = member(views, '    private var code: String', '    private func submitCode()')
 volume = member(views, 'struct VolumeTargetControl:', 'private struct MainPanel:')
 volume_range = member(volume, '    private var sliderRange:', '    var body:')
 output = member(model, '    @discardableResult private func updateOutputQuiet(', '    func installBrowserAdapter()')
@@ -56,32 +61,38 @@ discovery.sessions = ["old": .init(peer: SavedPeripheral(peripheralID: oldPad)),
 discovery.update([NearbyPad(id: oldPad, name: "iPad"), NearbyPad(id: directPad, name: "iPad"), NearbyPad(id: sameNameNewPad, name: "iPad")])
 assert(discovery.nearbyPads.map(\.id) == [sameNameNewPad])
 
-final class Session {
- var rejected = false
- var stopped = false
- func reject() { rejected = true }
- func stop() { stopped = true }
+enum PairingStore {
+ static var denied = false
+ static func clearPending() throws { if denied { throw CocoaError(.fileWriteNoPermission) } }
 }
+struct PairingFrame { enum Kind { case reject }; let kind: Kind; let session: Int }
+final class Session {
+ var rejected = false, stopped = false, failed = false
+ var handshake: PairingFrame? = .init(kind: .reject, session: 1)
+ func stop() { stopped = true }
+ func send(_ frame: PairingFrame) throws { rejected = true }
+ func onFailure(_ message: String) { failed = true }
+ func lateDisconnect() { fail("late") }
+ func browse() {}
+ func offer() throws {}
+'''+reject+fail+r'''}
 final class Presentation {
  var enabled = true
  var localDuckingEnabled = true
  var peerDisplays = [PeerDisplay]()
  var pairingPendingActivation: Bool { peerDisplays.contains(where: \.pending) }
- var pairingGeneration = 0
+ var pendingPad: Int?
+ var errorMessage = "", pairingStatus = ""
+ func detach(_ id: Int) { pendingPad = nil }
+ func startLANPairing() -> Session { let lan = Session(); macPairing = lan; return lan }
  var pairClient: Session? = Session()
  var macPairing: Session? = Session()
- var pairingActive = true
- var pairingCodeInput = "123456"
- var pairingAwaitingCode = true
  var showPairing = true
- var macPairCode: String? = "654321"
- var macPairCodeInput = "654321"
- var macPairAwaitingCode = true
- var macPairBrowsing = true
- var nearbyMacs = ["fixture"]
-'''+status+close+stop+r'''}
+ var nearbyPads = [NearbyPad(id: UUID(), name: "fixture")]
+ var pairingPhase = PairingPhase.enteringCode("fixture")
+'''+status+discovery+close+cancel+r'''}
 struct CodeProbe {
- let model: Presentation
+ var codeInput = ""
 '''+code+r'''
  var acceptsCode: Bool { validCode }
 }
@@ -200,27 +211,39 @@ offline = peer("android", connected: false, allowed: false)
 offline.control = .offline
 assert(offline.route == "Retrying direct connection")
 state.peerDisplays = [peer("new", connected: false, allowed: false, pending: true)]
-let probe = CodeProbe(model: state)
-for value in ["123456", " 123456\n"] { state.pairingCodeInput = value; assert(probe.acceptsCode) }
+var probe = CodeProbe()
+for value in ["123456", " 123456\n"] { probe.codeInput = value; assert(probe.acceptsCode) }
 for value in ["", "12345", "1234567", "12345a", "１２３４５６"] {
- state.pairingCodeInput = value; assert(!probe.acceptsCode)
+ probe.codeInput = value; assert(!probe.acceptsCode)
 }
-state.pairingAwaitingCode = false; state.macPairCodeInput = "654321"
+probe.codeInput = "654321"
 assert(probe.acceptsCode)
 state.peerDisplays.append(peer("pending", connected: false, allowed: false, pending: true))
 let client = state.pairClient!; let macClient = state.macPairing!
 state.endDevicePairingPresentation()
 assert(client.rejected && macClient.stopped && state.macPairing == nil)
-assert(!state.showPairing && !state.pairingActive && !state.macPairBrowsing)
-assert(state.pairingCodeInput.isEmpty && state.macPairCodeInput.isEmpty && state.macPairCode == nil)
-assert(!state.pairingAwaitingCode && !state.macPairAwaitingCode)
+assert(!state.showPairing && state.pairClient == nil && state.nearbyPads.isEmpty)
+assert(state.pairingPhase == .idle && !state.pairingPhase.awaitingCode && state.pairingPhase.code == nil)
 assert(state.peerDisplays.filter(\.pending).map(\.id) == ["new", "pending"])
 state.endDevicePairingPresentation()
 assert(state.peerDisplays.filter(\.pending).map(\.id) == ["new", "pending"])
-print("Mac 展示状态、验证码边界及配对弹窗关闭检查通过。")
+client.lateDisconnect()
+assert(!client.failed)
+state.pendingPad = 1
+PairingStore.denied = true
+state.beginDeviceDiscovery()
+assert(!state.showPairing && state.macPairing == nil && state.pairClient == nil)
+assert(state.pendingPad == 1 && !state.errorMessage.isEmpty)
+state.offerDevicePairingCode()
+assert(!state.showPairing && state.macPairing == nil && state.pendingPad == 1)
+PairingStore.denied = false
+state.beginDeviceDiscovery()
+assert(state.pendingPad == nil && state.pairClient != nil && state.macPairing != nil)
+assert(state.showPairing && state.errorMessage.isEmpty)
+print("Mac 展示状态、验证码、关闭后的迟到回调和待激活配对清理失败重试通过。")
 '''
 with tempfile.TemporaryDirectory(prefix='shenglin-mac-presentation-') as directory:
     path = Path(directory)
-    (path / 'main.swift').write_text('import Foundation\n' + platform + peers + source)
+    (path / 'main.swift').write_text('import Foundation\n' + platform + phase + peers + source)
     subprocess.run(['swiftc', root / 'Shared/Localization.swift', str(path / 'main.swift'), '-o', str(path / 'check')], check=True)
     subprocess.run([str(path / 'check')], check=True)

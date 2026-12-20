@@ -18,12 +18,14 @@ import Foundation
 
     func start(platform: PeerPlatform, browse: Bool) throws {
         let session = WiFiPairing(localName: "声邻互操作探针", platform: platform,
-            onStatus: { [weak self] in self?.event(["status": $0.text]) },
+            onPhase: { [weak self] phase in
+                if case .searching(let peers) = phase { self?.event(["devices": peers.map(\.id)]) }
+                if phase.awaitingCode { self?.event(["readyForCode": true]) }
+            }, onStatus: { [weak self] in self?.event(["status": $0.text]) },
             onComplete: { [weak self] peer in self?.paired(peer) })
         pairing = session
         if browse {
-            session.browse(onDevices: { [weak self] peers in self?.event(["devices": peers.map(\.id)]) },
-                           onReadyForCode: { [weak self] in self?.event(["readyForCode": true]) })
+            session.browse()
         } else {
             event(["code": try session.offer(), "name": "声邻互操作探针", "platform": platform.rawValue])
         }

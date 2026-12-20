@@ -30,7 +30,6 @@ final class PairClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
     private var responseSubscribed = false
     private var infoAllowsPairing = false
     private var codeRequested = false
-    private var cancelAfterWrite = false
     private var handshake: PairingInitiator?
     private var handled = Set<PairingFrame.Kind>()
     private var stopped = false
@@ -65,6 +64,7 @@ final class PairClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
         timer = nil
         central.stopScan()
         if let selected { central.cancelPeripheralConnection(selected) }
+        selected = nil
         handshake = nil
     }
 
@@ -115,7 +115,7 @@ final class PairClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
     }
 
     func centralManager(_ manager: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
-        if !stopped { fail(L("Pairing connection interrupted. Start again.")) }
+        fail(L("Pairing connection interrupted. Start again."))
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
@@ -151,7 +151,7 @@ final class PairClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
-        guard !stopped, !cancelAfterWrite, error == nil, let data = characteristic.value,
+        guard !stopped, error == nil, let data = characteristic.value,
               data.count <= 512, let frame = try? PairingFrame(wire: data) else { return }
         if characteristic.uuid == infoID {
             guard frame.version == 3, frame.kind == .info else { fail(L("Invalid iPad pairing information")); return }
@@ -180,7 +180,7 @@ final class PairClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
             case .offer:
                 let next = try handshake.receiveOffer(frame)
                 handled.insert(.offer)
-                send(next)
+                try send(next)
                 onStatus(L("Checking code and waiting for iPad confirmation"))
             case .finish:
                 let key = try handshake.receiveFinish(frame)
@@ -206,33 +206,32 @@ final class PairClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
         guard !stopped, codeRequested, handshake == nil else { throw PairingError.wrongStep }
         let macName = Host.current().localizedName ?? "Mac"
         let session = try PairingInitiator(code: code, initiatorName: macName)
+        try send(session.startFrame)
         handshake = session
         deadline = Date().addingTimeInterval(90)
         onStatus(L("Pairing securely"))
-        send(session.startFrame)
     }
 
     func reject() {
         guard let handshake, !stopped else { stop(); return }
-        cancelAfterWrite = true
-        send(PairingFrame(kind: .reject, session: handshake.session))
+        // Ignore late callbacks immediately, even while the rejection is still in flight.
+        stopped = true
+        try? send(PairingFrame(kind: .reject, session: handshake.session))
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [self] in stop() }
     }
 
-    private func send(_ frame: PairingFrame) {
+    private func send(_ frame: PairingFrame) throws {
         let data = frame.wire
-        guard !stopped, let selected, let writeCharacteristic,
+        guard let selected, let writeCharacteristic,
               data.count <= selected.maximumWriteValueLength(for: .withResponse) else {
-            fail(L("Could not send pairing message"))
-            return
+            throw NSError(domain: "ShenglinPairing", code: 1, userInfo: [NSLocalizedDescriptionKey: L("Could not send pairing message")])
         }
         selected.writeValue(data, for: writeCharacteristic, type: .withResponse)
     }
 
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
-        guard !stopped else { return }
         guard characteristic.uuid == writeID else { return }
-        if cancelAfterWrite { stop(); return }
+        if stopped { stop(); return }
         guard error == nil else { fail(L("iPad rejected the pairing step. Start again.")); return }
         if let responseCharacteristic {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in

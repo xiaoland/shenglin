@@ -183,7 +183,6 @@
 "Could not check pending pairing: %@" = "無法檢查待驗證配對：%@";
 "Could not clear expired pairing: %@" = "無法清除過期配對：%@";
 "Could not clear shortcut: %@" = "無法清除快速鍵：%@";
-"Could not clear the previous pending pairing: %@" = "無法清除上次待啟用配對：%@";
 "Could not compress diagnostics" = "診斷壓縮失敗";
 "Could not connect to iPad. Try again." = "無法連線 iPad，請重試";
 "Could not connect to the iPad. The previous pairing was kept. Pair again." = "新配對未能連線 iPad，舊配對已保留；請重新配對。";
@@ -572,7 +571,6 @@
 "Select the new input in your recording app." = "加入後，在錄音應用程式中選擇對應的輸入裝置。";
 "Select this device in Shenglin on a device that can search nearby, then enter the code within two minutes." = "在能查詢附近裝置的聲鄰中選擇此裝置，輸入驗證碼。兩分鐘內有效。";
 "Select" = "選擇";
-"Selected device" = "所選裝置";
 "Send failed. Reconnecting…" = "傳送失敗，正在重連";
 "Service discovery failed. Reconnecting…" = "服務發現失敗，正在重連";
 "Set Up Browser Extension…" = "設定瀏覽器擴充功能…";

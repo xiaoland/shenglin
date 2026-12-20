@@ -143,10 +143,7 @@ struct PeerDisplay: Identifiable, Equatable {
     @Published private(set) var loginItemBusy = false
     @Published private(set) var nearbyPads = [NearbyPad]()
     @Published private(set) var pairingStatus = ""
-    @Published var pairingCodeInput = ""
-    @Published private(set) var pairingAwaitingCode = false
-    @Published private(set) var pairingPadName = ""
-    @Published private(set) var pairingActive = false
+    @Published private(set) var pairingPhase = PairingPhase.idle
     @Published var macTarget = 0.0
     @Published private(set) var localDuckingEnabled: Bool
     @Published var localDuckingTarget: Double
@@ -156,15 +153,9 @@ struct PeerDisplay: Identifiable, Equatable {
     @Published private(set) var browserStatus = L("No tabs connected. Use the extension for browser recording.")
     @Published private(set) var networkScope: NetworkScope
     @Published private(set) var spaceMode: SpaceMode
-    @Published private(set) var nearbyMacs = [NearbyPairingPeer]()
-    @Published private(set) var macPairCode: String?
-    @Published private(set) var macPairStatus = ""
-    @Published private(set) var macPairAwaitingCode = false
-    @Published private(set) var macPairBrowsing = false
     @Published private(set) var driverInstalling = false
     @Published private(set) var driverInstallStatus = ""
-    @Published var macPairCodeInput = ""
-    @Published var showPairing = false
+    @Published private(set) var showPairing = false
     @Published var errorMessage = ""
     private var microphoneUpdateError: String?
     @Published private(set) var enabled: Bool
@@ -197,7 +188,6 @@ struct PeerDisplay: Identifiable, Equatable {
     @StoredPeerDemands(MacPreferences.defaults) private var peerLedger
     private var timer: Timer?
     private var started = false
-    private var pairingGeneration = 0
     private var credentialLoadGeneration = 0
 
     var localMacName: String { PeerName.display(Host.current().localizedName, fallback: "Mac") }
@@ -396,7 +386,7 @@ struct PeerDisplay: Identifiable, Equatable {
             }, networkScope: networkScope, onIssue: { [weak self, weak session] issue in
                 guard let self, let session, let issue else { return }
                 if session.legacyPad { self.errorMessage = L("%@ LAN: %@", session.peer.name, issue) }
-                else { self.macPairStatus = L("%@ connection: %@", session.peer.name, issue) }
+                else if !self.pairingPhase.active { self.pairingStatus = L("%@ connection: %@", session.peer.name, issue) }
             })
         if activation != .waitingForLink { startBluetooth(session) }
         session.lan?.start()
@@ -1128,100 +1118,101 @@ struct PeerDisplay: Identifiable, Equatable {
         else { _ = setExcluded("bundle:\(bundle)", add: true) }
     }
 
-    func beginPairing() {
-        if pendingPad != nil {
-            do { try PairingStore.clearPending() }
-            catch { errorMessage = L("Could not clear the previous pending pairing: %@", error.localizedDescription); return }
-            restorePreviousPairing()
-        }
-        pairingGeneration += 1
-        let generation = pairingGeneration
-        pairClient?.stop()
+    func beginDeviceDiscovery() {
+        beginPairing()
+        if pairClient != nil { startLANPairing().browse() }
+    }
+
+    private func beginPairing() {
+        guard cancelPairing() else { return }
         showPairing = true
-        nearbyPads = []
-        pairingCodeInput = ""
-        pairingAwaitingCode = false
-        pairingPadName = ""
-        pairingActive = true
+        pairingPhase = .searching([])
         pairingStatus = L("Searching for nearby iPads")
         errorMessage = ""
         pairClient = PairClient(onDevices: { [weak self] devices in
-            guard let self, self.pairingGeneration == generation else { return }
+            guard let self else { return }
             let pairedIDs = Set(self.sessions.values.compactMap(\.peer.peripheralID))
             self.nearbyPads = devices.filter { !pairedIDs.contains($0.id) }
-        }, onStatus: { [weak self] status in
-            guard let self, self.pairingGeneration == generation else { return }
-            self.pairingStatus = status
-        }, onNeedCode: { [weak self] name in
-            guard let self, self.pairingGeneration == generation else { return }
-            self.pairingPadName = name
-            self.pairingAwaitingCode = true
+        }, onStatus: { [weak self] in self?.pairingStatus = $0
+        }, onNeedCode: { [weak self] in self?.pairingPhase = .enteringCode($0)
         }, onComplete: { [weak self] key, name, peripheralID in
-            guard let self, self.pairingGeneration == generation else { return }
-            self.pairingPadName = name
-            self.pairingGeneration += 1
+            guard let self else { return }
             self.pairClient = nil
-            self.pairingActive = false
-            self.pairingCodeInput = ""
-            self.pairingAwaitingCode = false
             do {
                 let deadline = try PairingStore.stage(key, name: name, peripheralID: peripheralID).expiresAt
                 self.pairingStatus = L("Code verified. Checking the new key.")
                 let peer = try PairedPeer(key: key, name: name, platform: .ipad,
                                           localRole: .initiator, peripheralID: peripheralID)
+                self.pairingPhase = .idle
                 self.startPeer(peer, activation: .waitingForAck(until: deadline))
             } catch {
-                self.restorePreviousPairing()
+                self.pairingPhase = .failed
                 self.errorMessage = L("Could not save new pairing: %@", error.localizedDescription)
             }
         }, onFailure: { [weak self] message in
-            guard let self, self.pairingGeneration == generation else { return }
-            self.pairingGeneration += 1
+            guard let self else { return }
             self.pairClient = nil
-            self.pairingActive = false
+            self.nearbyPads = []
+            if self.macPairing == nil { self.pairingPhase = .failed }
             self.pairingStatus = message
-            self.pairingCodeInput = ""
-            self.pairingAwaitingCode = false
-            self.restorePreviousPairing()
             self.errorMessage = message
         })
     }
 
-    func beginDeviceDiscovery() {
-        beginPairing()
-        browseMacPairing()
+    private func stopBluetoothPairing() {
+        pairClient?.reject()
+        pairClient = nil
+        nearbyPads = []
     }
 
     func endDevicePairingPresentation() {
-        // 关闭弹窗撤销临时验证码会话；已验证的密钥仍等待链路确认，与另一端的关闭行为一致。
-        pairingGeneration += 1
-        pairClient?.reject()
-        pairClient = nil
-        pairingActive = false
-        pairingCodeInput = ""
-        pairingAwaitingCode = false
+        // Closing a sheet must not discard a key already waiting for its first authenticated link.
+        stopBluetoothPairing()
+        macPairing?.stop()
+        macPairing = nil
+        pairingPhase = .idle
         showPairing = false
-        cancelMacPairing()
     }
 
     func offerDevicePairingCode() {
-        cancelPairing()
-        offerMacPairing()
+        guard cancelPairing() else { return }
+        showPairing = true
+        errorMessage = ""
+        do {
+            try startLANPairing().offer()
+            pairingStatus = L("Enter this code on the other device within two minutes")
+        } catch {
+            pairingPhase = .failed
+            pairingStatus = L("Could not start device pairing: %@", error.localizedDescription)
+        }
     }
 
     func choosePad(_ id: UUID) {
-        cancelMacPairing()
-        pairClient?.choose(id)
+        guard let pad = nearbyPads.first(where: { $0.id == id }), let pairClient else { return }
+        macPairing?.stop()
+        macPairing = nil
+        pairingPhase = .connecting(pad.name)
+        pairClient.choose(id)
     }
+
+    func chooseMac(_ id: String) {
+        stopBluetoothPairing()
+        errorMessage = ""
+        macPairing?.choose(id)
+    }
+
     @discardableResult func submitPairingCode(_ code: String) -> Bool {
-        guard pairingAwaitingCode, let pairClient else {
+        guard case .enteringCode(let name) = pairingPhase else {
             pairingStatus = L("Select an iPad in pairing mode first")
             return false
         }
         do {
-            try pairClient.enterCode(code.trimmingCharacters(in: .whitespacesAndNewlines))
-            pairingCodeInput = ""
-            pairingAwaitingCode = false
+            if let pairClient {
+                try pairClient.enterCode(code)
+                pairingPhase = .verifying(name)
+            } else if let macPairing {
+                try macPairing.enterCode(code)
+            } else { throw PairingError.wrongStep }
             return true
         } catch {
             pairingStatus = error.localizedDescription
@@ -1229,86 +1220,28 @@ struct PeerDisplay: Identifiable, Equatable {
         }
     }
 
-    func cancelPairing() {
-        pairingGeneration += 1
-        pairClient?.reject()
-        pairClient = nil
-        pairingActive = false
-        pairingCodeInput = ""
-        pairingAwaitingCode = false
-        if pendingPad != nil {
-            do { try PairingStore.clearPending() }
-            catch { errorMessage = L("Could not cancel pending pairing: %@", error.localizedDescription) }
+    private func cancelPairing() -> Bool {
+        endDevicePairingPresentation()
+        guard let pendingPad else { return true }
+        do { try PairingStore.clearPending() }
+        catch {
+            errorMessage = L("Could not cancel pending pairing: %@", error.localizedDescription)
+            return false
         }
-        restorePreviousPairing()
-        showPairing = false
+        detach(pendingPad)
+        return true
     }
 
-    private func wiFiPairStatus(_ status: WiFiPairStatus) {
-        macPairStatus = status.text
-        if status == .disconnected { macPairAwaitingCode = false }
-        if status == .expired { cancelMacPairing() }
-    }
-
-    private func startMacPairing() -> WiFiPairing {
-        cancelMacPairing()
+    private func startLANPairing() -> WiFiPairing {
         let session = WiFiPairing(localName: localMacName, platform: .mac,
-            onStatus: { [weak self] in self?.wiFiPairStatus($0) }, onComplete: { [weak self] peer in
-                try self?.stagePeer(peer)
-                self?.macPairCode = nil
-                self?.macPairBrowsing = false
-                self?.macPairAwaitingCode = false
-            })
+            onPhase: { [weak self] phase in
+                guard let self else { return }
+                if !phase.active { self.macPairing = nil }
+                self.pairingPhase = phase == .idle && self.pairClient != nil ? .searching([]) : phase
+            }, onStatus: { [weak self] in self?.pairingStatus = $0.text },
+            onComplete: { [weak self] peer in try self?.stagePeer(peer) })
         macPairing = session
         return session
-    }
-
-    func offerMacPairing() {
-        errorMessage = ""
-        do {
-            macPairCode = try startMacPairing().offer()
-            macPairStatus = L("Enter this code on the other device within two minutes")
-        } catch {
-            cancelMacPairing()
-            macPairStatus = L("Could not start device pairing: %@", error.localizedDescription)
-        }
-    }
-
-    func browseMacPairing() {
-        let session = startMacPairing()
-        macPairBrowsing = true
-        session.browse(onDevices: { [weak self] in self?.nearbyMacs = $0 }, onReadyForCode: { [weak self] in
-            self?.macPairAwaitingCode = true
-            self?.macPairStatus = L("Enter the code shown on the other device")
-        })
-    }
-
-    func chooseMac(_ id: String) {
-        cancelPairing()
-        macPairing?.choose(id)
-    }
-
-    func submitMacPairCode() {
-        guard let macPairing, macPairAwaitingCode else { return }
-        do {
-            try macPairing.enterCode(macPairCodeInput.trimmingCharacters(in: .whitespacesAndNewlines))
-            macPairCodeInput = ""
-            macPairAwaitingCode = false
-        } catch { macPairStatus = error.localizedDescription }
-    }
-
-    func cancelMacPairing() {
-        macPairing?.stop()
-        macPairing = nil
-        macPairCode = nil
-        macPairCodeInput = ""
-        macPairAwaitingCode = false
-        macPairBrowsing = false
-        nearbyMacs = []
-    }
-
-    private func restorePreviousPairing() {
-        if let pendingPad { detach(pendingPad) }
     }
 
     private func expirePendingPairing() {
@@ -1317,6 +1250,13 @@ struct PeerDisplay: Identifiable, Equatable {
         catch { errorMessage = L("Could not clear expired pairing: %@", error.localizedDescription); return }
         detach(pendingPad)
         errorMessage = L("Could not connect to the iPad. The previous pairing was kept. Pair again.")
+    }
+
+    private var pairingPadName: String {
+        switch pairingPhase {
+        case .enteringCode(let name), .verifying(let name): pairClient == nil ? "" : name
+        default: pendingPad?.peer.name ?? ""
+        }
     }
 
     private func controlStatus() -> ControlStatus {
@@ -1331,8 +1271,8 @@ struct PeerDisplay: Identifiable, Equatable {
                       driverInstalling: driverInstalling, driverInstallStatus: driverInstallStatus,
                       inputError: inputError,
                       lastAction: lastAction, lastAckSequence: lastAckSequence,
-                      loginEnabled: loginEnabled, pairingActive: pairingActive,
-                      pairingStatus: pairingStatus, pairingAwaitingCode: pairingAwaitingCode,
+                      loginEnabled: loginEnabled, pairingActive: pairClient != nil,
+                      pairingStatus: pairingStatus, pairingAwaitingCode: pairClient != nil && pairingPhase.awaitingCode,
                       pairingPadName: pairingPadName,
                       pairingPendingActivation: pairingPendingActivation,
                       nearbyPads: nearbyPads.map { .init(id: $0.id, name: $0.name) },
@@ -1399,15 +1339,17 @@ struct PeerDisplay: Identifiable, Equatable {
             catch { problem = L("Could not stop the background microphone service: %@", error.localizedDescription) }
         case "pair.start":
             beginPairing()
-            if !pairingActive { problem = errorMessage }
-        case "pair.cancel": cancelPairing()
+            if pairClient == nil { problem = errorMessage }
+        case "pair.cancel": if !cancelPairing() { problem = errorMessage }
         case "pair.choose":
             if let value = request.value, let id = UUID(uuidString: value),
-               nearbyPads.contains(where: { $0.id == id }), pairingActive { choosePad(id) }
+               nearbyPads.contains(where: { $0.id == id }), pairClient != nil { choosePad(id) }
             else { problem = L("Device not in scan results or pairing not started") }
         case "pair.code":
-            if let value = request.value, !submitPairingCode(value) { problem = pairingStatus }
-            else if request.value == nil { problem = L("Enter the 6-digit code") }
+            if let value = request.value {
+                if pairClient == nil { problem = L("Select an iPad in pairing mode first") }
+                else if !submitPairingCode(value.trimmingCharacters(in: .whitespacesAndNewlines)) { problem = pairingStatus }
+            } else { problem = L("Enter the 6-digit code") }
         case "enabled.on": setEnabled(true)
         case "enabled.off": setEnabled(false)
         case "exclude.add", "exclude.remove", "mute.add", "mute.remove":
@@ -1473,9 +1415,7 @@ struct PeerDisplay: Identifiable, Equatable {
     func quit() {
         quitting = true
         for session in sessions.values { session.control?.stop() }
-        cancelMacPairing()
-        pairingGeneration += 1
-        pairClient?.stop()
+        endDevicePairingPresentation()
         publishLocalDemand()
         stopResponding()
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
