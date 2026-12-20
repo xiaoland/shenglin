@@ -11,10 +11,10 @@ import Foundation
         let deviceName = ProcessInfo.processInfo.environment["SHENGLIN_TEST_PEER_NAME"] ?? "互操作设备"
         func readFrame() throws -> PairingFrame {
             guard let line = readLine(), line.utf8.count <= 1024 else { throw PairingError.invalidMessage }
-            return try JSONDecoder().decode(PairingFrame.self, from: Data(line.utf8))
+            return try PairingFrame(wire: Data(line.utf8))
         }
         func writeFrame(_ frame: PairingFrame) throws {
-            FileHandle.standardOutput.write(try JSONEncoder().encode(frame) + Data([10]))
+            FileHandle.standardOutput.write(frame.wire + Data([10]))
         }
         let key: Data
         let peerPlatform: PeerPlatform?
@@ -42,12 +42,12 @@ import Foundation
                       "peerPlatform": peerPlatform?.rawValue ?? "", "stateSignature": state.signature,
                       "ackSignature": ack.signature,
                       "serviceName": "Shenglin-" + serviceID.map { String(format: "%02x", $0) }.joined(),
-                      "wifiProof": WiFiProof.sign(role: "initiator",
+                      "wifiProof": wifiProofSign(role: "initiator",
                           nonce: Data(repeating: 0, count: 16).base64EncodedString(), key: key),
-                      "networkMediumWifiProof": NetworkMediumProof.sign(role: "initiator",
-                          nonce: Data(repeating: 0, count: 16).base64EncodedString(), medium: .wifi, key: key),
-                      "networkMediumEthernetProof": NetworkMediumProof.sign(role: "initiator",
-                          nonce: Data(repeating: 0, count: 16).base64EncodedString(), medium: .ethernet, key: key)]
+                      "networkMediumWifiProof": try networkMediumProofSign(role: "initiator",
+                          nonce: Data(repeating: 0, count: 16).base64EncodedString(), medium: "wifi", key: key),
+                      "networkMediumEthernetProof": try networkMediumProofSign(role: "initiator",
+                          nonce: Data(repeating: 0, count: 16).base64EncodedString(), medium: "ethernet", key: key)]
         FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: result) + Data([10]))
     }
 }

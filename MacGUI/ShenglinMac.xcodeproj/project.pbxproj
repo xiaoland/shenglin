@@ -53,14 +53,14 @@ F00000000000000000000214 = {isa = PBXBuildFile; fileRef = F000000000000000000002
 000000000000000000000103 = {isa = PBXFileReference; path = ../Mac/BLEClient.swift; sourceTree = "<group>"; lastKnownFileType = sourcecode.swift;};
 000000000000000000000104 = {isa = PBXFileReference; path = ../Mac/InputActivity.swift; sourceTree = "<group>"; lastKnownFileType = sourcecode.swift;};
 000000000000000000000105 = {isa = PBXFileReference; path = ../Mac/Selection.swift; sourceTree = "<group>"; lastKnownFileType = sourcecode.swift;};
-000000000000000000000106 = {isa = PBXFileReference; path = ../Mac/Keychain.swift; sourceTree = "<group>"; lastKnownFileType = sourcecode.swift;};
+000000000000000000000106 = {isa = PBXFileReference; path = ../Mac/Preferences.swift; sourceTree = "<group>"; lastKnownFileType = sourcecode.swift;};
 000000000000000000000107 = {isa = PBXFileReference; path = ../Mac/RunLock.swift; sourceTree = "<group>"; lastKnownFileType = sourcecode.swift;};
 000000000000000000000108 = {isa = PBXFileReference; path = ../Shared/Protocol.swift; sourceTree = "<group>"; lastKnownFileType = sourcecode.swift;};
 000000000000000000000134 = {isa = PBXFileReference; path = ../Shared/PeerState.swift; sourceTree = "<group>"; lastKnownFileType = sourcecode.swift;};
 000000000000000000000136 = {isa = PBXFileReference; path = ../Mac/OutputVolume.swift; sourceTree = "<group>"; lastKnownFileType = sourcecode.swift;};
 000000000000000000000138 = {isa = PBXFileReference; path = ../Shared/WiFiPeer.swift; sourceTree = "<group>"; lastKnownFileType = sourcecode.swift;};
 A00000000000000000000101 = {isa = PBXFileReference; path = ../Shared/WiFiPairing.swift; sourceTree = "<group>"; lastKnownFileType = sourcecode.swift;};
-00000000000000000000013A = {isa = PBXFileReference; path = ../Mac/MacPairing.swift; sourceTree = "<group>"; lastKnownFileType = sourcecode.swift;};
+00000000000000000000013A = {isa = PBXFileReference; path = ../Shared/PairingStore.swift; sourceTree = "<group>"; lastKnownFileType = sourcecode.swift;};
 00000000000000000000010C = {isa = PBXFileReference; path = ../Shared/PairingProtocol.swift; sourceTree = "<group>"; lastKnownFileType = sourcecode.swift;};
 00000000000000000000010D = {isa = PBXFileReference; path = ../Mac/PairClient.swift; sourceTree = "<group>"; lastKnownFileType = sourcecode.swift;};
 00000000000000000000010E = {isa = PBXFileReference; path = ../Mac/ControlIPC.swift; sourceTree = "<group>"; lastKnownFileType = sourcecode.swift;};

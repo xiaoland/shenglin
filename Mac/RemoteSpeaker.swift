@@ -80,14 +80,14 @@ final class RemoteSpeaker {
     init() {
         guard #available(macOS 14.2, *) else { return }
         pairingObserver = DistributedNotificationCenter.default().addObserver(
-            forName: MacCredentials.peersChanged, object: nil, queue: .main
+            forName: PairingStore.peersChanged, object: nil, queue: .main
         ) { [weak self] _ in self?.refreshPeers() }
         refreshPeers()
     }
 
     private func refreshPeers() {
         let previous = paired
-        paired = Dictionary(((try? MacCredentials.peers()) ?? []).compactMap { peer -> (String, PairedPeer)? in
+        paired = Dictionary(((try? PairingStore.peers()) ?? []).compactMap { peer -> (String, PairedPeer)? in
             switch peer.platform {
             case .android, .ipad, .windows:
                 return (PeerAudioKind.speaker.instanceName(for: peer, role: peer.localRole.remote), peer)
@@ -118,16 +118,12 @@ final class RemoteSpeaker {
             browser = nil
             advertised.removeAll()
         } else if browser == nil {
-            let parameters = NWParameters.tcp
-            parameters.prohibitedInterfaceTypes = [.cellular, .other, .loopback]
+            let parameters = NWParameters.shenglinLAN
             let browser = NWBrowser(for: .bonjour(type: PeerAudioKind.speaker.service, domain: nil), using: parameters)
             browser.browseResultsChangedHandler = { [weak self, weak browser] results, _ in
                 guard let self, self.browser === browser else { return }
-                self.advertised = Dictionary(results.compactMap { result in
-                    guard case .service(let name, _, _, _) = result.endpoint,
-                          let endpoint = PeerAudioConnection.lanEndpoint(for: result) else { return nil }
-                    return (name, endpoint)
-                }, uniquingKeysWith: { first, _ in first })
+                let services = results.compactMap { $0.lanServices.first }
+                self.advertised = Dictionary(services.map { ($0.name, $0.endpoint) }, uniquingKeysWith: { first, _ in first })
                 self.poll()
             }
             browser.stateUpdateHandler = { [weak self, weak browser] state in
@@ -295,26 +291,16 @@ final class RemoteSpeaker {
         }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             do {
-                // Give iPadOS time to deliver the background invitation before
-                // the first challenge. Keep subsequent authentication deadlines short.
+                // Only the first challenge needs time for the background invitation.
                 try wire.connect(peer: peer, discoveredEndpoint: endpoint, waitingForWake: wakingReceiver)
                 let encoder = peer.platform == .ipad ? SpeakerOpusEncoder() : nil
-                let request: [String: String] = try DispatchQueue.main.sync {
+                let tickets = try DispatchQueue.main.sync {
                     wake.cancel()
                     guard let self, self.wire === wire else { throw audioFailure(L("System audio output changed")) }
-                    var fields = SpeakerInvitation.fields(self.invitations.invitations(for: id))
-                    fields["operation"] = "play"
-                    if controls != nil { fields["volume"] = "1" }
-                    if encoder != nil { fields["codec"] = "opus" }
-                    return fields
+                    return self.invitations.invitations(for: id)
                 }
-                try wire.request(request)
-                struct Ready: Decodable {
-                    let ready: Bool
-                    let volume: Int?
-                    let codec: String?
-                }
-                let response = try JSONDecoder().decode(Ready.self, from: wire.response())
+                try wire.request(.play, invitations: tickets, volume: controls != nil, opus: encoder != nil)
+                let response = try wire.response(SpeakerProtocol.Ready.self)
                 guard response.ready else { throw audioFailure(L("The other device did not confirm playback")) }
                 var volume: SpeakerVolumeSync?
                 if let controls, let value = response.volume, let initial = SpeakerLevel(value: value) {

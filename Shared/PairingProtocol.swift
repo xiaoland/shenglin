@@ -3,33 +3,19 @@ import Foundation
 import ShenglinRust
 #endif
 
-public struct PairingFrame: Codable {
-    public enum Kind: String, Codable { case info, start, offer, confirm, finish, reject }
-    public let version: Int
-    public let kind: Kind
-    public let session: Data
-    public let message: Data?
-    public let name: String?
-    public let proof: Data?
-    public let pairingMode: Bool?
-    public let platform: PeerPlatform?
+public typealias PairingFrame = RustPairingFrame
 
-    public init(kind: Kind, session: Data, message: Data? = nil, name: String? = nil,
-                proof: Data? = nil, pairingMode: Bool? = nil, platform: PeerPlatform? = nil, version: Int = 3) {
-        self.version = version
-        self.platform = platform
-        self.kind = kind
-        self.session = session
-        self.message = message
-        self.name = name
-        self.proof = proof
-        self.pairingMode = pairingMode
-    }
-    public init(from decoder: Decoder) throws {
-        self.init(try decodeRustWire(decoder, using: decodePairing))
-    }
-    public func encode(to encoder: Encoder) throws { try encodeRustWire(encodePairing(value: rust), to: encoder) }
+public extension RustPairingFrame {
+    typealias Kind = PairingKind
 
+    init(kind: Kind, session: Data, message: Data? = nil, name: String? = nil,
+         proof: Data? = nil, pairingMode: Bool? = nil, platform: PeerPlatform? = nil, version: Int32 = 3) {
+        self.init(version: version, kind: kind, session: session, message: message, name: name,
+                  proof: proof, pairingMode: pairingMode, platform: platform?.rawValue)
+    }
+
+    init(wire: Data) throws { self = try decodePairing(json: wireText(wire)) }
+    var wire: Data { Data(encodePairing(value: self).utf8) }
 }
 
 public enum PeerName {
@@ -165,27 +151,11 @@ public struct DirectAudioAddress: Codable, Equatable, Sendable {
     }
 }
 
-public struct PeerNameClaim: Codable {
-    public let name: String
-    public let signature: String
+public typealias PeerNameClaim = RustNameClaim
 
-    public init(name: String, key: Data) {
-        let claim = signName(name: name, key: key)
-        self.name = claim.name
-        signature = claim.signature
-    }
-
-    public init(from decoder: Decoder) throws {
-        let claim = try decodeRustWire(decoder, using: decodeName)
-        name = claim.name; signature = claim.signature
-    }
-    public func encode(to encoder: Encoder) throws {
-        try encodeRustWire(encodeName(value: RustNameClaim(name: name, signature: signature)), to: encoder)
-    }
-
-    public func valid(key: Data) -> Bool {
-        validName(claim: RustNameClaim(name: name, signature: signature), key: key)
-    }
+public extension RustNameClaim {
+    init(name: String, key: Data) { self = signName(name: name, key: key) }
+    func valid(key: Data) -> Bool { validName(claim: self, key: key) }
 }
 
 public enum PairingError: Error, Equatable, LocalizedError {
@@ -217,19 +187,6 @@ private func pairingCall<T>(_ operation: () throws -> T) throws -> T {
     }
 }
 
-private extension PairingFrame {
-    var rust: RustPairingFrame {
-        RustPairingFrame(version: Int32(exactly: version) ?? -1, kind: kind.rawValue, session: session,
-                         message: message, name: name, proof: proof, pairingMode: pairingMode,
-                         platform: platform?.rawValue)
-    }
-    init(_ frame: RustPairingFrame) {
-        self.init(kind: Kind(rawValue: frame.kind)!, session: frame.session, message: frame.message,
-                  name: frame.name, proof: frame.proof, pairingMode: frame.pairingMode,
-                  platform: frame.platform.flatMap(PeerPlatform.init(rawValue:)), version: Int(frame.version))
-    }
-}
-
 public enum PairingCode {
     public static func generate() throws -> String { try pairingCall { try pairingCode() } }
 }
@@ -245,14 +202,14 @@ public final class PairingInitiator {
                                                         platform: platform?.rawValue, now: now.timeIntervalSince1970) }
     }
 
-    public var startFrame: PairingFrame { PairingFrame(core.startFrame()) }
+    public var startFrame: PairingFrame { core.startFrame() }
 
     public func receiveOffer(_ frame: PairingFrame, now: Date = Date()) throws -> PairingFrame {
-        try pairingCall { PairingFrame(try core.receiveOffer(frame: frame.rust, now: now.timeIntervalSince1970)) }
+        try pairingCall { try core.receiveOffer(frame: frame, now: now.timeIntervalSince1970) }
     }
 
     public func receiveFinish(_ frame: PairingFrame, now: Date = Date()) throws -> Data {
-        try pairingCall { try core.receiveFinish(frame: frame.rust, now: now.timeIntervalSince1970) }
+        try pairingCall { try core.receiveFinish(frame: frame, now: now.timeIntervalSince1970) }
     }
 }
 
@@ -260,16 +217,16 @@ public final class PairingResponder {
     private let core: RustPairingResponder
     public var peerPlatform: PeerPlatform? { core.peerPlatform().flatMap(PeerPlatform.init(rawValue:)) }
     public var session: Data { core.session() }
-    public var offerFrame: PairingFrame { PairingFrame(core.offerFrame()) }
+    public var offerFrame: PairingFrame { core.offerFrame() }
     public var confirmedKey: Data? { core.confirmedKey() }
 
     public init(start: PairingFrame, code: String, responderName: String,
                 fallbackName: String = "iPad", platform: PeerPlatform? = nil, now: Date = Date()) throws {
-        core = try pairingCall { try RustPairingResponder(start: start.rust, code: code, name: responderName,
+        core = try pairingCall { try RustPairingResponder(start: start, code: code, name: responderName,
             fallbackName: fallbackName, platform: platform?.rawValue, now: now.timeIntervalSince1970) }
     }
 
     public func receiveConfirm(_ frame: PairingFrame, now: Date = Date()) throws -> PairingFrame {
-        try pairingCall { PairingFrame(try core.receiveConfirm(frame: frame.rust, now: now.timeIntervalSince1970)) }
+        try pairingCall { try core.receiveConfirm(frame: frame, now: now.timeIntervalSince1970) }
     }
 }

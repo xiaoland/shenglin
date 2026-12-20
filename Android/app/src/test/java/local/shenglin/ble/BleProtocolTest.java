@@ -14,11 +14,11 @@ public final class BleProtocolTest {
         byte[] value=new byte[256]; for(int i=0;i<value.length;i++)value[i]=(byte)i;
         check(Arrays.equals(Arrays.copyOfRange(value,22,44),BleProtocol.slice(value,22,23)));
         check(BleProtocol.slice(value,256,23).length==0); fails(() -> BleProtocol.slice(value,257,23));
-        byte[] key=new byte[32]; BleProtocol.Proof proof=new BleProtocol.Proof();
-        PeerState.Update state=PeerState.Update.signed("initiator",1,true,true,120,null,key); proof.sent(state);
+        byte[] key=new byte[32]; var proof=new uniffi.shenglin_core.LinkProof();
+        var state=TestRecords.update("initiator",1,true,true,120,null,key); proof.sent(state);
         check(!proof.verified(1000));
-        check(!proof.accept(PeerState.Ack.signed("responder",1,false,"applied",null,key),key,"responder",101,1000));
-        PeerState.Ack ack=PeerState.Ack.signed("responder",1,true,"applied",null,key);
+        check(!proof.accept(TestRecords.ack("responder",1,false,"applied",null,key),key,"responder",101,1000));
+        var ack=TestRecords.ack("responder",1,true,"applied",null,key);
         byte[] wrongKey=new byte[32]; wrongKey[0]=1;
         check(!proof.accept(ack,wrongKey,"responder",101,1000));
         check(!proof.accept(ack,key,"initiator",101,1000));

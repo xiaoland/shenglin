@@ -10,11 +10,8 @@ import android.content.*
 import android.content.pm.PackageManager
 import android.os.*
 import android.util.Log
-import local.shenglin.core.PeerState
-import local.shenglin.core.Wire
-import org.json.JSONException
-import org.json.JSONObject
-import java.nio.charset.StandardCharsets
+import uniffi.shenglin_core.*
+import java.nio.charset.CharacterCodingException
 import java.util.ArrayDeque
 import java.util.Arrays
 import java.util.HashMap
@@ -26,10 +23,9 @@ import java.util.UUID
 @Suppress("DEPRECATION")
 class BlePeers(private val context: Context, private val listener: Listener) {
     interface Listener {
-        fun localUpdate(peerId: String): PeerState.Update
-        fun receiveUpdate(peerId: String, update: PeerState.Update): PeerState.Ack
-        fun receivedAck(peerId: String, ack: PeerState.Ack)
-        fun verifiedChanged(peerId: String, verified: Boolean)
+        fun localUpdate(peerId: String): PeerUpdate
+        fun receiveUpdate(peerId: String, update: PeerUpdate): PeerAck
+        fun verifiedChanged(peerId: String)
         fun issue(message: String)
     }
 
@@ -118,7 +114,7 @@ class BlePeers(private val context: Context, private val listener: Listener) {
         val closingEpoch = epoch
         verified.toList().forEach {
             verified.remove(it)
-            listener.verifiedChanged(it, false)
+            listener.verifiedChanged(it)
         }
         // Leave the last signed clear queued for ATT or the peer's one-second read poll.
         main.postDelayed({ if (!started && epoch == closingEpoch) stopRuntime() }, 1_500)
@@ -200,9 +196,11 @@ class BlePeers(private val context: Context, private val listener: Listener) {
         server = null
         verified.toList().forEach {
             verified.remove(it)
-            listener.verifiedChanged(it, false)
+            listener.verifiedChanged(it)
         }
     }
+
+    fun isVerified(id: String) = id in verified
 
     private fun refreshProof(id: String) {
         val now = elapsed()
@@ -213,7 +211,7 @@ class BlePeers(private val context: Context, private val listener: Listener) {
         val changed = if (value) verified.add(id) else verified.remove(id)
         if (changed) {
             Log.i("ShenglinBLE", "proof=$value peer=$id")
-            listener.verifiedChanged(id, value)
+            listener.verifiedChanged(id)
         }
     }
 
@@ -281,14 +279,13 @@ class BlePeers(private val context: Context, private val listener: Listener) {
         }
     }
 
-    private fun encode(value: JSONObject): ByteArray = value.toString().toByteArray(StandardCharsets.UTF_8).also {
+    private fun encode(value: String): ByteArray = value.encodeToByteArray().also {
         require(it.size <= BleProtocol.MAX_VALUE) { context.getString(R.string.ble_too_large) }
     }
 
-    @Throws(JSONException::class)
-    private fun decode(value: ByteArray?): JSONObject {
-        if (value == null || value.isEmpty() || value.size > BleProtocol.MAX_VALUE) throw JSONException(context.getString(R.string.ble_invalid_length))
-        return JSONObject(String(value, StandardCharsets.UTF_8))
+    private fun decode(value: ByteArray?): String {
+        require(value != null && value.size in 1..BleProtocol.MAX_VALUE)
+        return value.decodeToString(throwOnInvalidSequence = true)
     }
 
     private fun elapsed() = SystemClock.elapsedRealtime()
@@ -298,7 +295,7 @@ class BlePeers(private val context: Context, private val listener: Listener) {
         val address = device.address
         val connectedAt = elapsed()
         val generation = epoch
-        val proof = BleProtocol.Proof()
+        val proof = LinkProof()
         private val queue = ArrayDeque<Operation>()
         private var gatt: BluetoothGatt? = null
         private var service: BluetoothGattService? = null
@@ -364,7 +361,7 @@ class BlePeers(private val context: Context, private val listener: Listener) {
             }
 
             override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) = post(gatt) {
-                if (!complete(2, descriptor.characteristic.uuid, status)) return@post
+                if (!complete<Operation.Subscribe>(descriptor.characteristic.uuid, status)) return@post
                 if (queue.isEmpty() && active == null && !ready) {
                     ready = true
                     publish()
@@ -373,11 +370,11 @@ class BlePeers(private val context: Context, private val listener: Listener) {
             }
 
             override fun onCharacteristicWrite(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) =
-                post(gatt) { complete(1, characteristic.uuid, status) }
+                post(gatt) { complete<Operation.Write>(characteristic.uuid, status) }
 
             override fun onCharacteristicRead(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
                 val value = characteristic.value?.clone()
-                post(gatt) { if (complete(0, characteristic.uuid, status) && status == BluetoothGatt.GATT_SUCCESS) received(characteristic.uuid, value) }
+                post(gatt) { if (complete<Operation.Read>(characteristic.uuid, status) && status == BluetoothGatt.GATT_SUCCESS) received(characteristic.uuid, value) }
             }
 
             override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
@@ -392,15 +389,13 @@ class BlePeers(private val context: Context, private val listener: Listener) {
             if (!current.discoverServices()) close()
         }
 
-        private fun subscribe(id: UUID) = enqueue(Operation(2, id, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE))
-        fun read(id: UUID) { if (ready) enqueue(Operation(0, id, null)) }
-        private fun write(id: UUID, data: ByteArray) = enqueue(Operation(1, id, data))
+        private fun subscribe(id: UUID) = enqueue(Operation.Subscribe(id))
+        fun read(id: UUID) { if (ready) enqueue(Operation.Read(id)) }
+        private fun write(id: UUID, data: ByteArray) = enqueue(Operation.Write(id, data))
 
         private fun enqueue(operation: Operation) {
             if (closed) return
-            if (operation.kind == 0) {
-                if (active?.let { it.kind == 0 && it.id == operation.id } == true || queue.any { it.kind == 0 && it.id == operation.id }) return
-            }
+            if (operation is Operation.Read && (operation == active || operation in queue)) return
             if (queue.size >= 16) {
                 close()
                 return
@@ -426,23 +421,23 @@ class BlePeers(private val context: Context, private val listener: Listener) {
             if (closed || active != null || queue.isEmpty()) return
             val currentGatt = gatt ?: run { close(); return }
             val currentService = service ?: run { close(); return }
-            active = queue.remove()
-            val operation = active ?: return
+            val operation = queue.remove()
+            active = operation
             val characteristic = currentService.getCharacteristic(operation.id) ?: run { close(); return }
-            val accepted = when (operation.kind) {
-                0 -> currentGatt.readCharacteristic(characteristic)
-                1 -> {
+            val accepted = when (operation) {
+                is Operation.Read -> currentGatt.readCharacteristic(characteristic)
+                is Operation.Write -> {
                     characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
                     characteristic.value = operation.data
                     currentGatt.writeCharacteristic(characteristic)
                 }
-                else -> {
+                is Operation.Subscribe -> {
                     val descriptor = characteristic.getDescriptor(CCCD) ?: run { close(); return }
                     if (!currentGatt.setCharacteristicNotification(characteristic, true)) {
                         close()
                         return
                     }
-                    descriptor.value = operation.data
+                    descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
                     currentGatt.writeDescriptor(descriptor)
                 }
             }
@@ -453,12 +448,12 @@ class BlePeers(private val context: Context, private val listener: Listener) {
             main.postDelayed({ if (!closed && active === operation) close() }, 8_000)
         }
 
-        private fun complete(kind: Int, id: UUID, status: Int): Boolean {
-            val operation = active ?: return false
-            if (operation.kind != kind || operation.id != id) return false
+        private inline fun <reified T : Operation> complete(id: UUID, status: Int): Boolean {
+            val operation = active
+            if (operation !is T || operation.id != id) return false
             active = null
             // A peripheral may not have state to read before its first authenticated write.
-            if (status != BluetoothGatt.GATT_SUCCESS && kind != 0) {
+            if (status != BluetoothGatt.GATT_SUCCESS && operation !is Operation.Read) {
                 close()
                 return false
             }
@@ -471,7 +466,7 @@ class BlePeers(private val context: Context, private val listener: Listener) {
             try {
                 val update = listener.localUpdate(peer.id)
                 proof.sent(update)
-                write(STATE_WRITE, encode(Wire.json(update)))
+                write(STATE_WRITE, encode(encodeUpdate(update)))
             } catch (error: Exception) {
                 issue(context.getString(R.string.ble_send_failed, context.errorText(error)))
                 close()
@@ -483,22 +478,23 @@ class BlePeers(private val context: Context, private val listener: Listener) {
             try {
                 when (id) {
                     STATE_ACK -> {
-                        val ack = Wire.ack(decode(data))
+                        val ack = decodeAck(decode(data))
                         if (proof.accept(ack, peer.key(), peer.remote(), wall(), elapsed())) {
                             everVerified = true
                             refreshProof(peer.id)
-                            listener.receivedAck(peer.id, ack)
                         }
                     }
                     PEER_STATE -> {
-                        val update = Wire.update(decode(data))
-                        if (!update.valid(peer.key(), peer.remote(), wall())) return
+                        val update = decodeUpdate(decode(data))
+                        if (!validUpdate(update, peer.key(), peer.remote(), wall())) return
                         val ack = listener.receiveUpdate(peer.id, update)
-                        write(PEER_ACK, encode(Wire.json(ack)))
+                        write(PEER_ACK, encode(encodeAck(ack)))
                     }
                 }
-            } catch (_: JSONException) {
+            } catch (_: CoreException.InvalidMessage) {
                 // Short notifications are ignored; the next long read retrieves the complete value.
+            } catch (_: CharacterCodingException) {
+                // A truncated notification may end in the middle of a UTF-8 sequence.
             } catch (_: IllegalArgumentException) {
                 // Invalid wire data is ignored without changing authenticated state.
             }
@@ -523,13 +519,16 @@ class BlePeers(private val context: Context, private val listener: Listener) {
         }
     }
 
-    private class Operation(val kind: Int, val id: UUID, data: ByteArray?) {
-        val data = data?.clone()
+    private sealed interface Operation {
+        val id: UUID
+        data class Read(override val id: UUID) : Operation
+        class Write(override val id: UUID, val data: ByteArray) : Operation
+        class Subscribe(override val id: UUID) : Operation
     }
 
     private inner class Peripheral(val device: BluetoothDevice) {
         val connectedAt = elapsed()
-        val proof = BleProtocol.Proof()
+        val proof = LinkProof()
         val prepared = BleProtocol.PreparedWrite()
         val snapshots = HashMap<UUID, ByteArray>()
         val subscriptions = HashSet<UUID>()
@@ -771,29 +770,28 @@ class BlePeers(private val context: Context, private val listener: Listener) {
         try {
             if (id == STATE_WRITE) {
                 if (!started) return BluetoothGatt.GATT_FAILURE
-                val update = Wire.update(decode(bytes))
+                val update = decodeUpdate(decode(bytes))
                 var match = peripheral.peer
                 if (match == null) match = peers.values.firstOrNull {
-                    !BleProtocol.central(it.platform, it.localRole) && update.valid(it.key(), it.remote(), wall())
+                    !BleProtocol.central(it.platform, it.localRole) && validUpdate(update, it.key(), it.remote(), wall())
                 }
-                if (match == null || !update.valid(match.key(), match.remote(), wall())) {
+                if (match == null || !validUpdate(update, match.key(), match.remote(), wall())) {
                     Log.w("ShenglinBLE", "state rejected: no matching active identity, origin=${update.origin}")
                     return BluetoothGatt.GATT_FAILURE
                 }
                 peripheral.peer = match
-                peripheral.ack = encode(Wire.json(listener.receiveUpdate(match.id, update)))
+                peripheral.ack = encode(encodeAck(listener.receiveUpdate(match.id, update)))
                 notifyValue(peripheral, ackCharacteristic, peripheral.ack!!)
                 publish(peripheral)
                 return BluetoothGatt.GATT_SUCCESS
             }
-            if (id == PEER_ACK && peripheral.peer != null) {
-                val peer = peripheral.peer!!
-                val ack = Wire.ack(decode(bytes))
-                if (!ack.valid(peer.key(), peer.remote())) return BluetoothGatt.GATT_FAILURE
+            if (id == PEER_ACK) {
+                val peer = peripheral.peer ?: return BluetoothGatt.GATT_FAILURE
+                val ack = decodeAck(decode(bytes))
+                if (!validAck(ack, peer.key(), peer.remote())) return BluetoothGatt.GATT_FAILURE
                 if (peripheral.proof.accept(ack, peer.key(), peer.remote(), wall(), elapsed())) {
                     peripheral.everVerified = true
                     refreshProof(peer.id)
-                    listener.receivedAck(peer.id, ack)
                 }
                 return BluetoothGatt.GATT_SUCCESS
             }
@@ -803,12 +801,11 @@ class BlePeers(private val context: Context, private val listener: Listener) {
         return BluetoothGatt.GATT_FAILURE
     }
 
-    @Throws(JSONException::class)
     private fun localState(peripheral: Peripheral): ByteArray {
-        val peerId = peripheral.peer?.id ?: throw JSONException("peer not authenticated")
+        val peerId = peripheral.peer?.id ?: error("peer not authenticated")
         val update = listener.localUpdate(peerId)
         peripheral.proof.sent(update)
-        return encode(Wire.json(update)).also { peripheral.outgoing = it }
+        return encode(encodeUpdate(update)).also { peripheral.outgoing = it }
     }
 
     private fun publish(peripheral: Peripheral) {

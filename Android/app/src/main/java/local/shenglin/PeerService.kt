@@ -1,5 +1,7 @@
 package local.shenglin
 
+import local.shenglin.transport.PeerTransport.Peer
+import local.shenglin.transport.PairingState
 import android.app.*
 import android.content.*
 import android.content.pm.ServiceInfo
@@ -13,19 +15,17 @@ import java.io.PrintWriter
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import local.shenglin.transport.PeerTransport
+import local.shenglin.transport.AudioKind
 import local.shenglin.speaker.SpeakerSharing
-
-data class PeerUiState(val id: String, val name: String, val platform: String, val lanConnected: Boolean, val bleConnected: Boolean, val spaceEligible: Boolean = false, val microphoneShared: Boolean = false, val pending: Boolean = false, val speakerShared: Boolean = false, val directAudioPort: Int? = null)
 
 data class ServiceUiState(
     val enabled: Boolean = false,
     val recording: Boolean? = null,
     val status: String = "",
     val volumeStatus: String = "",
-    val peers: List<PeerUiState> = emptyList(),
-    val discovered: List<PeerUiState> = emptyList(),
-    val pairingStatus: String = "idle",
-    val pairingCode: String? = null,
+    val peers: List<Peer> = emptyList(),
+    val discovered: List<Peer> = emptyList(),
+    val pairing: PairingState = PairingState.Idle,
     val microphoneEnabled: Boolean = false,
     val microphoneStatus: String = "",
     val microphoneCapturing: Boolean = false,
@@ -69,7 +69,6 @@ class PeerService : Service() {
             val now = SystemClock.elapsedRealtime()
             if (lastTickElapsed != 0L) maxTickGapMs = maxOf(maxTickGapMs, now - lastTickElapsed)
             lastTickElapsed = now; tickCount++
-            refreshAudio()
             observer.sample(); handler.postDelayed(this, 1000)
         }
     }
@@ -127,7 +126,8 @@ class PeerService : Service() {
                     statusIsError = isError
                     publish()
                 }
-                override fun onPeersChanged() { refreshAudio(); publish() }
+                override fun onPeersChanged() = publish()
+                override fun onAudioChanged() = refreshAudio()
             }, SecureStore(this))
             transport?.apply {
                 if (volume.isManual()) inheritedManual = takeOver()
@@ -243,8 +243,8 @@ class PeerService : Service() {
     }
     private fun refreshAudio() {
         val peers = transport ?: return
-        if (microphoneEnabled) microphone.update(true, peers.audioAddress(), peers.microphonePeers())
-        if (speakerEnabled) speaker.update(true, peers.audioAddress(), peers.speakerPeers())
+        if (microphoneEnabled) microphone.update(true, peers.audioAddress(), peers.audioPeers(AudioKind.MICROPHONE))
+        if (speakerEnabled) speaker.update(true, peers.audioAddress(), peers.audioPeers(AudioKind.SPEAKER))
     }
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
@@ -256,10 +256,9 @@ class PeerService : Service() {
         publish()
     }
     private fun publish() {
-        val pairing = transport?.pairingSnapshot()
         mutableState.value = ServiceUiState(enabled, recording, status(), volumeStatus.resolve(this),
-            transport?.peers()?.map { it.uiState() } ?: emptyList(), transport?.discovered()?.map { it.uiState() } ?: emptyList(),
-            pairing?.status ?: "idle", pairing?.code, microphoneEnabled, microphone.status, microphone.capturing, speakerEnabled, speaker.status, statusIsError)
+            transport?.peers().orEmpty(), transport?.discovered().orEmpty(),
+            transport?.pairingSnapshot() ?: PairingState.Idle, microphoneEnabled, microphone.status, microphone.capturing, speakerEnabled, speaker.status, statusIsError)
         val text = "$enabled|$microphoneEnabled|${microphone.status}|$speakerEnabled|${speaker.status}"
         if (foreground && text != notificationText) { notificationText = text; getSystemService(NotificationManager::class.java).notify(1, notification(microphoneEnabled, speakerEnabled)) }
     }
@@ -280,9 +279,9 @@ class PeerService : Service() {
     fun beginPairing() { requireTransport().beginPairing(); publish() }
     fun cancelPairing() { transport?.cancelPairing(); publish() }
     fun pair(id: String, code: String) { requireTransport().pair(id, code); publish() }
-    fun setMicrophoneShared(id: String, shared: Boolean) { transport?.setMicrophoneShared(id, shared); publish() }
-    fun forget(id: String) { checkNotNull(transport) { getString(R.string.connection_not_ready) }.forget(id); publish() }
-    fun setSpeakerShared(id: String, shared: Boolean) { transport?.setSpeakerShared(id, shared); publish() }
+    fun setMicrophoneShared(id: String, shared: Boolean) { transport?.setShared(id, AudioKind.MICROPHONE, shared) }
+    fun forget(id: String) { checkNotNull(transport) { getString(R.string.connection_not_ready) }.forget(id) }
+    fun setSpeakerShared(id: String, shared: Boolean) { transport?.setShared(id, AudioKind.SPEAKER, shared) }
     fun refreshBluetooth() { transport?.refreshBluetooth(); publish() }
     private fun requireTransport(): PeerTransport {
         check(enabled || microphoneEnabled || speakerEnabled) { getString(R.string.enable_features) }
@@ -295,5 +294,3 @@ class PeerService : Service() {
         pause(); microphone.close(); speaker.close(); super.onDestroy()
     }
 }
-
-private fun PeerTransport.Peer.uiState() = PeerUiState(id, name, platform, lanConnected, bleConnected, spaceEligible, microphoneShared, pending, speakerShared, directAudioPort)

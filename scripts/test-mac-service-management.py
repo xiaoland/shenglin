@@ -59,19 +59,21 @@ final class SMAppService {
 with tempfile.TemporaryDirectory() as directory:
     work = Path(directory)
     mac = root / "Mac"
-    sources = sorted(p for p in mac.glob("*.swift") if p.name not in ("main.swift", "Keychain.swift", "Selection.swift"))
+    sources = sorted(p for p in mac.glob("*.swift") if p.name not in ("main.swift", "Preferences.swift", "Selection.swift"))
     # 数据目录、单例锁、偏好与配对都和用户实例隔离。
     (work / "Selection.swift").write_text((mac / "Selection.swift").read_text().replace(
         "FileManager.default.homeDirectoryForCurrentUser", 'URL(fileURLWithPath: CommandLine.arguments[2])')
         .replace("Library/Application Support/Shenglin/exclusions.json", "exclusions.json"))
-    (work / "Keychain.swift").write_text((mac / "Keychain.swift").read_text().replace(
-        'UserDefaults(suiteName: "local.shenglin.preferences")!', 'UserDefaults.standard').replace(
+    (work / "Preferences.swift").write_text((mac / "Preferences.swift").read_text().replace(
+        'UserDefaults(suiteName: "local.shenglin.preferences")!', 'UserDefaults.standard'))
+    shared = root / "Shared"
+    (work / "PairingStore.swift").write_text((shared / "PairingStore.swift").read_text().replace(
         'let service = "local.shenglin.mac"', 'let service = UUID().uuidString'))
     (work / "Check.swift").write_text(swift)
     bindings = local / "rust-bindings/swift"
     subprocess.run(["swiftc", "-parse-as-library", "-I", bindings, bindings / "ShenglinRust.swift",
                     local / "rust-target/aarch64-apple-darwin/release/libshenglin_core.a", "-lc++",
-                    *sorted((root / "Shared").glob("*.swift")), *sources, *sorted(work.glob("*.swift")),
+                    *sorted(p for p in shared.glob("*.swift") if p.name != "PairingStore.swift"), *sources, *sorted(work.glob("*.swift")),
                     root / "MacGUI/AppModel.swift", root / "MacGUI/IPadInstallation.swift",
                     root / "MacGUI/IPadInstaller.swift", "-o", work / "check"], check=True)
     for service in ("login", "agent", "agent-register", "agent-poll"):

@@ -19,7 +19,7 @@ final class SpeakerOpusTests: XCTestCase {
             let frame = try encoder.encode(samples.withUnsafeBytes { Data($0) })
             totalBytes += frame.count
             XCTAssertEqual(frame.first, 5)
-            XCTAssertThrowsError(try SpeakerProtocol.pcm(from: frame))
+            XCTAssertThrowsError(try PeerAudioKind.speaker.pcm(from: frame))
             let pcm = try decoder.decode(frame)
             if packet > 0 { XCTAssertEqual(Int(pcm.frameLength), SpeakerProtocol.packetFrames) }
             decodedFrames += Int(pcm.frameLength)

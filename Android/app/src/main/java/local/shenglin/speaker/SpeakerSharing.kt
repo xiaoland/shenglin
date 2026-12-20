@@ -20,7 +20,7 @@ import java.io.Closeable
 import java.net.InetAddress
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.nio.channels.SocketChannel
+import uniffi.shenglin_core.AudioRequest
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal class SpeakerSharing(private val context: Context, private val changed: () -> Unit) : Closeable {
@@ -54,31 +54,17 @@ internal class SpeakerSharing(private val context: Context, private val changed:
         }
     }
 
-    private fun serve(peer: AudioPeer, channel: SocketChannel) {
-        try {
-            PeerAudioWire(channel, AudioKind.SPEAKER).use { wire ->
-                wire.authenticate(peer.key, peer.role)
-                try {
-                    val operation = wire.request().getString("operation")
-                    if (operation == "probe") {
-                        wire.respond(JSONObject().put("available", true))
-                        return
-                    }
-                    require(operation == "play") { context.getString(R.string.unsupported_speaker_request) }
-                    check(inUse.compareAndSet(false, true)) { context.getString(R.string.speaker_busy) }
-                    try { play(peer, wire, channel) }
-                    finally {
-                        inUse.set(false)
-                        main.post { if (!inUse.get()) report(availability) }
-                    }
-                } catch (error: Exception) {
-                    if (channel.isOpen) wire.respond(JSONObject().put("error", context.errorText(error, R.string.playback_failed).take(120)))
-                }
-            }
-        } catch (_: Exception) { /* 未认证的连接和断线直接关闭。 */ }
+    private fun serve(peer: AudioPeer, wire: PeerAudioWire, request: AudioRequest) {
+        require(request == AudioRequest.Play) { context.getString(R.string.unsupported_speaker_request) }
+        check(inUse.compareAndSet(false, true)) { context.getString(R.string.speaker_busy) }
+        try { play(peer, wire) }
+        finally {
+            inUse.set(false)
+            main.post { if (!inUse.get()) report(availability) }
+        }
     }
 
-    private fun play(peer: AudioPeer, wire: PeerAudioWire, channel: SocketChannel) {
+    private fun play(peer: AudioPeer, wire: PeerAudioWire) {
         val mask = AudioFormat.CHANNEL_OUT_STEREO
         val encoding = AudioFormat.ENCODING_PCM_FLOAT
         val min = AudioTrack.getMinBufferSize(SpeakerPcm.sampleRate, mask, encoding)
@@ -91,20 +77,20 @@ internal class SpeakerSharing(private val context: Context, private val changed:
             .setBufferSizeInBytes(maxOf(min, SpeakerPcm.packetBytes * 4))
             .build()
         try {
-            check(channel.isOpen && track.state == AudioTrack.STATE_INITIALIZED) { context.getString(R.string.output_unavailable) }
+            check(wire.isOpen && track.state == AudioTrack.STATE_INITIALIZED) { context.getString(R.string.output_unavailable) }
             wake.acquire()
             track.play()
             check(track.playState == AudioTrack.PLAYSTATE_PLAYING) { context.getString(R.string.playback_denied) }
             wire.respond(JSONObject().put("ready", true))
-            main.post { if (channel.isOpen) report(UiMessage(R.string.playing_from, listOf(peer.name))) }
+            main.post { if (wire.isOpen) report(UiMessage(R.string.playing_from, listOf(peer.name))) }
             val samples = FloatArray(SpeakerPcm.samplesPerPacket)
             var packets = 0
-            while (channel.isOpen) {
+            while (wire.isOpen) {
                 SpeakerPcm.decode(wire.next(), samples)
                 val deadline = SystemClock.elapsedRealtime() + 300
                 var offset = 0
                 while (offset < samples.size) {
-                    check(channel.isOpen && SystemClock.elapsedRealtime() < deadline) { context.getString(R.string.playback_stopped) }
+                    check(wire.isOpen && SystemClock.elapsedRealtime() < deadline) { context.getString(R.string.playback_stopped) }
                     val written = track.write(samples, offset, samples.size - offset, AudioTrack.WRITE_NON_BLOCKING)
                     check(written >= 0) { context.getString(R.string.system_playback_failed, written) }
                     if (written == 0) Thread.sleep(4)

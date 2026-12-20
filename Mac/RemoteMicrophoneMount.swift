@@ -6,7 +6,7 @@ import ShenglinCore
 
 enum RemoteMicrophoneMount {
     static func peer(_ id: String) throws -> PairedPeer {
-        guard let peer = try MacCredentials.peers().first(where: { MicrophoneProtocol.peerID($0) == id }) else {
+        guard let peer = try PairingStore.peers().first(where: { MicrophoneProtocol.peerID($0) == id }) else {
             throw MicrophoneProtocol.failure(L("Paired device not found"))
         }
         return peer

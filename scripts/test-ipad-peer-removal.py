@@ -6,11 +6,24 @@ import tempfile
 
 root = Path(__file__).resolve().parents[1]
 server = (root / 'iPad/BLEServer.swift').read_text()
-handler = server[server.index('    func removePeer('):server.index('    func restoreNow()')]
+handler = server[server.index('    var isPaired:'):server.index('    @Published private(set) var peerRemovalError')]
+handler += server[server.index('    private func refreshSpace('):server.index('    private func refreshDisplays()')]
+handler += server[server.index('    func removePeer('):server.index('    func restoreNow()')]
 source = r'''import Foundation
 struct Peer { let key: Data }
-struct Proof { let key: Data }
-final class Link { var stopped = false; func stop() { stopped = true } }
+struct Proof { let key: Data; var evidence: Self { self }; let verified = true }
+struct SpaceGate {
+ func allows(_ mode: Bool, ble: Bool, wifi: Bool, at: Int64) -> Bool { ble || wifi }
+}
+final class Ledger {
+ var removed = [String]()
+ func stopResponding(to source: String, at: Int64) -> (ended: Bool, manualAtEnd: Bool) {
+  removed.append(source)
+  return (false, false)
+ }
+}
+struct Volume { func release(manual: Bool) {} }
+final class Link { let inScope = true; var stopped = false; func stop() { stopped = true } }
 final class AudioSharing { var keys: [Data]?; func update(peers: [Peer]) { keys = peers.map(\.key) } }
 enum PairingStore {
  static var failure = false
@@ -24,12 +37,10 @@ final class Probe {
  let microphone = AudioSharing()
  let speaker = AudioSharing()
  var pairedPeers: [Peer] = []
- var pairedKeys: [Data] = []
- var pairedCount = 0
- var isPaired = true
+ let enabled = true, spaceMode = false
+ let peerLedger = Ledger()
+ var volume: Volume?
  var wifiPeers: [String: Link] = [:]
- var wifiVerifiedSources: Set<String> = []
- var wifiEvidenceSources: Set<String> = []
  var wifiIssues: [String: String] = [:]
  var controlLinks = [String: Link]()
  var cleared = [String]()
@@ -38,12 +49,14 @@ final class Probe {
  var bleProofs: [UUID: Proof] = [:]
  var readSnapshots: [UUID: Data] = [:]
  var lastAckByCentral: [UUID: Data] = [:]
- var spaceGates: [String: Bool] = [:]
+ var spaceGates: [String: SpaceGate] = [:]
  var peerRemovalError: String?
  var refreshed = 0
  var persisted = 0
  func sourceID(for key: Data) -> String { key.base64EncodedString() }
- func refreshSpace() { refreshed += 1 }
+ func refreshDisplays() { refreshed += 1 }
+ func publishLocalState() {}
+ func publishWiFiState() {}
  func persistPeerLedger() { persisted += 1 }
 '''+handler+r'''
 }
@@ -52,29 +65,28 @@ let a = android.key.base64EncodedString(), m = mac.key.base64EncodedString()
 let aCentral = UUID(), mCentral = UUID()
 let aLink = Link(), mLink = Link()
 let probe = Probe()
-probe.pairedPeers = [android, mac]; probe.pairedKeys = [android.key, mac.key]; probe.pairedCount = 2
+probe.pairedPeers = [android, mac]
 probe.microphone.update(peers: probe.pairedPeers)
 probe.speaker.update(peers: probe.pairedPeers)
 probe.wifiPeers = [a:aLink, m:mLink]
-probe.wifiVerifiedSources = [a,m]; probe.wifiEvidenceSources = [a,m]
 probe.bleProofs = [aCentral:Proof(key: android.key), mCentral:Proof(key:mac.key)]
 probe.readSnapshots = [aCentral:Data([1]),mCentral:Data([2])]
 probe.lastAckByCentral = probe.readSnapshots
-probe.spaceGates = [a:true,m:true]
+probe.spaceGates = [a:SpaceGate(),m:SpaceGate()]
 PairingStore.failure = true
 probe.removePeer(a)
-assert(probe.pairedCount == 2 && probe.pairedKeys == [android.key,mac.key])
+assert(probe.pairedCount == 2 && probe.pairedPeers.map(\.key) == [android.key,mac.key])
 assert(probe.microphone.keys == [android.key,mac.key] && probe.speaker.keys == [android.key,mac.key])
 assert(!aLink.stopped && !mLink.stopped && probe.refreshed == 0 && probe.persisted == 0)
 assert(probe.bleProofs.count == 2 && probe.peerRemovalError != nil)
 PairingStore.failure = false; PairingStore.remaining = [mac]
 probe.removePeer(a)
-assert(probe.pairedCount == 1 && probe.pairedKeys == [mac.key] && probe.isPaired)
+assert(probe.pairedCount == 1 && probe.pairedPeers.map(\.key) == [mac.key] && probe.isPaired)
 assert(aLink.stopped && !mLink.stopped && probe.wifiPeers[m] === mLink)
-assert(probe.wifiVerifiedSources == [m] && probe.wifiEvidenceSources == [m])
+assert(probe.wifiPeers[a] == nil && probe.peerLedger.removed == [a])
 assert(probe.bleProofs[aCentral] == nil && probe.bleProofs[mCentral]?.key == mac.key)
 assert(probe.readSnapshots[aCentral] == nil && probe.readSnapshots[mCentral] != nil)
-assert(probe.lastAckByCentral[aCentral] == nil && probe.spaceGates[a] == nil && probe.spaceGates[m] == true)
+assert(probe.lastAckByCentral[aCentral] == nil && probe.spaceGates[a] == nil && probe.spaceGates[m] != nil)
 assert(probe.refreshed == 1 && probe.persisted == 1 && probe.peerRemovalError == nil)
 assert(probe.speaker.keys == [mac.key] && probe.microphone.keys == [mac.key])
 let control = Link()

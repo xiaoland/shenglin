@@ -13,9 +13,9 @@ public enum MicrophoneProtocol {
 
     public static func sources(peer: PairedPeer) throws -> [PeerMicrophone] {
         let connection = PeerAudioConnection(); defer { connection.cancel() }
-        try connection.connect(peer: peer); try connection.request(["operation": "list"])
+        try connection.connect(peer: peer); try connection.request(.list)
         struct List: Decodable { let sources: [PeerMicrophone] }
-        let sources = try JSONDecoder().decode(List.self, from: connection.response()).sources
+        let sources = try connection.response(List.self).sources
         guard sources.count <= 64, sources.allSatisfy({ !$0.id.isEmpty && $0.id.utf8.count <= 512 &&
             !$0.name.isEmpty && $0.name.utf8.count <= 256 && $0.sampleRate == 48000 && $0.channels == 1 }) else {
             throw failure(L("Invalid remote microphone list"))
@@ -28,9 +28,10 @@ public func audioFailure(_ message: String) -> NSError {
     NSError(domain: "ShenglinAudio", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
 }
 
-public enum PeerAudioKind: String, Sendable {
-    case microphone, speaker
+public typealias PeerAudioKind = AudioKind
+public typealias PeerAudioRequest = AudioRequest
 
+extension AudioKind {
     public var service: String { self == .microphone ? MicrophoneProtocol.service : "_shenglin-spk._tcp" }
     public var label: String { self == .microphone ? L("Shared microphone") : L("Remote Speaker") }
     public func instanceName(for peer: PairedPeer, role: PeerRole) -> String { "\(serviceName(key: peer.key))-\(role.rawValue)" }
@@ -159,7 +160,26 @@ public final class SpeakerVolumeSync {
     }
 }
 
+public struct MicrophoneFormat: Codable, Equatable {
+    public var sampleRate = 48000
+    public var channels = 1
+    public var encoding = "f32le"
+    public var packetFrames = 960
+    public init() {}
+}
+
 public enum SpeakerProtocol {
+    public struct Ready: Codable {
+        public let ready: Bool
+        public let volume: Int?
+        public let codec: String?
+        public init(level: SpeakerLevel?, opus: Bool = false) {
+            ready = true
+            volume = level?.value
+            codec = opus ? "opus" : nil
+        }
+    }
+
     public static let sampleRate = 48000
     public static let channels = 2
     public static let packetFrames = 960
@@ -222,19 +242,22 @@ public enum SpeakerProtocol {
             if receipts == 1 { acknowledged() }
         }
     }
+}
 
-    public static func pcm(from frame: Data) throws -> Data {
-        guard frame.first == 2, frame.count == packetBytes + 1 else { throw audioFailure(L("Invalid speaker audio packet format")) }
+public extension PeerAudioKind {
+    func pcm(from frame: Data) throws -> Data {
+        let count = self == .speaker ? SpeakerProtocol.packetBytes : MicrophoneFormat().packetFrames * MemoryLayout<Float>.size
+        guard frame.first == 2, frame.count == count + 1 else { throw audioFailure(self == .speaker ? L("Invalid speaker audio packet format") : L("Invalid audio packet format")) }
         let pcm = frame.dropFirst()
         let finite = pcm.withUnsafeBytes { bytes in
             stride(from: 0, to: bytes.count, by: 4).allSatisfy { bytes.loadUnaligned(fromByteOffset: $0, as: Float.self).isFinite }
         }
-        guard finite else { throw audioFailure(L("Invalid sample in speaker audio")) }
+        guard finite else { throw audioFailure(self == .speaker ? L("Invalid sample in speaker audio") : L("Invalid sample in remote audio")) }
         return Data(pcm)
     }
 }
 
-/// One worker owns handshake, keys and sequence counters. Cancel may be called from
+/// One worker performs I/O. Cancel may be called from
 /// another thread. Network callbacks publish their results on the private serial queue.
 public final class PeerAudioConnection: @unchecked Sendable {
     private let queue = DispatchQueue(label: "Shenglin.PeerAudio.Network")
@@ -242,8 +265,7 @@ public final class PeerAudioConnection: @unchecked Sendable {
     private var connection: NWConnection?
     private var browser: NWBrowser?
     private var cancelled = false
-    private var tx = Data(), rx = Data()
-    private var sent: UInt64 = 0, received: UInt64 = 0
+    private var session: AudioSession?
 
     private let kind: PeerAudioKind
 
@@ -258,14 +280,6 @@ public final class PeerAudioConnection: @unchecked Sendable {
         lock.lock(); let value = cancelled; lock.unlock()
         if value { throw audioFailure(L("Audio connection closed")) }
     }
-    public static func lanEndpoint(for result: NWBrowser.Result) -> NWEndpoint? {
-        guard case .service(let name, let type, let domain, _) = result.endpoint,
-              let interface = result.interfaces.first(where: { $0.type == .wifi || $0.type == .wiredEthernet }) else {
-            return nil
-        }
-        return .service(name: name, type: type, domain: domain, interface: interface)
-    }
-
     public func connect(peer: PairedPeer, discoveredEndpoint: NWEndpoint? = nil, waitingForWake: Bool = false) throws {
         if discoveredEndpoint == nil, let address = peer.effectiveAudioAddress {
             do { try startDirect(address) }
@@ -278,7 +292,7 @@ public final class PeerAudioConnection: @unchecked Sendable {
         } else {
             try startLAN(peer, endpoint: discoveredEndpoint)
         }
-        try authenticate(peer, waitingForWake: waitingForWake)
+        try authenticate(peer, service: .audio(kind: kind), waitingForWake: waitingForWake)
     }
 
     private var tcp: NWParameters {
@@ -320,27 +334,19 @@ public final class PeerAudioConnection: @unchecked Sendable {
         guard peer.platform == .ipad else { throw PairingError.invalidMessage }
         let candidate = NWConnection(to: endpoint, using: tcp)
         try start(candidate)
-        try authenticate(peer, service: "coordination")
+        try authenticate(peer, service: .coordination)
         // A Bonjour service resolves to a socket address only after connecting.
         if case .hostPort = endpoint { return endpoint }
         return candidate.currentPath?.remoteEndpoint
     }
 
-    private func authenticate(_ peer: PairedPeer, service: String? = nil, waitingForWake: Bool = false) throws {
-        let domain = service ?? kind.rawValue
-        let hello = try readJSONLine(timeout: waitingForWake ? 8 : 3)
-        guard hello["version"] as? Int == 1, let raw = hello["nonce"] as? String,
-              let server = Data(base64Encoded: raw), server.count == 32 else { throw audioFailure(L("Invalid audio protocol version or challenge")) }
-        let client = Data((0..<32).map { _ in UInt8.random(in: .min ... .max) })
-        tx = try audioSessionKey(key: peer.key, serverNonce: server, clientNonce: client, role: peer.localRole.rawValue)
-        rx = try audioSessionKey(key: peer.key, serverNonce: server, clientNonce: client, role: peer.localRole.remote.rawValue)
-        try write(JSONSerialization.data(withJSONObject: ["nonce": client.base64EncodedString(),
-            "proof": authenticationSign(message: "\(domain)-open|1", key: tx)]) + Data([10]))
-        let proof = try readJSONLine()
-        guard let signature = proof["proof"] as? String,
-              authenticationMatches(supplied: signature, expected: authenticationSign(message: "\(domain)-ready|1", key: rx)) else {
-            throw audioFailure(L("%@ authentication failed", service == nil ? kind.label : L("Device")))
-        }
+    private func authenticate(_ peer: PairedPeer, service: SessionService, waitingForWake: Bool = false) throws {
+        let client: AudioSession
+        do { client = try AudioSession.client(service: service, key: peer.key, role: peer.localRole.rawValue, challenge: readLine(timeout: waitingForWake ? 8 : 3)) }
+        catch CoreError.InvalidMessage { throw audioFailure(L("Invalid audio protocol version or challenge")) }
+        try writeLine(client.firstLine())
+        _ = try finish(client)
+        session = client
     }
 
     /// Probe the authorized listener without starting media. Older peers omit volume.
@@ -355,13 +361,11 @@ public final class PeerAudioConnection: @unchecked Sendable {
         if let discoveredEndpoint { try startLAN(peer, endpoint: discoveredEndpoint) }
         else if let address = peer.effectiveAudioAddress { try startDirect(address) }
         else { throw audioFailure(L("No audio address configured")) }
-        try authenticate(peer)
-        var fields = kind == .speaker && peer.platform == .ipad ? SpeakerInvitation.fields(invitations) : [:]
-        fields["operation"] = "probe"
-        try request(fields)
-        let reply = try JSONSerialization.jsonObject(with: response()) as? [String: Bool]
-        guard reply?["available"] == true else { throw audioFailure(L("The other device did not confirm access")) }
-        return Capabilities(volume: reply?["volume"] == true)
+        try authenticate(peer, service: .audio(kind: kind))
+        try request(.probe, invitations: peer.platform == .ipad ? invitations : [])
+        let reply = try response([String: Bool].self)
+        guard reply["available"] == true else { throw audioFailure(L("The other device did not confirm access")) }
+        return Capabilities(volume: reply["volume"] == true)
     }
 
     private func discover(peer: PairedPeer, parameters: NWParameters) throws -> NWEndpoint {
@@ -372,12 +376,9 @@ public final class PeerAudioConnection: @unchecked Sendable {
         let expected = kind.instanceName(for: peer, role: peer.localRole.remote)
         browser.browseResultsChangedHandler = { results, _ in
             guard endpoint == nil else { return }
-            for result in results {
-                if case .service(let name, _, _, _) = result.endpoint, name == expected,
-                   let candidate = Self.lanEndpoint(for: result) {
-                    endpoint = candidate
-                    found.signal(); break
-                }
+            if let match = results.lazy.flatMap(\.lanServices).first(where: { $0.name == expected }) {
+                endpoint = match.endpoint
+                found.signal()
             }
         }
         browser.stateUpdateHandler = { state in
@@ -416,8 +417,11 @@ public final class PeerAudioConnection: @unchecked Sendable {
             }
         }
         candidate.start(queue: queue)
-        guard ready.wait(timeout: .now() + 5) == .success else { candidate.cancel(); throw audioFailure(L("Audio connection timed out")) }
-        try queue.sync { try result!.get() }
+        guard ready.wait(timeout: .now() + 5) == .success, let result = queue.sync(execute: { result }) else {
+            candidate.cancel()
+            throw audioFailure(L("Audio connection timed out"))
+        }
+        try result.get()
     }
 
     /// Accept only an already-authorized peer; the caller owns revocation and connection limits.
@@ -431,37 +435,36 @@ public final class PeerAudioConnection: @unchecked Sendable {
                 throw audioFailure(L("Audio is restricted to LAN connections"))
             }
         }
-        try proveIdentity(peer, domain: kind.rawValue)
+        try proveIdentity(peer, service: .audio(kind: kind))
     }
 
     func acceptControl(_ candidate: NWConnection, peer: PairedPeer) throws {
         guard peer.platform == .mac else { throw PairingError.invalidMessage }
         try start(candidate)
-        try proveIdentity(peer, domain: "coordination")
+        try proveIdentity(peer, service: .coordination)
     }
 
-    private func proveIdentity(_ peer: PairedPeer, domain: String) throws {
-        let server = Data((0..<32).map { _ in UInt8.random(in: .min ... .max) })
-        try write(JSONSerialization.data(withJSONObject: ["version": 1, "nonce": server.base64EncodedString()]) + Data([10]))
-        let hello = try readJSONLine()
-        guard let raw = hello["nonce"] as? String, let client = Data(base64Encoded: raw), client.count == 32,
-              let proof = hello["proof"] as? String else { throw audioFailure(L("Invalid audio authentication message")) }
-        tx = try audioSessionKey(key: peer.key, serverNonce: server, clientNonce: client, role: peer.localRole.rawValue)
-        rx = try audioSessionKey(key: peer.key, serverNonce: server, clientNonce: client, role: peer.localRole.remote.rawValue)
-        guard authenticationMatches(supplied: proof, expected: authenticationSign(message: "\(domain)-open|1", key: rx)) else {
-            throw audioFailure(L("%@ authentication failed", domain == "coordination" ? L("Device") : kind.label))
-        }
-        try write(JSONSerialization.data(withJSONObject: ["proof": authenticationSign(message: "\(domain)-ready|1", key: tx)]) + Data([10]))
+    private func proveIdentity(_ peer: PairedPeer, service: SessionService) throws {
+        let server = try AudioSession.server(service: service, key: peer.key, role: peer.localRole.rawValue)
+        try writeLine(server.firstLine())
+        guard let ready = try finish(server) else { throw audioFailure(L("%@ authentication failed", L("Device"))) }
+        try writeLine(ready)
+        session = server
+    }
+
+    private func finish(_ session: AudioSession) throws -> String? {
+        do { return try session.finish(line: readLine()) }
+        catch CoreError.InvalidMessage { throw audioFailure(L("Invalid audio authentication message")) }
+        catch CoreError.CryptoFailed { throw audioFailure(L("%@ authentication failed", L("Device"))) }
     }
 
     public func send(_ frame: Data) throws {
-        guard (1...16384).contains(frame.count) else { throw audioFailure(L("Invalid audio frame length")) }
-        let record = try audioSeal(key: tx, sequence: sent, plaintext: frame); sent += 1
-        var size = UInt32(record.count).bigEndian
-        try write(withUnsafeBytes(of: &size) { Data($0) } + record, timeout: frame.first == 2 || frame.first == 5 ? 0.3 : 2)
+        guard let session else { throw audioFailure(L("Audio disconnected")) }
+        try write(session.seal(frame: frame), timeout: frame.first == 2 || frame.first == 5 ? 0.3 : 2)
     }
-    public func respond(_ value: [String: Any]) throws {
-        try send(Data([1]) + JSONSerialization.data(withJSONObject: value))
+
+    public func respond(_ value: some Encodable) throws {
+        try send(Data([1]) + JSONEncoder().encode(value))
     }
 
     private func write(_ data: Data, timeout: Double = 2) throws {
@@ -488,45 +491,60 @@ public final class PeerAudioConnection: @unchecked Sendable {
             return output
         }
     }
-    private func readJSONLine(timeout: Double = 3) throws -> [String: Any] {
+    private func writeLine(_ line: String) throws { try write(Data((line + "\n").utf8)) }
+
+    private func readLine(timeout: Double = 3) throws -> String {
         var data = Data()
         let deadline = ProcessInfo.processInfo.systemUptime + timeout
         while data.count <= 1024 {
             let remaining = deadline - ProcessInfo.processInfo.systemUptime
             guard remaining > 0 else { throw audioFailure(L("Audio authentication timed out")) }
             let byte = try read(1, timeout: remaining)
-            if byte[0] == 10 {
-                guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { break }
-                return object
-            }
+            if byte[0] == 10 { return try wireText(data) }
             data.append(byte)
         }
         throw audioFailure(L("Invalid audio control message"))
     }
-    public func request(_ value: [String: String]) throws {
-        try respond(value)
+    public func request(_ value: PeerAudioRequest, invitations: [SpeakerInvitation] = [],
+                        volume: Bool = false, opus: Bool = false) throws {
+        let frame = encodeAudioRequest(request: value)
+        guard kind == .speaker, volume || opus || !invitations.isEmpty else { return try send(frame) }
+        var fields = try JSONDecoder().decode([String: String].self, from: frame.dropFirst())
+        fields.merge(SpeakerInvitation.fields(invitations)) { original, _ in original }
+        if volume { fields["volume"] = "1" }
+        if opus { fields["codec"] = "opus" }
+        try respond(fields)
+    }
+
+    public func readRequest() throws -> (operation: PeerAudioRequest, fields: [String: String]) {
+        let frame = try next()
+        do {
+            let operation = try decodeAudioRequest(kind: kind, frame: frame)
+            let fields = kind == .speaker ? try JSONDecoder().decode([String: String].self, from: frame.dropFirst()) : [:]
+            return (operation, fields)
+        } catch { throw audioFailure(kind == .microphone ? L("Unsupported microphone request") : L("Unsupported speaker request")) }
     }
     public func next(timeout: Double = 3) throws -> Data {
+        guard let session else { throw audioFailure(L("Audio disconnected")) }
         let header = try read(4, timeout: timeout)
         let count = header.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
         guard (17...16400).contains(count) else { throw audioFailure(L("Invalid audio frame length")) }
-        let result = try audioOpen(key: rx, sequence: received, ciphertext: read(Int(count), timeout: timeout))
-        received += 1
+        let result = try session.open(cipher: read(Int(count), timeout: timeout))
         try Self.checkRemoteError(result)
         return result
     }
     static func checkRemoteError(_ frame: Data) throws {
-        if frame.first == 1,
-           let object = try? JSONSerialization.jsonObject(with: frame.dropFirst()) as? [String: Any],
-           let message = object["error"] as? String, !message.isEmpty, message.utf8.count <= 512 {
+        struct Failure: Decodable { let error: String }
+        if frame.first == 1, let message = try? JSONDecoder().decode(Failure.self, from: frame.dropFirst()).error,
+           !message.isEmpty, message.utf8.count <= 512 {
             throw audioFailure(L("Remote device: %@", message))
         }
     }
 
-    public func response() throws -> Data {
+    public func response<T: Decodable>(_ type: T.Type) throws -> T {
         let frame = try next()
         guard frame.first == 1 else { throw audioFailure(L("Invalid audio response")) }
-        return frame.dropFirst()
+        return try JSONDecoder().decode(type, from: frame.dropFirst())
     }
 
 }

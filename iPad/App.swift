@@ -100,10 +100,10 @@ private struct MainView: View {
                                     set: { server.setRemoteDucking(peer.id, enabled: $0) }))
                             }
                             DeviceSwitch(L("Allow microphone access"), value: Binding(
-                                get: { peer.microphoneShared }, set: { server.setMicrophoneShared(peer.id, shared: $0) }))
+                                get: { peer.microphoneShared }, set: { server.setShared(.microphone, id: peer.id, shared: $0) }))
                             if peer.canSendToSpeaker {
                                 DeviceSwitch(L("Allow audio playback"), value: Binding(
-                                    get: { peer.speakerShared }, set: { server.setSpeakerShared(peer.id, shared: $0) }))
+                                    get: { peer.speakerShared }, set: { server.setShared(.speaker, id: peer.id, shared: $0) }))
                                 Text(L("Microphone and speaker permissions apply on all reachable networks."))
                                     .font(.footnote).foregroundStyle(.secondary)
                                 if let port = peer.directControlPort {

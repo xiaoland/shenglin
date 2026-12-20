@@ -30,9 +30,13 @@ final class CBPeripheralManager {
 }
 struct PairingFrame: Codable {
  enum Kind: String, Codable { case info }
+ var wire: Data { (try? JSONEncoder().encode(self)) ?? Data() }
  let kind: Kind; let session: Data; let name: String; let pairingMode: Bool
 }
-struct PeerQuietUpdate: Codable { let revision: Int }
+struct PeerQuietUpdate: Codable {
+ let revision: Int
+ init(wire: Data) throws { self = try JSONDecoder().decode(Self.self, from: wire) }
+}
 final class Server {
  static let stateAckID = "ack", peerStateID = "state", pairInfoID = "info", pairResponseID = "pairResponse"
  static let pairWriteID = "pairWrite", peerAckWriteID = "peerAck", stateWriteID = "stateWrite"

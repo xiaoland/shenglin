@@ -1,6 +1,5 @@
 package local.shenglin.transport
 
-import local.shenglin.core.Crypto
 import org.json.JSONObject
 import java.io.Closeable
 import java.io.EOFException
@@ -10,56 +9,38 @@ import java.nio.channels.SelectionKey
 import java.nio.channels.Selector
 import java.nio.channels.SocketChannel
 import java.util.concurrent.TimeUnit
-import uniffi.shenglin_core.audioOpen
-import uniffi.shenglin_core.audioSeal
-import uniffi.shenglin_core.audioSessionKey
+import uniffi.shenglin_core.AudioSession
+import uniffi.shenglin_core.SessionService
+import uniffi.shenglin_core.decodeAudioRequest
 
 /** 与桌面端共用 v1 协议；所有网络操作有总时限，慢客户端不能积压录音。 */
 internal class PeerAudioWire(private val channel: SocketChannel, private val kind: AudioKind = AudioKind.MICROPHONE) : Closeable {
     private val selector = Selector.open()
-    private var tx = byteArrayOf()
-    private var rx = byteArrayOf()
-    private var sent = 0uL
-    private var received = 0uL
+    private lateinit var session: AudioSession
+    val isOpen get() = channel.isOpen
     init { channel.configureBlocking(false); channel.socket().tcpNoDelay = true; channel.register(selector, 0) }
 
     fun authenticate(key: ByteArray, role: String) {
-        val server = Crypto.random(32)
-        writeLine(JSONObject().put("version", 1).put("nonce", Crypto.base64(server)))
-        val hello = readLine()
-        val client = Crypto.decode(hello.getString("nonce"))
-        require(client.size == 32) { "Invalid audio challenge" }
-        tx = audioSessionKey(key, server, client, role)
-        rx = audioSessionKey(key, server, client, if (role == "initiator") "responder" else "initiator")
-        require(Crypto.matches(hello.getString("proof"), Crypto.sign("${kind.authenticationLabel}-open|1", rx))) { "Audio authentication failed" }
-        writeLine(JSONObject().put("proof", Crypto.sign("${kind.authenticationLabel}-ready|1", tx)))
+        session = AudioSession.server(SessionService.Audio(kind), key, role)
+        writeLine(session.firstLine())
+        writeLine(checkNotNull(session.finish(readLine())))
     }
     fun next(): ByteArray {
         val deadline = deadline(3000)
         val size = ByteBuffer.wrap(read(4, deadline)).int
         require(size in 17..16400) { "Invalid audio frame length" }
-        val body = audioOpen(rx, received, read(size, deadline))
-        received++
-        return body
+        return session.open(read(size, deadline))
     }
-    fun request(): JSONObject {
-        val body = next()
-        require(body.firstOrNull() == 1.toByte()) { "Invalid audio request" }
-        return JSONObject(String(body, 1, body.size - 1, Charsets.UTF_8))
-    }
+    fun request() = decodeAudioRequest(kind, next())
     fun respond(value: JSONObject) = send(byteArrayOf(1) + value.toString().toByteArray(Charsets.UTF_8))
-    fun send(body: ByteArray) {
-        val encrypted = audioSeal(tx, sent, body); sent++
-        val frame = ByteBuffer.allocate(4 + encrypted.size).putInt(encrypted.size).put(encrypted)
-        frame.flip(); transfer(frame, true, deadline(300))
-    }
-    private fun writeLine(value: JSONObject) = transfer(ByteBuffer.wrap((value.toString() + "\n").toByteArray(Charsets.UTF_8)), true, deadline(3000))
-    private fun readLine(): JSONObject {
+    fun send(body: ByteArray) = transfer(ByteBuffer.wrap(session.seal(body)), true, deadline(300))
+    private fun writeLine(value: String) = transfer(ByteBuffer.wrap((value + "\n").toByteArray()), true, deadline(3000))
+    private fun readLine(): String {
         val bytes = ByteArray(1024)
         val deadline = deadline(3000)
         for (index in 0..bytes.size) {
             val byte = read(1, deadline)[0]
-            if (byte == 10.toByte()) return JSONObject(String(bytes, 0, index, Charsets.UTF_8))
+            if (byte == 10.toByte()) return bytes.decodeToString(0, index, throwOnInvalidSequence = true)
             require(index < bytes.size) { "Audio authentication message too long" }
             bytes[index] = byte
         }
@@ -77,5 +58,9 @@ internal class PeerAudioWire(private val channel: SocketChannel, private val kin
         }
     }
     private fun deadline(ms: Long) = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(ms)
-    override fun close() { channel.close(); selector.close() }
+    override fun close() {
+        if (::session.isInitialized) session.close()
+        channel.close()
+        selector.close()
+    }
 }

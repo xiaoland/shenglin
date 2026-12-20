@@ -21,7 +21,7 @@ import java.io.Closeable
 import java.net.InetAddress
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.nio.channels.SocketChannel
+import uniffi.shenglin_core.AudioRequest
 import java.util.concurrent.locks.ReentrantLock
 
 import local.shenglin.transport.AudioKind
@@ -39,7 +39,7 @@ internal class MicrophoneSharing(
     private val audio = context.getSystemService(AudioManager::class.java)
     private val power = context.getSystemService(PowerManager::class.java)
     private val wifi = context.applicationContext.getSystemService(WifiManager::class.java)
-    private val server = PeerAudioServer(context, AudioKind.MICROPHONE, ::report, ::serve)
+    private val server = PeerAudioServer(context, AudioKind.MICROPHONE, ::report) { _, wire, request -> serve(wire, request) }
     private val captureLock = ReentrantLock()
     @Volatile var ownSession: Int? = null
         private set
@@ -61,35 +61,23 @@ internal class MicrophoneSharing(
     private fun report(value: UiMessage) {
         if (message != value) { message = value; main.post(changed) }
     }
-    private fun serve(peer: AudioPeer, channel: SocketChannel) {
-        try {
-            PeerAudioWire(channel).use { wire ->
-                wire.authenticate(peer.key, peer.role)
-                val request = wire.request()
-                try {
-                    when (request.getString("operation")) {
-                        "probe" -> wire.respond(JSONObject().put("available", true))
-                        "list" -> wire.respond(JSONObject().put("sources", JSONArray().apply {
-                            if (builtin() != null) put(JSONObject().put("id", "android.builtin").put("name", context.getString(R.string.builtin_mic)).put("sampleRate", 48000).put("channels", 1))
-                        }))
-                        "stream" -> {
-                            require(request.getString("sourceID") == "android.builtin") { context.getString(R.string.mic_denied) }
-                            check(captureLock.tryLock()) { context.getString(R.string.mic_busy) }
-                            try { capture(wire, channel) }
-                            catch (error: Exception) {
-                                if (channel.isOpen && error !is java.io.IOException) report(context.errorText(error, R.string.capture_failed))
-                                throw error
-                            } finally { captureLock.unlock() }
-                        }
-                        else -> throw IllegalArgumentException(context.getString(R.string.unsupported_mic_request))
-                    }
-                } catch (error: Exception) {
-                    if (channel.isOpen) wire.respond(JSONObject().put("error", context.errorText(error, R.string.capture_failed)))
-                }
-            }
-        } catch (_: Exception) { /* 未认证、断线和慢客户端只关闭自己的连接。 */ }
+
+    private fun serve(wire: PeerAudioWire, request: AudioRequest) {
+        if (request == AudioRequest.List) {
+            val sources = JSONArray()
+            if (builtin() != null) sources.put(JSONObject().put("id", "android.builtin").put("name", context.getString(R.string.builtin_mic)).put("sampleRate", 48000).put("channels", 1))
+            return wire.respond(JSONObject().put("sources", sources))
+        }
+        require(request is AudioRequest.Stream && request.source == "android.builtin") { context.getString(R.string.mic_denied) }
+        check(captureLock.tryLock()) { context.getString(R.string.mic_busy) }
+        try { capture(wire) }
+        catch (error: Exception) {
+            if (wire.isOpen && error !is java.io.IOException) report(error.message ?: context.getString(R.string.capture_failed))
+            throw error
+        } finally { captureLock.unlock() }
     }
-    private fun capture(wire: PeerAudioWire, channel: SocketChannel) {
+
+    private fun capture(wire: PeerAudioWire) {
         val input = checkNotNull(builtin()) { context.getString(R.string.mic_unavailable) }
         val min = AudioRecord.getMinBufferSize(48000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         check(min > 0) { context.getString(R.string.mono_unsupported) }
@@ -100,7 +88,7 @@ internal class MicrophoneSharing(
             .setAudioFormat(AudioFormat.Builder().setSampleRate(48000).setChannelMask(AudioFormat.CHANNEL_IN_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
             .setBufferSizeInBytes(maxOf(min, 960 * 2 * 4)).build()
         try {
-            check(channel.isOpen) { context.getString(R.string.sharing_stopped) }
+            check(wire.isOpen) { context.getString(R.string.sharing_stopped) }
             check(recorder.state == AudioRecord.STATE_INITIALIZED && recorder.setPreferredDevice(input)) { context.getString(R.string.select_mic_failed) }
             ownSession = recorder.audioSessionId
             recorder.startRecording()
@@ -111,11 +99,11 @@ internal class MicrophoneSharing(
             wire.respond(JSONObject().put("sampleRate", 48000).put("channels", 1).put("encoding", "f32le").put("packetFrames", 960))
             val samples = ShortArray(960)
             val packet = ByteBuffer.allocate(1 + 960 * 4).order(ByteOrder.LITTLE_ENDIAN)
-            while (channel.isOpen) {
+            while (wire.isOpen) {
                 var offset = 0
                 val deadline = SystemClock.elapsedRealtime() + 2000
                 while (offset < samples.size) {
-                    check(channel.isOpen) { context.getString(R.string.sharing_stopped) }
+                    check(wire.isOpen) { context.getString(R.string.sharing_stopped) }
                     val count = recorder.read(samples, offset, samples.size - offset, AudioRecord.READ_NON_BLOCKING)
                     check(count >= 0) { context.getString(R.string.recording_read_failed, count) }
                     if (count == 0) { check(SystemClock.elapsedRealtime() < deadline) { context.getString(R.string.no_audio) }; Thread.sleep(5) }

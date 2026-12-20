@@ -1,5 +1,7 @@
 package local.shenglin
 
+import local.shenglin.transport.PeerTransport.Peer
+import local.shenglin.transport.PairingState
 import android.Manifest
 import android.content.*
 import android.content.pm.PackageManager
@@ -115,11 +117,11 @@ class MainActivity : ComponentActivity() {
     var pairId by rememberSaveable { mutableStateOf<String?>(null) }
     var code by rememberSaveable { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
-    var forget by remember { mutableStateOf<PeerUiState?>(null) }
+    var forget by remember { mutableStateOf<Peer?>(null) }
     fun act(action: () -> Unit) { try { action() } catch (failure: Exception) { error = context.errorText(failure) } }
     fun openChild(child: String) { parentPage = page; page = child }
     fun back() {
-        if (page == "add" && state.pairingStatus in listOf("waiting", "verifying")) service?.cancelPairing()
+        if (page == "add" && state.pairing is PairingState.Active) service?.cancelPairing()
         page = parentPage; detailId = null
     }
     LaunchedEffect(page, pairId) { focus.clearFocus(); keyboard?.hide() }
@@ -222,12 +224,13 @@ class MainActivity : ComponentActivity() {
                     item { Text(context.getString(R.string.enter_here_elsewhere), style = MaterialTheme.typography.titleMedium) }
                     item {
                         OutlinedCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            if (state.pairingCode != null && state.pairingStatus == "waiting") {
-                                Text(state.pairingCode, style = MaterialTheme.typography.displaySmall, fontFamily = FontFamily.Monospace)
+                            val pairing = state.pairing
+                            if (pairing is PairingState.Waiting) {
+                                Text(pairing.code, style = MaterialTheme.typography.displaySmall, fontFamily = FontFamily.Monospace)
                                 Text(context.getString(R.string.code_instructions, prefs.getString("name", Build.MODEL)))
                                 TextButton(onClick = { service?.cancelPairing() }) { Text(context.getString(R.string.cancel_code)) }
                             } else Button(onClick = { act { service?.beginPairing() } }, enabled = connectionsEnabled) { Text(context.getString(R.string.show_code)) }
-                            context.pairingMessage(state.pairingStatus)?.let { Text(it, color = if (state.pairingStatus == "failed") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant) }
+                            context.pairingMessage(pairing)?.let { Text(it, color = if (pairing == PairingState.Failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant) }
                         } }
                     }
                     item { Text(context.getString(R.string.enter_peer_code), style = MaterialTheme.typography.titleMedium); Text(context.getString(R.string.show_code_instructions)) }
@@ -357,8 +360,13 @@ internal fun ServiceUiState.connectionSummary(): UiMessage {
     return UiMessage(R.string.connection_summary, listOf(connected, paired.size))
 }
 private fun Context.platform(value: String) = when (value) { "mac" -> "Mac"; "ipad" -> "iPad"; "android" -> "Android"; "windows" -> "Windows"; else -> getString(R.string.unknown_device) }
-private fun Context.connectionText(peer: PeerUiState) = when { peer.lanConnected && peer.bleConnected -> getString(R.string.both_verified); peer.lanConnected -> getString(R.string.lan_verified); peer.bleConnected -> getString(R.string.bluetooth_verified); else -> getString(R.string.awaiting_activation) }
-private fun Context.pairingMessage(status: String): String? = when (status) {
-    "verifying" -> getString(R.string.verifying_code); "verified" -> getString(R.string.code_verified); "activated" -> getString(R.string.pairing_complete)
-    "cancelled" -> getString(R.string.pairing_canceled); "expired" -> getString(R.string.code_expired); "failed" -> getString(R.string.pairing_incomplete); else -> null
+private fun Context.connectionText(peer: Peer) = when { peer.lanConnected && peer.bleConnected -> getString(R.string.both_verified); peer.lanConnected -> getString(R.string.lan_verified); peer.bleConnected -> getString(R.string.bluetooth_verified); else -> getString(R.string.awaiting_activation) }
+private fun Context.pairingMessage(state: PairingState): String? = when (state) {
+    PairingState.Idle, is PairingState.Waiting -> null
+    is PairingState.Verifying -> getString(R.string.verifying_code)
+    is PairingState.Verified -> getString(R.string.code_verified)
+    is PairingState.Activated -> getString(R.string.pairing_complete)
+    PairingState.Cancelled -> getString(R.string.pairing_canceled)
+    PairingState.Expired -> getString(R.string.code_expired)
+    PairingState.Failed -> getString(R.string.pairing_incomplete)
 }

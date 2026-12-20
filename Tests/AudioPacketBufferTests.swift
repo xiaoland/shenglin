@@ -1,8 +1,35 @@
 import Foundation
+import ShenglinRust
 @testable import ShenglinCore
 import XCTest
 
 final class AudioPacketBufferTests: XCTestCase {
+    func testAudioRequestsRespectServiceAndPreserveLegacyFields() throws {
+        let stream = PeerAudioRequest.stream(source: "ipad.builtin")
+        let frame = encodeAudioRequest(request: stream)
+        XCTAssertEqual(try JSONDecoder().decode([String:String].self, from: frame.dropFirst()),
+                       ["operation": "stream", "sourceID": "ipad.builtin"])
+        XCTAssertEqual(try decodeAudioRequest(kind: .microphone, frame: frame), stream)
+        XCTAssertThrowsError(try decodeAudioRequest(kind: .speaker, frame: frame))
+        for (kind, request) in [(PeerAudioKind.microphone, PeerAudioRequest.list), (.speaker, .play)] {
+            let frame = encodeAudioRequest(request: request)
+            XCTAssertEqual(try decodeAudioRequest(kind: kind, frame: frame), request)
+            XCTAssertThrowsError(try decodeAudioRequest(kind: kind == .microphone ? .speaker : .microphone, frame: frame))
+            XCTAssertEqual(try decodeAudioRequest(kind: kind, frame: encodeAudioRequest(request: .probe)), .probe)
+        }
+    }
+
+    func testMonoAndStereoPacketsAreNotInterchangeable() throws {
+        let legacy = Data(#"{"sampleRate":48000,"packetFrames":960,"channels":1,"encoding":"f32le"}"#.utf8)
+        XCTAssertEqual(try JSONDecoder().decode(MicrophoneFormat.self, from: legacy), MicrophoneFormat())
+        let mono = Data([2]) + Data(count: 3840)
+        XCTAssertEqual(try PeerAudioKind.microphone.pcm(from: mono), Data(count: 3840))
+        XCTAssertThrowsError(try PeerAudioKind.speaker.pcm(from: mono))
+        XCTAssertThrowsError(try PeerAudioKind.microphone.pcm(from: Data([2]) + Data(count: 7680)))
+        let invalid = Data([2]) + [Float.nan].withUnsafeBytes { Data($0) } + Data(count: 3836)
+        XCTAssertThrowsError(try PeerAudioKind.microphone.pcm(from: invalid))
+    }
+
     func testPacketBoundariesPreserveSamples() throws {
         let samples = AudioPacketBuffer()
         let first = Data(repeating: 7, count: 960 * 4)
@@ -41,12 +68,12 @@ final class AudioPacketBufferTests: XCTestCase {
         var input = Data([2])
         let stereo: [Float] = [0.75, -0.25]
         for _ in 0..<960 { input.append(stereo.withUnsafeBytes { Data($0) }) }
-        let pcm = try SpeakerProtocol.pcm(from: input)
+        let pcm = try PeerAudioKind.speaker.pcm(from: input)
         XCTAssertEqual(pcm.count, 7680)
         XCTAssertEqual(Array(pcm.prefix(8)), stereo.withUnsafeBytes { Array($0) })
-        XCTAssertThrowsError(try SpeakerProtocol.pcm(from: input.dropLast()))
+        XCTAssertThrowsError(try PeerAudioKind.speaker.pcm(from: input.dropLast()))
         input.replaceSubrange(1..<5, with: withUnsafeBytes(of: Float.nan) { Data($0) })
-        XCTAssertThrowsError(try SpeakerProtocol.pcm(from: input))
+        XCTAssertThrowsError(try PeerAudioKind.speaker.pcm(from: input))
     }
 
     func testSpeakerOverrunSkipsOldPacketsAndKeepsPartialFramesAligned() throws {

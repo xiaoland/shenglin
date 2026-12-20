@@ -1,4 +1,5 @@
 package local.shenglin.core;
+import static uniffi.shenglin_core.Shenglin_coreKt.*;
 
 import java.io.*;
 import org.json.*;
@@ -12,24 +13,24 @@ public final class InteropMain {
         long now = System.currentTimeMillis() / 1000;
         if (args[0].equals("initiator")) {
             try (Pairing.Initiator pairing = new Pairing.Initiator("004219", peerName, now, version)) {
-                emit(Wire.json(pairing.startFrame()));
-                emit(Wire.json(pairing.receiveOffer(Wire.pairing(new JSONObject(input.readLine())), now)));
-                byte[] key = pairing.receiveFinish(Wire.pairing(new JSONObject(input.readLine())), now);
-                result(key, pairing.peerPlatform);
+                emit(new JSONObject(encodePairing(pairing.startFrame())));
+                emit(new JSONObject(encodePairing(pairing.receiveOffer(decodePairing(input.readLine()), now))));
+                byte[] key = pairing.receiveFinish(decodePairing(input.readLine()), now);
+                result(key, pairing.getPeerPlatform());
             }
         } else {
-            try (Pairing.Responder pairing = new Pairing.Responder(Wire.pairing(new JSONObject(input.readLine())), "004219", peerName, now, version)) {
-                emit(Wire.json(pairing.offerFrame()));
-                emit(Wire.json(pairing.receiveConfirm(Wire.pairing(new JSONObject(input.readLine())), now)));
-                result(pairing.confirmedKey(), pairing.peerPlatform);
+            try (Pairing.Responder pairing = new Pairing.Responder(decodePairing(input.readLine()), "004219", peerName, now, version)) {
+                emit(new JSONObject(encodePairing(pairing.offerFrame())));
+                emit(new JSONObject(encodePairing(pairing.receiveConfirm(decodePairing(input.readLine()), now))));
+                result(pairing.confirmedKey(), pairing.getPeerPlatform());
             }
         }
     }
     private static void result(byte[] key, String peerPlatform) throws JSONException {
         emit(new JSONObject().put("result", "ok").put("proof", Crypto.sign("interop", key))
                 .put("peerPlatform", peerPlatform)
-                .put("stateSignature", PeerState.Update.signed("initiator", 42, true, true, 2000000000L, 200, key).signature)
-                .put("ackSignature", PeerState.Ack.signed("responder", 42, true, "protectedLocal", 200, key).signature)
+                .put("stateSignature", TestRecords.update("initiator", 42, true, true, 2000000000L, 200, key).getSignature())
+                .put("ackSignature", TestRecords.ack("responder", 42, true, "protectedLocal", 200, key).getSignature())
                 .put("serviceName", Crypto.serviceName(key))
                 .put("wifiProof", Crypto.wifiProof("initiator", Crypto.base64(new byte[16]), key))
                 .put("networkMediumWifiProof", Crypto.networkMediumProof("initiator", Crypto.base64(new byte[16]), "wifi", key))

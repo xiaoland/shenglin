@@ -1,14 +1,8 @@
 import Foundation
 
-// 探针必须注入自己的序号，不能写正式 App 的偏好或密钥链。
-enum MacCredentials {
-    static func nextSequence() -> UInt64 { preconditionFailure("探针遗漏序号注入") }
-}
-
 // 隔离测试 peer 使用实际共享传输；quiet/idle 仅模拟需求，不访问本机音频或密钥链。
 @MainActor private final class Probe {
-    var server: WiFiPairServer?
-    var client: WiFiPairClient?
+    var pairing: WiFiPairing?
     var ble: BLEClient?
     var enableBLE = false
     var link: WiFiPeer?
@@ -23,20 +17,16 @@ enum MacCredentials {
     }
 
     func start(platform: PeerPlatform, browse: Bool) throws {
-        if browse {
-            client = WiFiPairClient(localName: "声邻互操作探针", platform: platform,
-                onDevices: { [weak self] peers in self?.event(["devices": peers.map(\.id)]) },
-                onStatus: { [weak self] status in self?.event(["status": status.text]) },
-                onReadyForCode: { [weak self] in self?.event(["readyForCode": true]) },
-                onComplete: { [weak self] peer in self?.paired(peer) })
-            client?.start()
-            return
-        }
-        server = try WiFiPairServer(localName: "声邻互操作探针", platform: platform,
-            onStatus: { [weak self] status in self?.event(["status": status.text]) },
+        let session = WiFiPairing(localName: "声邻互操作探针", platform: platform,
+            onStatus: { [weak self] in self?.event(["status": $0.text]) },
             onComplete: { [weak self] peer in self?.paired(peer) })
-        try server!.start()
-        event(["code": server!.code, "name": "声邻互操作探针", "platform": platform.rawValue])
+        pairing = session
+        if browse {
+            session.browse(onDevices: { [weak self] peers in self?.event(["devices": peers.map(\.id)]) },
+                           onReadyForCode: { [weak self] in self?.event(["readyForCode": true]) })
+        } else {
+            event(["code": try session.offer(), "name": "声邻互操作探针", "platform": platform.rawValue])
+        }
     }
 
     func paired(_ peer: PairedPeer) {
@@ -46,8 +36,7 @@ enum MacCredentials {
             return PeerQuietUpdate(origin: peer.localRole.rawValue, revision: revision,
                 quiet: quiet, validUntil: Int64(Date().timeIntervalSince1970) + 20, key: peer.key)
         }
-        link = WiFiPeer(localOrigin: peer.localRole.rawValue,
-            remoteOrigin: peer.localRole.remote.rawValue, listens: peer.localRole == .initiator,
+        link = WiFiPeer(role: peer.localRole, listens: peer.localRole == .initiator,
             key: peer.key, localUpdate: update, localName: { "声邻互操作探针" }, receiveName: { [weak self] _ in
                 self?.event(["nameVerified": true])
             }, receiveUpdate: { [weak self] update in
@@ -56,7 +45,7 @@ enum MacCredentials {
             }, receiveAck: { [weak self] ack in
                 self?.event(["ack": ack.result, "quiet": ack.quiet])
             }, verifiedChanged: { [weak self] verified in
-                self?.event(["verified": verified])
+                self?.event(["verified": verified, "wifiVerified": self?.link?.wifiVerified == true])
                 if verified {
                     self?.link?.sendCurrentState()
                     if let self, self.enableBLE, self.ble == nil {
@@ -64,15 +53,13 @@ enum MacCredentials {
                             localUpdate: update,
                             onStatus: { [weak self] status in self?.event(["bleStatus": status.text]) },
                             onPeerAck: { [weak self] ack in self?.event(["bleAck": ack.result, "quiet": ack.quiet]) },
-                            onPeerState: { [weak self] state, done in
+                            onPeerState: { [weak self] state in
                                 self?.event(["bleReceivedQuiet": state.quiet, "known": state.known])
-                                done("alreadyRestored")
+                                return "alreadyRestored"
                             }, onAuthenticated: { [weak self] _ in self?.event(["bleAuthenticated": true]) })
                     }
                 }
-            }, networkScope: .lan, wifiEvidenceChanged: { [weak self] verified in
-                self?.event(["wifiVerified": verified])
-            }, onIssue: { [weak self] issue in
+            }, networkScope: .lan, onIssue: { [weak self] issue in
                 if let issue { self?.event(["issue": issue]) }
             })
         link?.start()
@@ -82,20 +69,20 @@ enum MacCredentials {
     }
 
     func command(_ value: String) {
-        if value.hasPrefix("choose ") { client?.choose(String(value.dropFirst(7))); return }
+        if value.hasPrefix("choose ") { pairing?.choose(String(value.dropFirst(7))); return }
         if value.hasPrefix("code ") {
-            do { try client?.enterCode(String(value.dropFirst(5))) }
+            do { try pairing?.enterCode(String(value.dropFirst(5))) }
             catch { event(["error": error.localizedDescription]) }
             return
         }
         switch value {
-        case "quiet": quiet = true; link?.sendCurrentState(); ble?.setDesired(true)
-        case "idle": quiet = false; link?.sendCurrentState(); ble?.setDesired(false)
+        case "quiet": quiet = true; link?.sendCurrentState(); ble?.sendCurrentState()
+        case "idle": quiet = false; link?.sendCurrentState(); ble?.sendCurrentState()
         case "lanoff": link?.stop(); timer?.invalidate(); event(["lanStopped": true])
         case "bleoff": enableBLE = false; ble?.stop(); ble = nil; event(["bleStopped": true])
         case "scope wifi": link?.setNetworkScope(.wifi); event(["networkScope": "wifi"])
         case "scope lan": link?.setNetworkScope(.lan); event(["networkScope": "lan"])
-        case "quit": link?.stop(); server?.stop(); client?.stop(); ble?.stop(); exit(0)
+        case "quit": link?.stop(); pairing?.stop(); ble?.stop(); exit(0)
         default: event(["error": "输入 quiet、idle、choose 设备名、code 验证码 或 quit"])
         }
     }

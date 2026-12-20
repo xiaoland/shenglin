@@ -71,7 +71,7 @@ Android 的 `PeerTransport` 唯一持有配对、物理网络和 Keystore 存储
 Android 使用 AudioRecord 以 48 kHz 单声道 PCM16 采集，转换为协议中的 Float32LE；每次选择并验证内置输入路由，不跟随外接麦克风。没有客户端时释放 AudioRecord；仅实际采集时持有 CPU/Wi-Fi 锁。API29 起检查系统静音状态，输入竞争、权限失败或路由变化会结束当前流并报告原因。Mac 接收端显示受限长度的已认证 `error` 控制响应；仍有客户端时沿既有新会话重试逻辑恢复。录音器停止或释放抛异常时仍清除自身 session、释放两把锁并更新状态。
 
 
-iPad 的 `BLEServer` 继续持有配对和授权，`PairedPeer.microphoneShared` 缺失时拒绝共享，授权与密钥一起写入 Keychain 后才应用；取消配对同时撤销授权。`MicrophoneSharing` 独立于自动协同开关，以 `_shenglin-mic._tcp` 发布已授权关系，复用 `PeerAudioConnection` 的认证、记录上限及读写期限，最多八条连接。输入 ID 为 `ipad.builtin`，同一时刻仅允许一条采集流；没有消费者时释放 AVAudioEngine 和 AVAudioSession。
+iPad 的 `BLEServer` 通过 `PairingStore` 管理配对和授权。`PairedPeer.microphoneShared` 缺失时拒绝共享。授权与密钥一起写入 Keychain 后才应用，取消配对同时撤销授权。`AudioSharing(.microphone)` 独立于自动协同开关，以 `_shenglin-mic._tcp` 发布已授权关系，复用 `PeerAudioConnection` 的认证、记录上限及读写期限，最多八条连接。输入 ID 为 `ipad.builtin`，同一时刻仅允许一条采集流。没有消费者时释放 AVAudioEngine 和 AVAudioSession。
 
 前台开启共享会请求系统麦克风权限，但不立即录音。仅在前台收到实际 stream 请求时，以 `playAndRecord/default/mixWithOthers` 激活会话，选定并核验内置输入；读取实际硬件格式，经 AVAudioConverter 转为 48 kHz 单声道 Float32。tap 只写有界缓冲，不等待网络；积压超过 200 ms 或两秒没有音频即结束流。音频后台模式仅维持已有供音，后台无客户端时撤下发现服务，回前台重新待用；中断或输入路由变化关闭共享，用户须重新开启。此边界依据 Apple 对[后台启动录音失败](https://developer.apple.com/documentation/coreaudiotypes/avaudiosession/errorcode/cannotstartrecording)的限制，不通过无人消费的持续采集保活。
 

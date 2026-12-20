@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use std::{collections::HashMap, sync::Mutex};
 use subtle::ConstantTimeEq;
+mod state;
+pub use state::*;
 mod pairing;
 pub use pairing::*;
 mod audio;
@@ -92,6 +94,15 @@ fn target(n: Option<i64>) -> String {
 fn valid_target(n: Option<i64>) -> bool {
     n.is_none_or(|v| (0..=500).contains(&v))
 }
+fn decode_target<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<i64>, D::Error> {
+    let value = Option::<i64>::deserialize(d)?;
+    if valid_target(value) {
+        Ok(value)
+    } else {
+        Err(serde::de::Error::custom("invalid target"))
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, uniffi::Record)]
 #[serde(rename_all = "camelCase")]
 pub struct PeerUpdate {
@@ -100,7 +111,11 @@ pub struct PeerUpdate {
     pub quiet: bool,
     pub known: bool,
     pub valid_until: i64,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "decode_target",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub target_milli: Option<i64>,
     pub signature: String,
 }
@@ -158,7 +173,11 @@ pub struct PeerAck {
     pub revision: u64,
     pub quiet: bool,
     pub result: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "decode_target",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub target_milli: Option<i64>,
     pub signature: String,
 }
@@ -237,38 +256,29 @@ macro_rules! wire {
         }
     };
 }
+#[derive(Clone, Debug, Serialize, Deserialize, uniffi::Record)]
+#[serde(rename_all = "camelCase")]
+pub struct CoordinationFrame {
+    pub accepts_requests: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request: Option<PeerUpdate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio_port: Option<u16>,
+}
+wire!(encode_coordination, decode_coordination, CoordinationFrame);
 wire!(encode_update, decode_update, PeerUpdate);
 wire!(encode_ack, decode_ack, PeerAck);
 wire!(encode_name, decode_name, RustNameClaim);
-#[derive(uniffi::Object, Default)]
-pub struct RustSpaceGate {
-    last: Mutex<Option<i64>>,
-}
+/// Keep the last positive observation for one lease. Clock rollback invalidates it.
 #[uniffi::export]
-impl RustSpaceGate {
-    #[uniffi::constructor]
-    pub fn new() -> Self {
-        Self::default()
-    }
-    pub fn snapshot(&self) -> Option<i64> {
-        *self.last.lock().unwrap()
-    }
-    pub fn load_snapshot(&self, last: Option<i64>) {
-        *self.last.lock().unwrap() = last
-    }
-    pub fn reset(&self) {
-        *self.last.lock().unwrap() = None
-    }
-    pub fn allows(&self, require_both: bool, ble: bool, network: bool, now: i64) -> bool {
-        let mut last = self.last.lock().unwrap();
-        if space_predicate(require_both, ble, network) {
-            *last = Some(now);
-        } else if !last.is_some_and(|at| now >= at && now.saturating_sub(at) < 20) {
-            *last = None;
-        }
-        last.is_some()
+pub fn space_lease(last: Option<i64>, observed: bool, now: i64) -> Option<i64> {
+    if observed {
+        Some(now)
+    } else {
+        last.filter(|&at| now >= at && now.saturating_sub(at) < 20)
     }
 }
+
 #[uniffi::export]
 pub fn network_scope_allows(wifi_only: bool, lan_verified: bool, wifi_verified: bool) -> bool {
     if wifi_only {
@@ -460,6 +470,11 @@ struct ProofState {
 pub struct LinkProof {
     state: Mutex<ProofState>,
 }
+impl LinkProof {
+    fn confirm(&self, elapsed_millis: i64) {
+        self.state.lock().unwrap().authenticated_at = Some(elapsed_millis);
+    }
+}
 #[uniffi::export]
 impl LinkProof {
     #[uniffi::constructor]
@@ -511,7 +526,7 @@ impl LinkProof {
         if !valid_update(update, key, remote_origin, wall_seconds) {
             return false;
         }
-        self.state.lock().unwrap().authenticated_at = Some(elapsed_millis);
+        self.confirm(elapsed_millis);
         true
     }
     pub fn verified(&self, elapsed_millis: i64) -> bool {
@@ -569,26 +584,35 @@ pub fn space_predicate(require_both: bool, ble: bool, network: bool) -> bool {
         ble || network
     }
 }
+#[derive(Clone, Copy, PartialEq, uniffi::Enum)]
+pub enum LocalActivity {
+    Released,
+    Monitoring {
+        enabled: bool,
+        recording: Option<bool>,
+    },
+}
+
 #[uniffi::export]
 pub fn local_update(
     origin: String,
     revision: u64,
-    enabled: bool,
-    recording_known: bool,
-    recording: bool,
-    space_evidence: bool,
-    paused: bool,
+    activity: LocalActivity,
     now: i64,
     target_milli: Option<i64>,
     key: Vec<u8>,
 ) -> PeerUpdate {
-    let known = paused || !space_evidence || recording_known;
-    let quiet = !paused && enabled && recording_known && recording && space_evidence;
+    let demand = match activity {
+        LocalActivity::Released => Some(false),
+        LocalActivity::Monitoring { enabled, recording } => {
+            recording.map(|active| enabled && active)
+        }
+    };
     sign_update(
         origin,
         revision,
-        quiet,
-        known,
+        demand == Some(true),
+        demand.is_some(),
         now.saturating_add(20),
         target_milli,
         key,

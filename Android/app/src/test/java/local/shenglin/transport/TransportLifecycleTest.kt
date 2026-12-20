@@ -1,23 +1,28 @@
 package local.shenglin.transport
 
 import local.shenglin.core.Crypto
+import uniffi.shenglin_core.*
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.InetAddress
+import java.net.Socket
 
 class TransportLifecycleTest {
-    @Test fun cancelledPairAndSupersededConnectionCannotCompleteLate() {
-        val pairing = TransportLifecycle.Epoch()
-        val attempt = pairing.advance()
-        pairing.advance() // cancellation or a newer user-selected device
-        assertFalse(pairing.isCurrent(attempt))
-
-        val connection = TransportLifecycle.Epoch()
-        val disconnected = connection.advance()
-        val reconnected = connection.advance()
-        assertFalse(connection.isCurrent(disconnected))
-        assertTrue(connection.isCurrent(reconnected))
+    @Test fun supersededConnectionCannotCompleteLate() {
+        Socket().use { old ->
+            assertTrue(LinkPhase.Handshake(old).accepts(old))
+            assertFalse(LinkPhase.Draining(old).accepts(old))
+            assertFalse(LinkPhase.Closed.accepts(old))
+            Socket().use { replacement ->
+                val reconnected = LinkPhase.Handshake(replacement)
+                assertFalse(reconnected.accepts(old))
+                assertTrue(reconnected.accepts(replacement))
+            }
+        }
     }
 
     @Test fun pendingPairExpiresAtItsOriginalDeadline() {
@@ -29,78 +34,91 @@ class TransportLifecycleTest {
 
     @Test fun pausingPublishesKnownClearState() {
         val key = Crypto.random(32)
-        val update = TransportLifecycle.localUpdate("initiator", 5, true, false, true, true, true, 100, key)
+        val update = localUpdate("initiator", 5u, null.activity(null, 100), 100, null, key)
         assertTrue(update.known)
         assertFalse(update.quiet)
-        assertTrue(update.valid(key, "initiator", 100))
+        assertTrue(validUpdate(update, key, "initiator", 100))
     }
 
-    @Test fun readingEligibilityCannotRenewTheTransportGracePeriod() {
-        val space = TransportLifecycle.SpaceEvidence()
-        assertTrue(space.observe(true, true, true, 100_000))
-        repeat(100) { assertTrue(space.allowed && space.predicate && space.wallMillis == 100_000L) }
-        assertTrue(space.observe(true, true, false, 119_000))
-        repeat(100) { assertTrue(space.allowed && !space.predicate) }
-        assertFalse(space.observe(true, true, false, 120_000))
-        assertFalse(space.observe(true, true, false, 115_000))
-        assertTrue(space.observe(true, true, true, 200_000))
-        val newPolicy = TransportLifecycle.SpaceEvidence()
-        assertFalse(newPolicy.observe(true, true, false, 201_000))
+    @Test fun readsNeverRenewSpaceAndExpiredProofCannotReturnOnClockRollback() {
+        val observed = SpaceEvidence.observe(null, true, 100_000)
+        assertTrue(observed.allows(119))
+        val grace = SpaceEvidence.observe(observed, false, 119_000)
+        assertTrue(grace.allows(119))
+        assertFalse(grace.allows(120))
+        val expired = SpaceEvidence.observe(grace, false, 120_000)
+        assertFalse(expired.allows(115))
+        assertFalse(SpaceEvidence.observe(null, false, 101_000).allows(101))
     }
 
     @Test fun unknownRecordingInsideSpaceDoesNotExtendQuietLease() {
         val key = Crypto.random(32)
-        val update = TransportLifecycle.localUpdate("initiator", 6, true, false, false, true, false, 100, key)
-        assertFalse(update.known)
-        assertFalse(update.quiet)
-        val outsideSpace = TransportLifecycle.localUpdate("initiator", 7, true, false, false, false, false, 100, key)
-        assertTrue(outsideSpace.known)
-        assertFalse(outsideSpace.quiet)
-    }
-
-    @Test fun unchangedRecordingSamplesDoNotTriggerStateUpdate() {
-        assertFalse(TransportLifecycle.recordingChanged(true, true, true))
-        assertFalse(TransportLifecycle.recordingChanged(false, false, null))
-        assertTrue(TransportLifecycle.recordingChanged(true, false, true))
-        assertTrue(TransportLifecycle.recordingChanged(true, true, false))
-        assertTrue(TransportLifecycle.recordingChanged(false, false, false))
+        val space = SpaceEvidence.observe(null, true, 100_000)
+        fun update(sample: Boolean?, now: Long = 100) = localUpdate("initiator", 1u, space.activity(sample, now), now, null, key)
+        assertFalse(update(null).known)
+        assertFalse(update(null).quiet)
+        assertTrue(update(null, 120).known)
+        assertFalse(update(true, 120).quiet)
+        assertTrue(update(false).known)
+        assertFalse(update(false).quiet)
+        assertTrue(update(true).quiet)
     }
 
     @Test fun wifiScopeRequiresSignedWifiOnBothAuthenticatedPathsButLanScopeDoesNot() {
-        assertTrue(TransportLifecycle.wifiEvidence(true, "wifi", "wifi", true))
-        assertFalse(TransportLifecycle.wifiEvidence(false, "wifi", "wifi", true))
-        assertFalse(TransportLifecycle.wifiEvidence(true, "ethernet", "wifi", true))
-        assertFalse(TransportLifecycle.wifiEvidence(true, "wifi", "ethernet", true))
-        assertFalse(TransportLifecycle.wifiEvidence(true, "wifi", "wifi", false))
-        assertFalse(TransportLifecycle.wifiEvidence(true, "wifi", null, false))
+        assertTrue(wifiEvidence(true, "wifi", "wifi", true))
+        assertFalse(wifiEvidence(false, "wifi", "wifi", true))
+        assertFalse(wifiEvidence(true, "ethernet", "wifi", true))
+        assertFalse(wifiEvidence(true, "wifi", "ethernet", true))
+        assertFalse(wifiEvidence(true, "wifi", "wifi", false))
+        assertFalse(wifiEvidence(true, "wifi", null, false))
 
-        assertFalse(TransportLifecycle.selectedNetworkProof(false, true, false))
-        assertTrue(TransportLifecycle.selectedNetworkProof(true, true, false))
-        assertTrue(TransportLifecycle.spacePredicate(false, true, false))
-        assertFalse(TransportLifecycle.spacePredicate(true, true, false))
+        assertFalse(networkScopeAllows(true, true, false))
+        assertTrue(networkScopeAllows(false, true, false))
+        assertTrue(spacePredicate(false, true, false))
+        assertFalse(spacePredicate(true, true, false))
     }
 
     @Test fun selfDiscoveryUsesResolvedEndpointAndNotTheDisplayName() {
         val local = InetAddress.getByAddress(byteArrayOf(10, 0, 0, 8))
         val other = InetAddress.getByAddress(byteArrayOf(10, 0, 0, 9))
         val localV6 = InetAddress.getByAddress(byteArrayOf(0x20, 1, 0x0d, 0xb8.toByte(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8))
-        assertTrue(TransportLifecycle.sameServiceEndpoint(local, 43000, local, 43000))
+        assertTrue(TransportLifecycle.sameServiceEndpointOnAddresses(listOf(local), 43000, local, 43000))
         assertTrue(TransportLifecycle.sameServiceEndpointOnAddresses(listOf(local, localV6), 43000, localV6, 43000))
-        assertFalse(TransportLifecycle.sameServiceEndpoint(local, 43000, local, 43001))
-        assertFalse(TransportLifecycle.sameServiceEndpoint(local, 43000, other, 43000))
-        assertFalse(TransportLifecycle.sameServiceEndpoint(null, 43000, local, 43000))
+        assertFalse(TransportLifecycle.sameServiceEndpointOnAddresses(listOf(local), 43000, local, 43001))
+        assertFalse(TransportLifecycle.sameServiceEndpointOnAddresses(listOf(local), 43000, other, 43000))
+        assertFalse(TransportLifecycle.sameServiceEndpointOnAddresses(null, 43000, local, 43000))
+    }
+
+    @Test fun restoresCurrentAndBothLegacyLedgerLayouts() {
+        val ledger = DemandLedger()
+        ledger.restoreFrom(JSONObject("""{"revisions":{"a":"18446744073709551615"}}"""), 100)
+        assertEquals(mapOf("a" to ULong.MAX_VALUE), ledger.snapshot().records.mapValues { it.value.revision })
+        ledger.restoreFrom(JSONObject("""{"ledger":{"b":"42","manualTakeover":true}}"""), 100)
+        assertEquals(mapOf("b" to 42uL), ledger.snapshot().records.mapValues { it.value.revision })
+        assertFalse(ledger.snapshot().manualTakeover)
+        ledger.restoreFrom(JSONObject("""{"ledger":{"records":{"c":{"revision":"55","validUntil":110}},"manualTakeover":true}}"""), 100)
+        assertEquals(mapOf("c" to 55uL), ledger.snapshot().records.mapValues { it.value.revision })
+        assertTrue(ledger.snapshot().manualTakeover)
+        assertEquals(0u, ledger.activeCount(110))
     }
 
     @Test fun pairingSnapshotSurvivesActivityRecreationWithoutInventedDeadline() {
-        assertTrue(TransportLifecycle.pairingCodeVisible("waiting", 200, 199))
-        assertFalse(TransportLifecycle.pairingCodeVisible("waiting", 200, 200))
-        assertFalse(TransportLifecycle.pairingCodeVisible("verified", 200, 199))
-        assertTrue(TransportLifecycle.pairingStatusAt("waiting", 200, 200) == "expired")
-        assertTrue(TransportLifecycle.pairingStatusAt("verified", 200, 500) == "verified")
-        assertTrue(TransportLifecycle.pairingStatusAt("activated", 200, 500) == "activated")
-        assertTrue(TransportLifecycle.clearPairingSnapshotOnForget("activated", "peer-a", "peer-a", false))
-        assertTrue(TransportLifecycle.clearPairingSnapshotOnForget("verified", "peer-a", "peer-a", false))
-        assertFalse(TransportLifecycle.clearPairingSnapshotOnForget("activated", "peer-a", "peer-b", false))
-        assertFalse(TransportLifecycle.clearPairingSnapshotOnForget("activated", "peer-a", "peer-a", true))
+        val waiting = PairingState.Waiting("012345", 200)
+        assertSame(waiting, waiting.at(199))
+        assertSame(PairingState.Expired, waiting.at(200))
+        assertSame(PairingState.Expired, PairingState.Verifying(200).at(200))
+        assertSame(waiting, waiting.forget("peer-a"))
+    }
+
+    @Test fun onlyTheVerifiedDeviceCanCompleteOrClearPairing() {
+        val verified = PairingState.Verified("peer-a")
+        assertSame(verified, verified.at(500))
+        assertSame(verified, verified.activate("peer-b"))
+        assertSame(PairingState.Idle, verified.forget("peer-a"))
+        val activated = verified.activate("peer-a")
+        assertTrue(activated is PairingState.Activated)
+        assertSame(activated, activated.at(500))
+        assertSame(activated, activated.forget("peer-b"))
+        assertSame(PairingState.Idle, activated.forget("peer-a"))
     }
 }

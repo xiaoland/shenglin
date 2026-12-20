@@ -4,8 +4,7 @@ use crate::{
     wire::*,
 };
 use anyhow::{ensure, Result};
-use base64::{engine::general_purpose::STANDARD as B64, Engine};
-use serde_json::{json, Value};
+use serde_json::json;
 use shenglin_core::*;
 use std::{
     collections::HashSet,
@@ -23,8 +22,7 @@ use std::{
 
 #[derive(Default)]
 pub struct Live {
-    pub known: bool,
-    pub quiet: bool,
+    pub recording: Option<bool>,
     sequence_path: PathBuf,
     revision: u64,
     reserved: u64,
@@ -64,46 +62,20 @@ impl Live {
 
 pub type UpdateRequest = (Peer, PeerUpdate, bool, Sender<String>);
 
-fn handshake(s: &mut TcpStream, p: &Peer, medium: &str, stop: &AtomicBool) -> Result<bool> {
+fn handshake(s: &mut TcpStream, session: &StateSession, stop: &AtomicBool) -> Result<bool> {
     setup(s)?;
-    let ours = B64.encode(random_bytes(16)?);
-    send(s, &json!({"kind":"challenge","nonce":ours}))?;
-    let challenge = receive(s)?;
-    ensure!(challenge["kind"] == "challenge", tr!(invalid_step));
-    ensure!(!stop.load(Ordering::Relaxed), tr!(stopping));
-    let theirs = challenge["nonce"].as_str().unwrap_or("").to_string();
-    ensure!(B64.decode(&theirs)?.len() == 16, tr!(invalid_challenge));
-    send(
-        s,
-        &json!({"kind":"proof","nonce":theirs,"signature":wifi_proof_sign(p.role.clone(),theirs.clone(),p.key.clone()),"medium":medium,"mediumSignature":network_medium_proof_sign(p.role.clone(),theirs,medium.into(),p.key.clone())?}),
-    )?;
-    let proof = receive(s)?;
-    ensure!(!stop.load(Ordering::Relaxed), tr!(stopping));
-    ensure!(
-        proof["kind"] == "proof"
-            && proof["nonce"] == ours
-            && wifi_proof_valid(
-                proof["signature"].as_str().unwrap_or("").into(),
-                p.remote_role().into(),
-                ours.clone(),
-                p.key.clone()
-            ),
-        tr!(authentication_failed)
-    );
-    let remote_medium = proof["medium"].as_str().unwrap_or("");
-    let wifi = medium == "wifi"
-        && remote_medium == "wifi"
-        && network_medium_proof_valid(
-            proof["mediumSignature"].as_str().unwrap_or("").into(),
-            p.remote_role().into(),
-            ours,
-            remote_medium.into(),
-            p.key.clone(),
-        );
-    send(s, &json!({"kind":"ready"}))?;
-    ensure!(receive(s)?["kind"] == "ready", tr!(incomplete_authentication));
-    Ok(wifi)
+    send_line(s, session.challenge())?;
+    loop {
+        let incoming = line(s, 1024)?;
+        ensure!(!stop.load(Ordering::Relaxed), tr!(stopping));
+        match session.receive(incoming, now(), 0)? {
+            StateEvent::Reply { line } => send_line(s, line)?,
+            StateEvent::Connected { wifi } => return Ok(wifi),
+            _ => anyhow::bail!(tr!(invalid_step)),
+        }
+    }
 }
+
 fn connected(
     mut s: TcpStream,
     p: &Peer,
@@ -113,7 +85,13 @@ fn connected(
     events: &Sender<UpdateRequest>,
     stop: &AtomicBool,
 ) -> Result<()> {
-    let wifi = handshake(&mut s, p, &net.medium, stop)?;
+    let session = StateSession::new(
+        p.key.clone(),
+        p.role.clone(),
+        p.remote_role().into(),
+        Some(net.medium.clone()),
+    )?;
+    let wifi = handshake(&mut s, &session, stop)?;
     store.change(|c| {
         let saved = c
             .peers
@@ -129,12 +107,9 @@ fn connected(
         s.set_read_timeout(Some(Duration::from_millis(250)))?;
         let mut reader = BufReader::new(s.try_clone()?);
         let mut buffer = vec![];
-        let mut last_sent = Instant::now() - Duration::from_secs(5);
         let mut sent_state = None;
         let connected_at = Instant::now();
         let elapsed_ms = || connected_at.elapsed().as_millis() as i64;
-        let proof = LinkProof::new();
-        let mut last_name = String::new();
         let mut config = store.load()?;
         let mut refreshed = Instant::now();
         while !stop.load(Ordering::Relaxed) {
@@ -144,38 +119,29 @@ fn connected(
             }
             let allowed = config.enabled && (config.network_scope == "lan" || wifi);
             let mut current = live.lock().unwrap();
-            let state = (allowed && current.quiet, !allowed || current.known);
-            let changed = sent_state != Some(state);
-            let revision = if changed || last_sent.elapsed() >= Duration::from_secs(5) {
-                Some(current.next_revision()?)
+            let state = if allowed {
+                LocalActivity::Monitoring {
+                    enabled: true,
+                    recording: current.recording,
+                }
             } else {
-                None
+                LocalActivity::Released
+            };
+            let revision = match session.next_action(elapsed_ms()) {
+                StateAction::Disconnect => anyhow::bail!(tr!(ack_timeout)),
+                StateAction::Wait { .. } if sent_state == Some(state) => None,
+                _ => Some(current.next_revision()?),
             };
             drop(current);
             if let Some(revision) = revision {
-                let update = sign_update(
-                    p.role.clone(),
-                    revision,
-                    state.0,
-                    state.1,
-                    now() + 20,
-                    None,
-                    p.key.clone(),
-                );
-                send(&mut s, &json!({"kind":"update","update":update}))?;
-                proof.sent(update);
-                last_sent = Instant::now();
+                let update =
+                    local_update(p.role.clone(), revision, state, now(), None, p.key.clone());
+                send_line(&mut s, session.update(update, elapsed_ms())?)?;
                 sent_state = Some(state);
-                if last_name != config.name {
-                    send(
-                        &mut s,
-                        &json!({"kind":"name","name":sign_name(config.name.clone(),p.key.clone())}),
-                    )?;
-                    last_name = config.name.clone();
+                if let Some(line) = session.name(config.name.clone()) {
+                    send_line(&mut s, line)?;
                 }
             }
-            let elapsed = elapsed_ms();
-            ensure!(elapsed < 20_000 || proof.verified(elapsed), tr!(ack_timeout));
             match reader.fill_buf() {
                 Ok([]) => return Ok(()),
                 Ok(bytes) => {
@@ -187,31 +153,17 @@ fn connected(
                     if newline.is_none() {
                         continue;
                     }
-                    let frame: Value = serde_json::from_slice(&buffer)?;
-                    buffer.clear();
-                    match frame["kind"].as_str() {
-                        Some("name") => {
-                            let claim: RustNameClaim =
-                                serde_json::from_value(frame["name"].clone())?;
-                            ensure!(valid_name(claim.clone(), p.key.clone()), tr!(name_signature));
+                    let line = String::from_utf8(std::mem::take(&mut buffer))?;
+                    match session.receive(line, now(), elapsed_ms())? {
+                        StateEvent::Name { name } => {
                             store.change(|c| {
                                 if let Some(saved) = c.peers.iter_mut().find(|v| v.key == p.key) {
-                                    saved.name = claim.name;
+                                    saved.name = name;
                                 }
                                 Ok(())
                             })?;
                         }
-                        Some("update") => {
-                            let u: PeerUpdate = serde_json::from_value(frame["update"].clone())?;
-                            ensure!(
-                                valid_update(
-                                    u.clone(),
-                                    p.key.clone(),
-                                    p.remote_role().into(),
-                                    now()
-                                ),
-                                tr!(status_signature)
-                            );
+                        StateEvent::Update { update: u } => {
                             let response = if allowed {
                                 let (tx, rx) = std::sync::mpsc::channel();
                                 events.send((p.clone(), u.clone(), wifi, tx))?;
@@ -219,24 +171,17 @@ fn connected(
                             } else {
                                 "paused".into()
                             };
-                            send(
-                                &mut s,
-                                &json!({"kind":"ack","ack":sign_ack(p.role.clone(),u.revision,u.quiet,response,None,p.key.clone())}),
-                            )?;
-                        }
-                        Some("ack") => {
-                            let ack: PeerAck = serde_json::from_value(frame["ack"].clone())?;
-                            ensure!(
-                                proof.accept(
-                                    ack,
-                                    p.key.clone(),
-                                    p.remote_role().into(),
-                                    now(),
-                                    elapsed_ms()
-                                ),
-                                tr!(invalid_ack)
+                            let ack = sign_ack(
+                                p.role.clone(),
+                                u.revision,
+                                u.quiet,
+                                response,
+                                None,
+                                p.key.clone(),
                             );
+                            send_line(&mut s, state_ack(ack))?;
                         }
+                        StateEvent::Ack { .. } => {}
                         _ => anyhow::bail!(tr!(invalid_type)),
                     }
                 }
@@ -320,9 +265,7 @@ fn microphone_session(
 ) -> Result<()> {
     wasapi::initialize_mta().ok()?;
     let mut wire = AudioWire::accept(s, p, AudioKind::Microphone)?;
-    let data = wire.read()?;
-    ensure!(data.first() == Some(&1), tr!(invalid_mic_request));
-    let request: Value = serde_json::from_slice(&data[1..])?;
+    let request = decode_audio_request(AudioKind::Microphone, wire.read()?)?;
     let config = store.load()?;
     let peer = config
         .peers
@@ -333,22 +276,19 @@ fn microphone_session(
                 && endpoint.allowed(v, AudioKind::Microphone)
         })
         .ok_or_else(|| anyhow::anyhow!(tr!(inactive_pairing)))?;
-    if request["operation"] == "probe" && !peer.sources.is_empty() {
+    if matches!(request, AudioRequest::Probe) && !peer.sources.is_empty() {
         return wire.json(json!({"available":true}));
     }
     let sources = crate::audio::sources()?
         .into_iter()
         .filter(|s| peer.sources.contains(&s.id))
         .collect::<Vec<_>>();
-    if request["operation"] == "list" {
-        wire.json(json!({"sources":sources}))?;
-        return Ok(());
-    }
-    ensure!(request["operation"] == "stream", tr!(mic_operation));
-    let id = request["sourceID"]
-        .as_str()
-        .ok_or_else(|| anyhow::anyhow!(tr!(missing_input)))?;
-    ensure!(sources.iter().any(|s| s.id == id), tr!(not_shared));
+    let id = match &request {
+        AudioRequest::List => return wire.json(json!({"sources":sources})),
+        AudioRequest::Stream { source } => source,
+        AudioRequest::Play | AudioRequest::Probe => anyhow::bail!(tr!(mic_operation)),
+    };
+    ensure!(sources.iter().any(|s| &s.id == id), tr!(not_shared));
     // At 48 kHz Float32, 48 KiB covers about 250 ms of unacknowledged speech.
     let buffer = match endpoint {
         AudioEndpoint::Lan(_) => 8192,
@@ -400,9 +340,7 @@ fn speaker_session(
     wire.stream
         .set_write_timeout(Some(Duration::from_millis(300)))?;
     let result = (|| {
-        let frame = wire.read()?;
-        ensure!(frame.first() == Some(&1), tr!(invalid_speaker_request));
-        let request: Value = serde_json::from_slice(&frame[1..])?;
+        let request = decode_audio_request(AudioKind::Speaker, wire.read()?)?;
         let config = store.load()?;
         ensure!(
             config.speaker_enabled
@@ -412,10 +350,13 @@ fn speaker_session(
                 && !stop.load(Ordering::Relaxed),
             tr!(not_allowed)
         );
-        if request["operation"] == "probe" {
+        if matches!(request, AudioRequest::Probe) {
             return wire.json(json!({"available":true}));
         }
-        ensure!(request["operation"] == "play", tr!(speaker_operation));
+        ensure!(
+            matches!(request, AudioRequest::Play),
+            tr!(speaker_operation)
+        );
         {
             let mut live = live.lock().unwrap();
             ensure!(live.speaker.is_none(), tr!(speaker_busy));
@@ -495,6 +436,10 @@ pub fn spawn_audio(
     stop: Arc<AtomicBool>,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
+        let (service, label) = match kind {
+            AudioKind::Microphone => ("_shenglin-mic._tcp.local.", tr!(microphone)),
+            AudioKind::Speaker => ("_shenglin-spk._tcp.local.", tr!(speaker)),
+        };
         let session = match kind {
             AudioKind::Microphone => microphone_session,
             AudioKind::Speaker => speaker_session,
@@ -513,7 +458,7 @@ pub fn spawn_audio(
                             let handle = thread::spawn(move || {
                                 if let Err(e) = session(s, &p, endpoint, &store, &live, &stop) {
                                     if !stop.load(Ordering::Relaxed) {
-                                        eprintln!("{} {}: {e}", kind.label(), p.name);
+                                        eprintln!("{} {}: {e}", label, p.name);
                                     }
                                 }
                             });
@@ -539,7 +484,7 @@ pub fn spawn_audio(
                 advertise(
                     d,
                     ip,
-                    kind.service(),
+                    service,
                     &format!("{}-{}", p.id(), p.role),
                     listener.local_addr()?.port(),
                 )?;
@@ -548,7 +493,7 @@ pub fn spawn_audio(
             AudioEndpoint::Direct(port) => direct_listener(port).and_then(serve),
         };
         if let Err(e) = run {
-            eprintln!("{}", tr!(service_error, kind.label(), e));
+            eprintln!("{}", tr!(service_error, label, e));
         }
     })
 }

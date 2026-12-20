@@ -33,7 +33,7 @@ final class BLEClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
     private let peerAckWriteID = CBUUID(string: BLEIdentifiers.peerAckWrite)
     private let key: Data
     private let localRole: PeerRole
-    private let localUpdate: (() -> PeerQuietUpdate)?
+    private let localUpdate: () -> PeerQuietUpdate
     private let targetPeripheralID: UUID?
     private let rediscoverPeripheral: Bool
     private let otherAuthenticatedPeripherals: () -> Set<UUID>
@@ -42,7 +42,7 @@ final class BLEClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
     private var loggedDiscoveries = Set<UUID>()
     private let onStatus: (BLEConnectionState) -> Void
     private let onPeerAck: (PeerStateAck) -> Void
-    private let onPeerState: (PeerQuietUpdate, @escaping (String) -> Void) -> Void
+    private let onPeerState: (PeerQuietUpdate) -> String
     private let onAuthenticated: (UUID) -> Void
     private let onPeerName: (String) -> Void
     private var central: CBCentralManager!
@@ -62,16 +62,12 @@ final class BLEClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
     private var stopped = false
     private var authenticated = false
     private var skippedPeripherals = [UUID: Date]()
-    private(set) var desiredQuiet = false
-    private var desiredKnown = true
-    private var desiredTargetMilli: Int?
-
     init(key: Data, targetPeripheralID: UUID? = nil, rediscoverPeripheral: Bool = false,
          otherAuthenticatedPeripherals: @escaping () -> Set<UUID> = { [] }, localRole: PeerRole = .initiator,
-         localUpdate: (() -> PeerQuietUpdate)? = nil,
+         localUpdate: @escaping () -> PeerQuietUpdate,
          onStatus: @escaping (BLEConnectionState) -> Void = { _ in },
          onPeerAck: @escaping (PeerStateAck) -> Void = { _ in },
-         onPeerState: @escaping (PeerQuietUpdate, @escaping (String) -> Void) -> Void = { _, done in done("unsupported") },
+         onPeerState: @escaping (PeerQuietUpdate) -> String = { _ in "unsupported" },
          onAuthenticated: @escaping (UUID) -> Void = { _ in },
          onPeerName: @escaping (String) -> Void = { _ in }) {
         self.key = key
@@ -93,24 +89,6 @@ final class BLEClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
         NSLog("BLE %@", message)
         print("\(Date().timeIntervalSince1970) \(message)")
         fflush(stdout)
-    }
-
-    func setDesired(_ quiet: Bool, known: Bool = true) {
-        guard quiet != desiredQuiet || known != desiredKnown else { return }
-        desiredQuiet = quiet
-        desiredKnown = known
-        report("DESIRED quiet=\(quiet)")
-        if stateWriteCharacteristic != nil { sendCurrentState() }
-    }
-
-    func setTargetMilli(_ target: Int) {
-        guard (0...500).contains(target), target != desiredTargetMilli else { return }
-        desiredTargetMilli = target
-        if stateWriteCharacteristic != nil { sendCurrentState() }
-    }
-
-    func confirmTargetMilli(_ target: Int?) {
-        if desiredTargetMilli == target { desiredTargetMilli = nil }
     }
 
     func stop() {
@@ -299,23 +277,15 @@ final class BLEClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
         found.readValue(for: peerState)
     }
 
-    private func sendCurrentState() {
+    func sendCurrentState() {
         guard !stopped, let found = peripheral, let stateWriteCharacteristic else { return }
-        do {
-            let update = localUpdate?() ?? PeerQuietUpdate(origin: localRole.rawValue, revision: MacCredentials.nextSequence(),
-                                         quiet: desiredQuiet,
-                                         known: desiredKnown,
-                                         validUntil: Int64(Date().timeIntervalSince1970) + PeerTiming.leaseSeconds,
-                                         targetMilli: desiredTargetMilli, key: key)
-            pendingPeer = update
-            linkProof.sent(update)
-            retryCount = 0
-            found.writeValue(try JSONEncoder().encode(update), for: stateWriteCharacteristic, type: .withResponse)
-            report("PEER STATE rev=\(update.revision) quiet=\(desiredQuiet)")
-            schedulePeerAckRead(revision: update.revision)
-        } catch {
-            report("COMMAND ERROR \(error)")
-        }
+        let update = localUpdate()
+        pendingPeer = update
+        linkProof.sent(update)
+        retryCount = 0
+        found.writeValue(update.wire, for: stateWriteCharacteristic, type: .withResponse)
+        report("PEER STATE rev=\(update.revision) quiet=\(update.quiet)")
+        schedulePeerAckRead(revision: update.revision)
     }
 
     private func schedulePeerAckRead(revision: UInt64) {
@@ -343,10 +313,10 @@ final class BLEClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
     }
 
     func peripheral(_ found: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
-        guard peripheral === found else { return }
+        guard peripheral === found, !stopped else { return }
         if characteristic.uuid == pairInfoID {
             if error == nil, let data = characteristic.value,
-               let info = try? JSONDecoder().decode(PairingFrame.self, from: data),
+               let info = try? PairingFrame(wire: data),
                info.version == 3, info.kind == .info,
                let name = info.name?.trimmingCharacters(in: .whitespacesAndNewlines),
                !name.isEmpty, name.count <= 32 {
@@ -358,32 +328,27 @@ final class BLEClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
         if characteristic.uuid == peerStateID {
             peerReadAt = nil
             guard !stopped, error == nil, let data = characteristic.value,
-                  let update = try? JSONDecoder().decode(PeerQuietUpdate.self, from: data),
+                  let update = try? PeerQuietUpdate(wire: data),
                   update.valid(key: key, expectedOrigin: localRole.remote.rawValue,
                                now: Int64(Date().timeIntervalSince1970)) else { return }
-            onPeerState(update) { [weak self] result in
-                guard let self, !self.stopped, let found = self.peripheral,
-                      let ackWrite = self.peerAckWriteCharacteristic else { return }
-                let ack = PeerStateAck(origin: self.localRole.rawValue, revision: update.revision,
-                                       quiet: update.quiet, result: result, key: self.key)
-                if let data = try? JSONEncoder().encode(ack) {
-                    found.writeValue(data, for: ackWrite, type: .withResponse)
-                }
-            }
+            let result = onPeerState(update)
+            guard let ackWrite = peerAckWriteCharacteristic else { return }
+            let ack = PeerStateAck(origin: localRole.rawValue, revision: update.revision,
+                                   quiet: update.quiet, result: result, key: key)
+            found.writeValue(ack.wire, for: ackWrite, type: .withResponse)
             return
         }
         if characteristic.uuid == stateAckID, error == nil, let data = characteristic.value,
-           let ack = try? JSONDecoder().decode(PeerStateAck.self, from: data),
+           let ack = try? PeerStateAck(wire: data),
            let pendingPeer, ack.revision == pendingPeer.revision,
            linkProof.accept(ack, key: key, remoteOrigin: localRole.remote.rawValue) {
             report("PEER ACK rev=\(ack.revision) result=\(ack.result)")
-            onStatus(.ready)
+            self.pendingPeer = nil
             authenticated = true
+            onStatus(.ready)
             onAuthenticated(found.identifier)
             if let reportedName { onPeerName(reportedName) }
             onPeerAck(ack)
-            if pendingPeer.targetMilli == ack.targetMilli { desiredTargetMilli = nil }
-            self.pendingPeer = nil
             return
         }
 

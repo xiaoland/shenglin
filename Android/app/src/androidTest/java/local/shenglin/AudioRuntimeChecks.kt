@@ -184,7 +184,7 @@ object AudioRuntimeChecks {
             val blocked = AudioPeer("busy", "Mac", Crypto.random(32), "responder", occupied.localPort)
             val port = ServerSocket(0).use { it.localPort }
             val other = blocked.copy(id = "other", key = Crypto.random(32), directAudioPort = port)
-            val server = PeerAudioServer(test.targetContext, AudioKind.MICROPHONE, { failures++ }) { _, _ -> }
+            val server = PeerAudioServer(test.targetContext, AudioKind.MICROPHONE, { failures++ }) { _, _, _ -> }
             try {
                 test.runOnMainSync {
                     server.update(null, listOf(blocked))

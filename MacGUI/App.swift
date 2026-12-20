@@ -226,10 +226,10 @@ private struct PeerRow: View {
                                 Button(L("Keep Paired"), role: .cancel) {}
                             } message: { Text(L("Coordination will stop for this device only.")) }
                     }
-                    if let target = model.padPeerDisplays.first(where: { $0.id == peer.id }), target.connected || !peer.direct {
-                        if target.targetKnown {
+                    if case .pad(_, let target) = peer.kind, peer.bluetooth || peer.lan || !peer.direct {
+                        if let target {
                             VolumeTargetControl(title: L("Device volume limit"), value: Binding(
-                                get: { model.padPeerDisplays.first(where: { $0.id == peer.id })?.target ?? target.target },
+                                get: { model.padTarget(peer.id) ?? target },
                                 set: { model.setPadTarget(peer.id, value: $0) }),
                                 onEditingChanged: { model.padTargetEditChanged(peer.id, $0) })
                         } else {

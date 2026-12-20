@@ -152,7 +152,7 @@ final class PairClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         guard !stopped, !cancelAfterWrite, error == nil, let data = characteristic.value,
-              data.count <= 512, let frame = try? JSONDecoder().decode(PairingFrame.self, from: data) else { return }
+              data.count <= 512, let frame = try? PairingFrame(wire: data) else { return }
         if characteristic.uuid == infoID {
             guard frame.version == 3, frame.kind == .info else { fail(L("Invalid iPad pairing information")); return }
             if let id = selected?.identifier {
@@ -220,8 +220,8 @@ final class PairClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
     }
 
     private func send(_ frame: PairingFrame) {
+        let data = frame.wire
         guard !stopped, let selected, let writeCharacteristic,
-              let data = try? JSONEncoder().encode(frame),
               data.count <= selected.maximumWriteValueLength(for: .withResponse) else {
             fail(L("Could not send pairing message"))
             return

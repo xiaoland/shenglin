@@ -2,7 +2,7 @@
 from pathlib import Path
 import subprocess,tempfile
 root=Path(__file__).resolve().parents[1];s=(root/'Shared/WiFiPairing.swift').read_text()
-helper=s[s.index('func isLocalPairAdvertisement'):s.index('@MainActor private final class PairSocket')]
+helper=s[s.index('func isLocalPairAdvertisement'):s.index('@MainActor public final class WiFiPairing')]
 source='''import Foundation
 import Network
 '''+helper+'''

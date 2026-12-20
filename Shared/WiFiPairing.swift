@@ -18,126 +18,64 @@ func isLocalPairAdvertisement(_ metadata: NWBrowser.Result.Metadata, localID: St
 }
 
 public enum WiFiPairStatus: Equatable {
-    case message(String)
-    case expired
-    case disconnected
+    case message(String), disconnected, expired
 
     public var text: String {
         switch self {
-        case .message(let message): return message
-        case .expired: return L("Pairing timed out")
-        case .disconnected: return L("Pairing connection lost. Select a device again.")
+        case .message(let text): text
+        case .disconnected: L("Pairing connection lost. Select a device again.")
+        case .expired: L("Pairing timed out")
         }
     }
 }
 
-@MainActor private final class PairSocket {
-    let connection: NWConnection
-    var onReady: () -> Void = {}
-    var onFrame: (PairingFrame) -> Void = { _ in }
-    var onClose: () -> Void = {}
-    private var buffer = Data()
-    private var closed = false
-
-    init(_ connection: NWConnection) { self.connection = connection }
-
-    public func start() {
-        connection.stateUpdateHandler = { [weak self] state in
-            Task { @MainActor [weak self] in
-                guard let self, !self.closed else { return }
-                switch state {
-                case .ready: self.onReady(); self.read()
-                case .failed, .cancelled: self.close()
-                default: break
-                }
-            }
-        }
-        connection.start(queue: .main)
-    }
-
-    func send(_ frame: PairingFrame, onComplete: (() -> Void)? = nil) {
-        guard var data = try? JSONEncoder().encode(frame), data.count <= 1024 else { close(); return }
-        data.append(10)
-        connection.send(content: data, completion: .contentProcessed { [weak self] error in
-            Task { @MainActor [weak self] in
-                if error != nil { self?.close() }
-                else { onComplete?() }
-            }
-        })
-    }
-
-    private func read() {
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 1024) { [weak self] data, _, complete, error in
-            Task { @MainActor [weak self] in
-                guard let self, !self.closed else { return }
-                if let data { self.buffer.append(data) }
-                guard self.buffer.count <= 2048 else { self.close(); return }
-                while let end = self.buffer.firstIndex(of: 10) {
-                    let line = self.buffer.prefix(upTo: end)
-                    self.buffer.removeSubrange(...end)
-                    guard line.count <= 1024,
-                          let frame = try? JSONDecoder().decode(PairingFrame.self, from: line) else {
-                        self.close(); return
-                    }
-                    self.onFrame(frame)
-                }
-                if complete || error != nil { self.close() }
-                else if !self.closed { self.read() }
-            }
-        }
-    }
-
-    func close() {
-        guard !closed else { return }
-        closed = true
-        connection.cancel()
-        onClose()
-    }
+public struct NearbyPairingPeer: Identifiable {
+    public let id: String
+    public let name: String
 }
 
-@MainActor public final class WiFiPairServer {
-    public let code: String
-    private let onStatus: (WiFiPairStatus) -> Void
-    private let onComplete: (PairedPeer) throws -> Void
+@MainActor public final class WiFiPairing {
+    private enum Mode {
+        case offering(NWListener, code: String)
+        case browsing(NWBrowser, ready: () -> Void)
+    }
+    private enum Handshake {
+        case waiting
+        case initiating(PairingInitiator)
+        case responding(PairingResponder, name: String)
+    }
+
     private let localName: String
     private let platform: PeerPlatform
-    private var listener: NWListener?
-    private var socket: PairSocket?
-    private var responder: PairingResponder?
-    private var peerName = L("Device")
-    private var attempts = 0
+    private let onStatus: (WiFiPairStatus) -> Void
+    private let onComplete: (PairedPeer) throws -> Void
+    private var mode: Mode?
+    private var handshake = Handshake.waiting
+    private var socket: LineSocket?
     private var timer: Timer?
-    private var stopped = false
+    private var attempts = 0
+    private var endpoints = [String: NWEndpoint]()
+    private var stopped: Bool { mode == nil }
 
     public init(localName: String, platform: PeerPlatform, onStatus: @escaping (WiFiPairStatus) -> Void,
-         onComplete: @escaping (PairedPeer) throws -> Void) throws {
-        code = try PairingCode.generate()
-        self.onStatus = onStatus
-        self.onComplete = onComplete
+                onComplete: @escaping (PairedPeer) throws -> Void) {
         self.localName = localName
         self.platform = platform
+        self.onStatus = onStatus
+        self.onComplete = onComplete
     }
 
-    public func start() throws {
-        let parameters = NWParameters.tcp
-        parameters.prohibitedInterfaceTypes = [.cellular, .other, .loopback]
-        parameters.includePeerToPeer = false
-        let listener = try NWListener(using: parameters)
+    public func offer() throws -> String {
+        guard timer == nil else { throw PairingError.wrongStep }
+        let code = try PairingCode.generate()
+        let listener = try NWListener(using: .shenglinLAN)
         listener.service = NWListener.Service(
             name: PeerName.display(localName, fallback: platform.displayName), type: wifiPairService,
             txtRecord: NWTXTRecord(["instance": localPairAdvertisementID]))
         listener.newConnectionHandler = { [weak self] connection in
             Task { @MainActor [weak self] in
                 guard let self, !self.stopped, self.socket == nil else { connection.cancel(); return }
-                let socket = PairSocket(connection)
-                self.socket = socket
-                socket.onFrame = { [weak self] frame in self?.receive(frame) }
-                socket.onClose = { [weak self, weak socket] in
-                    guard let self, let socket, self.socket === socket else { return }
-                    self.socket = nil
-                    self.responder = nil
-                }
-                socket.start()
+                self.attach(connection)
             }
         }
         listener.stateUpdateHandler = { [weak self] state in
@@ -150,88 +88,14 @@ public enum WiFiPairStatus: Equatable {
                 }
             }
         }
-        self.listener = listener
+        start(.offering(listener, code: code))
         listener.start(queue: .main)
-        timer = Timer.scheduledTimer(withTimeInterval: 120, repeats: false) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, !self.stopped else { return }
-                self.stop()
-                self.onStatus(.expired)
-            }
-        }
+        return code
     }
 
-    private func receive(_ frame: PairingFrame) {
-        guard let socket, !stopped else { return }
-        do {
-            if frame.kind == .start {
-                guard responder == nil, attempts < 3 else { throw PairingError.wrongStep }
-                attempts += 1
-                let responder = try PairingResponder(start: frame, code: code,
-                    responderName: localName, fallbackName: platform.displayName, platform: platform)
-                peerName = PeerName.display(frame.name, fallback: responder.peerPlatform?.displayName ?? L("Device"))
-                self.responder = responder
-                socket.send(responder.offerFrame)
-            } else if frame.kind == .confirm, let responder {
-                let finish = try responder.receiveConfirm(frame)
-                guard let key = responder.confirmedKey else { throw PairingError.wrongStep }
-                guard let peerPlatform = responder.peerPlatform else { throw PairingError.invalidMessage }
-                try onComplete(PairedPeer(key: key, name: peerName, platform: peerPlatform, localRole: .responder, transport: .wifiDirect))
-                socket.send(finish) { [weak self] in self?.stop() }
-                onStatus(.message(L("Code verified. Waiting for connection.")))
-            } else { throw PairingError.wrongStep }
-        } catch {
-            onStatus(.message(L("Device pairing failed: %@", error.localizedDescription)))
-            socket.send(PairingFrame(kind: .reject, session: frame.session, version: 4))
-            socket.close()
-        }
-    }
-
-    public func stop() {
-        stopped = true
-        timer?.invalidate()
-        timer = nil
-        socket?.close()
-        socket = nil
-        listener?.cancel()
-        listener = nil
-    }
-}
-
-public struct NearbyPairingPeer: Identifiable {
-    public let id: String
-    public let name: String
-}
-
-@MainActor public final class WiFiPairClient {
-    private let onDevices: ([NearbyPairingPeer]) -> Void
-    private let onStatus: (WiFiPairStatus) -> Void
-    private let onReadyForCode: () -> Void
-    private let onComplete: (PairedPeer) throws -> Void
-    private let localName: String
-    private let platform: PeerPlatform
-    private var browser: NWBrowser?
-    private var endpoints = [String: NWEndpoint]()
-    private var socket: PairSocket?
-    private var handshake: PairingInitiator?
-    private var timer: Timer?
-    private var stopped = false
-
-    public init(localName: String, platform: PeerPlatform, onDevices: @escaping ([NearbyPairingPeer]) -> Void, onStatus: @escaping (WiFiPairStatus) -> Void,
-         onReadyForCode: @escaping () -> Void,
-         onComplete: @escaping (PairedPeer) throws -> Void) {
-        self.onDevices = onDevices
-        self.onStatus = onStatus
-        self.onReadyForCode = onReadyForCode
-        self.onComplete = onComplete
-        self.localName = localName
-        self.platform = platform
-    }
-
-    public func start() {
-        let parameters = NWParameters.tcp
-        parameters.prohibitedInterfaceTypes = [.cellular, .other, .loopback]
-        parameters.includePeerToPeer = false
+    public func browse(onDevices: @escaping ([NearbyPairingPeer]) -> Void, onReadyForCode: @escaping () -> Void) {
+        guard timer == nil else { return }
+        let parameters = NWParameters.shenglinLAN
         let browser = NWBrowser(for: .bonjourWithTXTRecord(type: wifiPairService, domain: nil), using: parameters)
         browser.browseResultsChangedHandler = { [weak self] results, _ in
             Task { @MainActor [weak self] in
@@ -239,12 +103,9 @@ public struct NearbyPairingPeer: Identifiable {
                 self.endpoints.removeAll()
                 for result in results {
                     guard !isLocalPairAdvertisement(result.metadata, localID: localPairAdvertisementID) else { continue }
-                    if case .service(let name, let type, let domain, _) = result.endpoint,
-                       let interface = result.interfaces.first(where: { $0.type == .wifi || $0.type == .wiredEthernet }) {
-                        self.endpoints[name] = .service(name: name, type: type, domain: domain, interface: interface)
-                    }
+                    if let service = result.lanServices.first { self.endpoints[service.name] = service.endpoint }
                 }
-                self.onDevices(self.endpoints.keys.sorted().map { NearbyPairingPeer(id: $0, name: $0) })
+                onDevices(self.endpoints.keys.sorted().map { NearbyPairingPeer(id: $0, name: $0) })
             }
         }
         browser.stateUpdateHandler = { [weak self] state in
@@ -257,8 +118,12 @@ public struct NearbyPairingPeer: Identifiable {
                 }
             }
         }
-        self.browser = browser
+        start(.browsing(browser, ready: onReadyForCode))
         browser.start(queue: .main)
+    }
+
+    private func start(_ mode: Mode) {
+        self.mode = mode
         timer = Timer.scheduledTimer(withTimeInterval: 120, repeats: false) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, !self.stopped else { return }
@@ -269,59 +134,84 @@ public struct NearbyPairingPeer: Identifiable {
     }
 
     public func choose(_ id: String) {
-        guard let endpoint = endpoints[id], socket == nil, !stopped else { return }
-        let parameters = NWParameters.tcp
-        parameters.prohibitedInterfaceTypes = [.cellular, .other, .loopback]
-        parameters.includePeerToPeer = false
+        guard case .browsing = mode, let endpoint = endpoints[id], socket == nil else { return }
+        let parameters = NWParameters.shenglinLAN
         if case .service(_, _, _, let interface) = endpoint { parameters.requiredInterface = interface }
-        let socket = PairSocket(NWConnection(to: endpoint, using: parameters))
-        self.socket = socket
-        socket.onReady = { [weak self] in self?.onReadyForCode() }
-        socket.onFrame = { [weak self] frame in self?.receive(frame) }
-        socket.onClose = { [weak self] in
-            guard let self, !self.stopped else { return }
-            self.socket = nil
-            self.handshake = nil
-            self.onStatus(.disconnected)
-        }
-        socket.start()
+        attach(NWConnection(to: endpoint, using: parameters))
         onStatus(.message(L("Connecting to selected device %@", id)))
     }
 
+    private func attach(_ connection: NWConnection) {
+        let socket = LineSocket(connection)
+        self.socket = socket
+        if case .browsing(_, let ready) = mode { socket.onReady = ready }
+        socket.onLine = { [weak self] data in try self?.receive(PairingFrame(wire: data)) }
+        socket.onClose = { [weak self] in
+            guard let self else { return }
+            self.socket = nil
+            self.handshake = .waiting
+            if case .browsing = self.mode { self.onStatus(.disconnected) }
+        }
+        socket.start()
+    }
+
     public func enterCode(_ code: String) throws {
-        guard socket != nil, handshake == nil, !stopped else { throw PairingError.wrongStep }
-        let handshake = try PairingInitiator(code: code, initiatorName: localName, platform: platform)
-        self.handshake = handshake
-        socket?.send(handshake.startFrame)
+        guard case .browsing = mode, case .waiting = handshake, let socket else { throw PairingError.wrongStep }
+        let client = try PairingInitiator(code: code, initiatorName: localName, platform: platform)
+        handshake = .initiating(client)
+        socket.send(client.startFrame.wire)
         onStatus(.message(L("Verifying device pairing code")))
     }
 
     private func receive(_ frame: PairingFrame) {
-        guard let handshake, !stopped else { return }
+        guard let socket, let mode else { return }
         do {
-            if frame.kind == .offer {
-                socket?.send(try handshake.receiveOffer(frame))
-            } else if frame.kind == .finish {
-                let key = try handshake.receiveFinish(frame)
-                guard let peerPlatform = handshake.peerPlatform else { throw PairingError.invalidMessage }
-                try onComplete(PairedPeer(key: key, name: handshake.peerName ?? peerPlatform.displayName, platform: peerPlatform, localRole: .initiator, transport: .wifiDirect))
-                onStatus(.message(L("Code verified. Waiting for connection.")))
+            switch (mode, handshake, frame.kind) {
+            case (.offering(_, let code), .waiting, .start):
+                guard attempts < 3 else { throw PairingError.wrongStep }
+                attempts += 1
+                let server = try PairingResponder(start: frame, code: code, responderName: localName,
+                                                  fallbackName: platform.displayName, platform: platform)
+                handshake = .responding(server, name: PeerName.display(frame.name, fallback: server.peerPlatform?.displayName ?? L("Devices")))
+                socket.send(server.offerFrame.wire)
+            case (.offering, .responding(let server, let name), .confirm):
+                let finish = try server.receiveConfirm(frame)
+                guard let key = server.confirmedKey, let platform = server.peerPlatform else { throw PairingError.invalidMessage }
+                try complete(key, name, platform, .responder)
+                socket.send(finish.wire) { [weak self] in self?.stop() }
+            case (.browsing, .initiating(let client), .offer):
+                socket.send(try client.receiveOffer(frame).wire)
+            case (.browsing, .initiating(let client), .finish):
+                let key = try client.receiveFinish(frame)
+                guard let platform = client.peerPlatform else { throw PairingError.invalidMessage }
+                try complete(key, client.peerName ?? platform.displayName, platform, .initiator)
                 stop()
-            } else if frame.kind == .reject { throw PairingError.wrongCode }
-            else { throw PairingError.wrongStep }
+            case (.browsing, .initiating, .reject): throw PairingError.wrongCode
+            case (.browsing, .waiting, _): return
+            default: throw PairingError.wrongStep
+            }
         } catch {
             onStatus(.message(L("Device pairing failed: %@", error.localizedDescription)))
-            stop()
+            if case .offering = mode {
+                socket.send(PairingFrame(kind: .reject, session: frame.session, version: 4).wire)
+                socket.close()
+            } else { stop() }
         }
     }
 
+    private func complete(_ key: Data, _ name: String, _ platform: PeerPlatform, _ role: PeerRole) throws {
+        try onComplete(PairedPeer(key: key, name: name, platform: platform, localRole: role, transport: .wifiDirect))
+        onStatus(.message(L("Code verified. Waiting for connection.")))
+    }
+
     public func stop() {
-        stopped = true
+        switch mode {
+        case .offering(let listener, _): listener.cancel()
+        case .browsing(let browser, _): browser.cancel()
+        case nil: return
+        }
+        mode = nil
         timer?.invalidate()
-        timer = nil
-        browser?.cancel()
-        browser = nil
         socket?.close()
-        socket = nil
     }
 }

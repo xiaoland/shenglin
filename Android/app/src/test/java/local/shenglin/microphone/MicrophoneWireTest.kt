@@ -63,7 +63,7 @@ class MicrophoneWireTest {
     @Test fun desktopCompatibleRequestAndResponse() {
         assertNull(exchange({ wire ->
             wire.authenticate(key, "responder")
-            assertEquals("list", wire.request().getString("operation"))
+            assertEquals(uniffi.shenglin_core.AudioRequest.List, wire.request())
             wire.respond(JSONObject().put("sources", org.json.JSONArray()))
         }, { input, output ->
             val (tx, rx) = authenticate(input, output)

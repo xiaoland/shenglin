@@ -19,8 +19,7 @@ final class PairingTests: XCTestCase {
         let claim = PeerNameClaim(name: "测试 iPad", key: key)
         XCTAssertTrue(claim.valid(key: key))
         XCTAssertFalse(claim.valid(key: Data(repeating: 8, count: 32)))
-        let modified = try JSONDecoder().decode(PeerNameClaim.self,
-            from: Data("{\"name\":\"other ipad\",\"signature\":\"\(claim.signature)\"}".utf8))
+        let modified = PeerNameClaim(name: "other ipad", signature: claim.signature)
         XCTAssertFalse(modified.valid(key: key))
     }
 

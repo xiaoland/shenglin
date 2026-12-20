@@ -1,16 +1,15 @@
 import Foundation
 import Network
+#if canImport(ShenglinRust)
+import ShenglinRust
+typealias CoordinationFrame = ShenglinRust.CoordinationFrame
+#endif
 
 /// Only the recipient can request recording-demand updates. No audio or remote volume
 /// setting is accepted on this channel. The pairing authenticates the encrypted frames.
-struct CoordinationFrame: Codable {
-    let acceptsRequests: Bool
-    let request: PeerQuietUpdate?
-    var audioPort: UInt16?
-
-    init(acceptsRequests: Bool, requestedByPeer: Bool, makeRequest: () -> PeerQuietUpdate?) {
-        self.acceptsRequests = acceptsRequests
-        request = requestedByPeer ? makeRequest() : nil
+extension CoordinationFrame {
+    init(acceptsRequests: Bool, requestedByPeer: Bool, audioPort: UInt16? = nil, makeRequest: () -> PeerQuietUpdate?) {
+        self.init(acceptsRequests: acceptsRequests, request: requestedByPeer ? makeRequest() : nil, audioPort: audioPort)
     }
 }
 
@@ -201,8 +200,8 @@ struct CoordinationFrame: Codable {
                     guard let self, self.wire === channel else { return nil }
                     return self.outgoing(self.remoteAccepts)
                 }) {
-                    try channel.send(JSONEncoder().encode(frame))
-                    let message = try JSONDecoder().decode(CoordinationFrame.self, from: channel.next(timeout: 6))
+                    try channel.send(Data(encodeCoordination(value: frame).utf8))
+                    let message = try decodeCoordination(json: wireText(channel.next(timeout: 6)))
                     DispatchQueue.main.sync { [weak self] in
                         guard let self, self.wire === channel else { return }
                         self.connectedEndpoint = resolved

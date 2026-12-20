@@ -54,10 +54,20 @@ fn display(p: &Option<String>, fallback: &str) -> String {
     }
     .into()
 }
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, uniffi::Enum)]
+#[serde(rename_all = "camelCase")]
+pub enum PairingKind {
+    Info,
+    Start,
+    Offer,
+    Confirm,
+    Finish,
+    Reject,
+}
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct RustPairingFrame {
     pub version: i32,
-    pub kind: String,
+    pub kind: PairingKind,
     pub session: Vec<u8>,
     pub message: Option<Vec<u8>>,
     pub name: Option<String>,
@@ -66,10 +76,10 @@ pub struct RustPairingFrame {
     pub platform: Option<String>,
 }
 impl RustPairingFrame {
-    fn new(kind: &str, version: i32, session: Vec<u8>) -> Self {
+    fn new(kind: PairingKind, version: i32, session: Vec<u8>) -> Self {
         Self {
             version,
-            kind: kind.into(),
+            kind,
             session,
             message: None,
             name: None,
@@ -82,7 +92,7 @@ impl RustPairingFrame {
 #[derive(Serialize, Deserialize)]
 struct WirePairing {
     v: i32,
-    k: String,
+    k: PairingKind,
     s: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     p: Option<String>,
@@ -112,13 +122,7 @@ pub fn encode_pairing(value: RustPairingFrame) -> String {
 #[uniffi::export]
 pub fn decode_pairing(json: String) -> Result<RustPairingFrame, CoreError> {
     let w: WirePairing = serde_json::from_str(&json).map_err(|_| CoreError::InvalidMessage)?;
-    if !matches!(w.v, 3 | 4)
-        || !matches!(
-            w.k.as_str(),
-            "info" | "start" | "offer" | "confirm" | "finish" | "reject"
-        )
-        || !platform_valid(&w.t)
-    {
+    if !matches!(w.v, 3 | 4) || !platform_valid(&w.t) {
         return Err(CoreError::InvalidMessage);
     }
     let decode = |s: String| B64.decode(s).map_err(|_| CoreError::InvalidMessage);
@@ -186,25 +190,42 @@ struct Keys {
 }
 fn derive(
     secret: &[u8],
-    session: &[u8],
-    iname: &str,
-    rname: &str,
-    imsg: &[u8],
-    rmsg: &[u8],
-    ip: &Option<String>,
-    rp: &Option<String>,
-) -> Keys {
-    let domain = if ip.is_some() {
+    start: &RustPairingFrame,
+    offer: &RustPairingFrame,
+) -> Result<Keys, CoreError> {
+    let domain = if start.version == 4 {
         "Shenglin-SPAKE2-v4"
     } else {
         "Shenglin-SPAKE2-v3"
     };
     let mut transcript = domain.as_bytes().to_vec();
-    let mut fields = vec![session, iname.as_bytes(), rname.as_bytes()];
-    if let (Some(i), Some(r)) = (ip, rp) {
-        fields.extend([i.as_bytes(), r.as_bytes()])
+    let mut fields = vec![
+        start.session.as_slice(),
+        start
+            .name
+            .as_ref()
+            .ok_or(CoreError::InvalidMessage)?
+            .as_bytes(),
+        offer
+            .name
+            .as_ref()
+            .ok_or(CoreError::InvalidMessage)?
+            .as_bytes(),
+    ];
+    if start.version == 4 {
+        for frame in [start, offer] {
+            fields.push(
+                frame
+                    .platform
+                    .as_ref()
+                    .ok_or(CoreError::InvalidMessage)?
+                    .as_bytes(),
+            );
+        }
     }
-    fields.extend([imsg, rmsg]);
+    for frame in [start, offer] {
+        fields.push(frame.message.as_deref().ok_or(CoreError::InvalidMessage)?);
+    }
     for f in fields {
         transcript.extend((f.len() as u32).to_be_bytes());
         transcript.extend(f)
@@ -217,11 +238,11 @@ fn derive(
             .unwrap();
         k
     };
-    Keys {
+    Ok(Keys {
         control: key("control"),
         proof: key("proof"),
         hash,
-    }
+    })
 }
 fn proof(keys: &Keys, role: &str) -> Vec<u8> {
     mac(&keys.proof, &[role.as_bytes(), &keys.hash].concat())
@@ -237,19 +258,20 @@ pub fn pairing_code() -> Result<String, CoreError> {
         }
     }
 }
+enum InitiatorPhase {
+    AwaitOffer(Pake),
+    AwaitFinish(Keys),
+    Complete,
+}
 struct InitiatorState {
-    pake: Pake,
-    name: String,
-    platform: Option<String>,
-    session: Vec<u8>,
-    deadline: f64,
-    step: u8,
-    keys: Option<Keys>,
+    phase: InitiatorPhase,
     peer_name: Option<String>,
     peer_platform: Option<String>,
 }
 #[derive(uniffi::Object)]
 pub struct RustPairingInitiator {
+    start: RustPairingFrame,
+    deadline: f64,
     state: Mutex<InitiatorState>,
 }
 #[uniffi::export]
@@ -266,24 +288,23 @@ impl RustPairingInitiator {
         }
         let name = clean_name(&name, &display(&platform, "Mac"), 24, 24, true);
         let pake = Pake::new(&code, 0)?;
-        let mut session = vec![0; 16];
-        getrandom::getrandom(&mut session).map_err(|_| CoreError::CryptoFailed)?;
+        let version = if platform.is_some() { 4 } else { 3 };
+        let mut start = RustPairingFrame::new(PairingKind::Start, version, random_bytes(16)?);
+        start.message = Some(pake.message.clone());
+        start.name = Some(name);
+        start.platform = platform;
         Ok(Self {
+            start,
+            deadline: now + 90.,
             state: Mutex::new(InitiatorState {
-                pake,
-                name,
-                platform,
-                session,
-                deadline: now + 90.,
-                step: 0,
-                keys: None,
+                phase: InitiatorPhase::AwaitOffer(pake),
                 peer_name: None,
                 peer_platform: None,
             }),
         })
     }
     pub fn session(&self) -> Vec<u8> {
-        self.state.lock().unwrap().session.clone()
+        self.start.session.clone()
     }
     pub fn peer_name(&self) -> Option<String> {
         self.state.lock().unwrap().peer_name.clone()
@@ -292,16 +313,7 @@ impl RustPairingInitiator {
         self.state.lock().unwrap().peer_platform.clone()
     }
     pub fn start_frame(&self) -> RustPairingFrame {
-        let s = self.state.lock().unwrap();
-        let mut f = RustPairingFrame::new(
-            "start",
-            if s.platform.is_some() { 4 } else { 3 },
-            s.session.clone(),
-        );
-        f.message = Some(s.pake.message.clone());
-        f.name = Some(s.name.clone());
-        f.platform = s.platform.clone();
-        f
+        self.start.clone()
     }
     pub fn receive_offer(
         &self,
@@ -309,84 +321,70 @@ impl RustPairingInitiator {
         now: f64,
     ) -> Result<RustPairingFrame, CoreError> {
         let mut s = self.state.lock().unwrap();
-        if s.step != 0 {
+        let InitiatorPhase::AwaitOffer(pake) = &mut s.phase else {
             return Err(CoreError::WrongStep);
-        }
-        check(
-            &frame,
-            "offer",
-            if s.platform.is_some() { 4 } else { 3 },
-            &s.session,
-            s.deadline,
-            now,
-        )?;
+        };
+        frame.check(PairingKind::Offer, &self.start, self.deadline, now)?;
         let name = valid_pair_name(&frame.name)?;
-        if !platform_valid(&frame.platform) || (s.platform.is_some() && frame.platform.is_none()) {
+        if !platform_valid(&frame.platform) || (frame.version == 4 && frame.platform.is_none()) {
             return Err(CoreError::InvalidMessage);
         }
-        let message = frame.message.ok_or(CoreError::InvalidMessage)?;
-        let secret = s.pake.finish(&message)?;
-        let keys = derive(
-            &secret,
-            &s.session,
-            &s.name,
-            &name,
-            &s.pake.message,
-            &message,
-            &s.platform,
-            &frame.platform,
-        );
-        let mut f = RustPairingFrame::new("confirm", frame.version, s.session.clone());
-        f.proof = Some(proof(&keys, "initiator-confirm"));
-        s.keys = Some(keys);
+        let secret = pake.finish(frame.message.as_deref().ok_or(CoreError::InvalidMessage)?)?;
+        let keys = derive(&secret, &self.start, &frame)?;
+        let confirm = frame.reply(PairingKind::Confirm, proof(&keys, "initiator-confirm"));
+        s.phase = InitiatorPhase::AwaitFinish(keys);
         s.peer_name = Some(name);
         s.peer_platform = frame.platform;
-        s.step = 1;
-        Ok(f)
+        Ok(confirm)
     }
     pub fn receive_finish(&self, frame: RustPairingFrame, now: f64) -> Result<Vec<u8>, CoreError> {
         let mut s = self.state.lock().unwrap();
-        if s.step != 1 {
+        let InitiatorPhase::AwaitFinish(keys) = &s.phase else {
             return Err(CoreError::WrongStep);
-        }
-        check(
-            &frame,
-            "finish",
-            if s.platform.is_some() { 4 } else { 3 },
-            &s.session,
-            s.deadline,
-            now,
-        )?;
-        let keys = s.keys.as_ref().ok_or(CoreError::WrongStep)?;
-        if !frame
-            .proof
-            .is_some_and(|p| bool::from(p.ct_eq(&proof(keys, "responder-confirm"))))
-        {
-            return Err(CoreError::WrongCode);
-        }
+        };
+        frame.check(PairingKind::Finish, &self.start, self.deadline, now)?;
+        frame.verify(proof(keys, "responder-confirm"))?;
         let key = keys.control.clone();
-        s.step = 2;
+        s.phase = InitiatorPhase::Complete;
         Ok(key)
     }
 }
-fn check(
-    f: &RustPairingFrame,
-    kind: &str,
-    version: i32,
-    session: &[u8],
-    deadline: f64,
-    now: f64,
-) -> Result<(), CoreError> {
-    if !now.is_finite() || now >= deadline {
-        return Err(CoreError::Expired);
+
+impl RustPairingFrame {
+    fn check(
+        &self,
+        kind: PairingKind,
+        first: &Self,
+        deadline: f64,
+        now: f64,
+    ) -> Result<(), CoreError> {
+        if !now.is_finite() || now >= deadline {
+            return Err(CoreError::Expired);
+        }
+        if self.version != first.version || self.kind != kind {
+            return Err(CoreError::InvalidMessage);
+        }
+        if self.session != first.session {
+            return Err(CoreError::WrongSession);
+        }
+        Ok(())
     }
-    if f.version != version || f.kind != kind {
-        return Err(CoreError::InvalidMessage);
+    fn verify(&self, expected: Vec<u8>) -> Result<(), CoreError> {
+        if self
+            .proof
+            .as_ref()
+            .is_some_and(|p| bool::from(p.ct_eq(&expected)))
+        {
+            Ok(())
+        } else {
+            Err(CoreError::WrongCode)
+        }
     }
-    if f.session != session {
-        return Err(CoreError::WrongSession);
+    fn reply(&self, kind: PairingKind, proof: Vec<u8>) -> Self {
+        let mut reply = Self::new(kind, self.version, self.session.clone());
+        reply.proof = Some(proof);
+        reply
     }
-    Ok(())
 }
 struct ResponderState {
     keys: Keys,
@@ -416,34 +414,26 @@ impl RustPairingResponder {
             || !platform_valid(&start.platform)
             || (platform.is_some() && start.platform.is_none())
             || start.version != version
-            || start.kind != "start"
+            || start.kind != PairingKind::Start
             || start.session.len() != 16
         {
             return Err(CoreError::InvalidMessage);
         }
-        let iname = valid_pair_name(&start.name)?;
-        let message = start.message.ok_or(CoreError::InvalidMessage)?;
-        let name = clean_name(&name, &display(&platform, &fallback_name), 24, 24, true);
+        valid_pair_name(&start.name)?;
+        let message = start.message.as_deref().ok_or(CoreError::InvalidMessage)?;
         let mut pake = Pake::new(&code, 1)?;
-        let secret = pake.finish(&message)?;
-        let keys = derive(
-            &secret,
-            &start.session,
-            &iname,
+        let secret = pake.finish(message)?;
+        let mut offer = RustPairingFrame::new(PairingKind::Offer, version, start.session.clone());
+        offer.name = Some(clean_name(
             &name,
-            &message,
-            &pake.message,
-            &if platform.is_some() {
-                start.platform.clone()
-            } else {
-                None
-            },
-            &platform,
-        );
-        let mut offer = RustPairingFrame::new("offer", version, start.session);
-        offer.name = Some(name);
+            &display(&platform, &fallback_name),
+            24,
+            24,
+            true,
+        ));
         offer.message = Some(pake.message.clone());
         offer.platform = platform;
+        let keys = derive(&secret, &start, &offer)?;
         Ok(Self {
             state: Mutex::new(ResponderState {
                 keys,
@@ -476,23 +466,9 @@ impl RustPairingResponder {
         if s.finished {
             return Err(CoreError::WrongStep);
         }
-        check(
-            &frame,
-            "confirm",
-            s.offer.version,
-            &s.offer.session,
-            s.deadline,
-            now,
-        )?;
-        if !frame
-            .proof
-            .is_some_and(|p| bool::from(p.ct_eq(&proof(&s.keys, "initiator-confirm"))))
-        {
-            return Err(CoreError::WrongCode);
-        }
+        frame.check(PairingKind::Confirm, &s.offer, s.deadline, now)?;
+        frame.verify(proof(&s.keys, "initiator-confirm"))?;
         s.finished = true;
-        let mut f = RustPairingFrame::new("finish", s.offer.version, s.offer.session.clone());
-        f.proof = Some(proof(&s.keys, "responder-confirm"));
-        Ok(f)
+        Ok(frame.reply(PairingKind::Finish, proof(&s.keys, "responder-confirm")))
     }
 }

@@ -157,7 +157,7 @@ struct SettingsPanel: View {
                         .frame(width: 188)
                 }
             }
-            if model.spaceMode.requiresBluetooth && model.macPeerDisplays.contains(where: { $0.platform == .mac }) {
+            if model.spaceMode.requiresBluetooth && model.peerDisplays.contains(where: { $0.platform == .mac }) {
                 Text(L("This rule requires Bluetooth, which is unavailable between Macs.")).foregroundStyle(.orange)
             }
         } header: { Text(L("Nearby devices")) }

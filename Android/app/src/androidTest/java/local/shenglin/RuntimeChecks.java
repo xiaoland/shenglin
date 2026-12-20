@@ -39,6 +39,12 @@ public final class RuntimeChecks extends Instrumentation {
                 finish(Activity.RESULT_OK, result);
                 return;
             }
+            if ("links".equals(mode)) {
+                LinkChecksKt.checkLinks(this);
+                result.putString("stream", "设备配对、授权撤销、暂停释放、重连与取消配对通过\n");
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
             if ("microphone".equals(mode) || "speaker".equals(mode)) {
                 AudioRuntimeChecks.run(this, result, "speaker".equals(mode));
                 finish(Activity.RESULT_OK, result);
@@ -62,8 +68,8 @@ public final class RuntimeChecks extends Instrumentation {
             require(Arrays.equals(data, new SecureStore(isolated).read()), "AtomicFile backup recovery");
             try (Pairing.Initiator initiator = new Pairing.Initiator("123456", "安卓甲", 100);
                  Pairing.Responder responder = new Pairing.Responder(initiator.startFrame(), "123456", "安卓乙", 100)) {
-                Pairing.Frame confirm = initiator.receiveOffer(responder.offerFrame(), 101);
-                Pairing.Frame finish = responder.receiveConfirm(confirm, 102);
+                var confirm = initiator.receiveOffer(responder.offerFrame(), 101);
+                var finish = responder.receiveConfirm(confirm, 102);
                 require(Arrays.equals(initiator.receiveFinish(finish, 103), responder.confirmedKey()), "native SPAKE2 round trip");
             }
             android.bluetooth.BluetoothAdapter adapter = context.getSystemService(android.bluetooth.BluetoothManager.class).getAdapter();

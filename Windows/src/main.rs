@@ -10,6 +10,7 @@ use peer::AudioEndpoint;
 use peer::Live;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use shenglin_core::AudioKind;
 use shenglin_core::{DemandLedger, LedgerSnapshot};
 use std::{
     collections::{HashMap, HashSet},
@@ -21,7 +22,6 @@ use std::{
     time::{Duration, Instant},
 };
 use store::{atomic, Store};
-use wire::AudioKind;
 
 fn main() {
     if let Err(e) = run() {
@@ -387,11 +387,7 @@ fn serve(
             let observation = audio::recording_pids();
             let known = observation.is_ok();
             let pids = observation.as_ref().cloned().unwrap_or_default();
-            {
-                let mut l = live.lock().unwrap();
-                l.known = known;
-                l.quiet = config.enabled && !pids.is_empty();
-            }
+            live.lock().unwrap().recording = known.then_some(config.enabled && !pids.is_empty());
             let mut replies = vec![];
             while let Ok((p, u, wifi, reply)) = rx.try_recv() {
                 if accepts_update(&config, &p, wifi) {

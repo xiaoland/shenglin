@@ -154,16 +154,17 @@ fn malformed_and_temporal_boundaries() {
     ] {
         assert!(decode_update(j.into()).is_err())
     }
-    let g = RustSpaceGate::new();
-    assert!(g.allows(true, true, true, 100));
-    assert!(g.allows(true, false, true, 119));
-    assert!(!g.allows(true, false, true, 120));
-    assert!(!g.allows(true, false, true, 115));
-    assert!(g.allows(true, true, true, 200));
-    assert!(!g.allows(true, false, false, 100));
-    assert!(!g.allows(true, false, false, 201));
-    g.reset();
-    assert!(!g.allows(true, false, true, 100));
+    let lease = space_lease(None, space_predicate(true, true, true), 100);
+    assert_eq!(lease, Some(100));
+    assert_eq!(space_lease(lease, false, 119), lease);
+    let expired = space_lease(lease, false, 120);
+    assert_eq!(expired, None);
+    assert_eq!(space_lease(expired, false, 115), None);
+    let renewed = space_lease(expired, true, 200);
+    assert_eq!(renewed, Some(200));
+    let rolled_back = space_lease(renewed, false, 100);
+    assert_eq!(rolled_back, None);
+    assert_eq!(space_lease(rolled_back, false, 201), None);
 }
 
 #[test]
@@ -359,11 +360,14 @@ fn android_local_observation_preserves_legacy_unknown_policy() {
         let update = local_update(
             "initiator".into(),
             1,
-            enabled,
-            known,
-            recording,
-            space,
-            paused,
+            if paused || !space {
+                LocalActivity::Released
+            } else {
+                LocalActivity::Monitoring {
+                    enabled,
+                    recording: known.then_some(recording),
+                }
+            },
             100,
             None,
             key(),
@@ -373,4 +377,94 @@ fn android_local_observation_preserves_legacy_unknown_policy() {
         assert_eq!(update.valid_until, 120);
         assert!(valid_update(update, key(), "initiator".into(), 100));
     }
+}
+
+#[test]
+fn state_session_accepts_legacy_frames_only_after_mutual_proof() {
+    use serde_json::{json, Value};
+    let session = StateSession::new(
+        key(),
+        "initiator".into(),
+        "responder".into(),
+        Some("wifi".into()),
+    )
+    .unwrap();
+    let read = |frame: Value| session.receive(frame.to_string(), 100, 0);
+    let nonce = serde_json::from_str::<Value>(&session.challenge()).unwrap()["nonce"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let ready = json!({"kind":"ready"});
+    let claim = sign_name("iPad".into(), key());
+    let name = json!({"kind":"name", "name":claim});
+    assert!(read(ready.clone()).is_err());
+    assert!(read(name.clone()).is_err());
+    assert!(read(json!({"kind":"challenge","nonce":"AA=="})).is_err());
+    let other = B64.encode([1; 16]);
+    let challenge = json!({"kind":"challenge","nonce":other});
+    let StateEvent::Reply { line } = read(challenge.clone()).unwrap() else {
+        panic!()
+    };
+    let reply: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(
+        reply["signature"],
+        wifi_proof_sign("initiator".into(), other.clone(), key())
+    );
+    assert!(read(challenge).is_err());
+    let proof = |nonce: &str, key| {
+        json!({"kind":"proof","nonce":nonce,
+        "signature":wifi_proof_sign("responder".into(), nonce.into(), key)})
+    };
+    assert!(read(proof(&other, key())).is_err());
+    assert!(read(proof(&nonce, vec![0; 32])).is_err());
+    let StateEvent::Reply { line } = read(proof(&nonce, key())).unwrap() else {
+        panic!()
+    };
+    assert_eq!(serde_json::from_str::<Value>(&line).unwrap(), ready);
+    assert!(read(name.clone()).is_err());
+    assert!(matches!(
+        read(ready.clone()),
+        Ok(StateEvent::Connected { wifi: false })
+    ));
+    assert!(read(ready).is_err());
+    assert!(matches!(read(name), Ok(StateEvent::Name { name }) if name == "iPad"));
+    assert!(read(json!({"kind":"name","name":sign_name("Mac".into(), vec![0;32])})).is_err());
+    assert!(session.name("Mac".into()).is_some());
+    assert!(session.name("Mac".into()).is_none());
+    assert_eq!(session.next_action(19_999), StateAction::Renew);
+    assert_eq!(session.next_action(20_000), StateAction::Disconnect);
+    let update = sign_update("responder".into(), u64::MAX, true, true, 120, None, key());
+    let frame = session.update(update.clone(), 0).unwrap();
+    assert_eq!(session.next_action(4_999), StateAction::Wait { millis: 1 });
+    assert_eq!(session.next_action(5_000), StateAction::Renew);
+    assert_eq!(
+        serde_json::from_str::<Value>(&frame).unwrap(),
+        json!({"kind":"update","update": update})
+    );
+    assert!(
+        matches!(session.receive(frame.clone(), 100, 0), Ok(StateEvent::Update { update }) if update.revision == u64::MAX)
+    );
+    assert!(session.receive(frame, 120, 0).is_err());
+    let ack = |role: &str| sign_ack(role.into(), 5, true, "applied".into(), Some(100), key());
+    let reply = |role, now| session.receive(state_ack(ack(role)), now, 1_000);
+    assert!(reply("responder", 100).is_err());
+    session
+        .update(
+            sign_update("initiator".into(), 5, true, true, 120, None, key()),
+            500,
+        )
+        .unwrap();
+    assert_eq!(
+        session.next_action(5_000),
+        StateAction::Wait { millis: 500 }
+    );
+    assert!(reply("initiator", 100).is_err());
+    assert!(reply("responder", 120).is_err());
+    assert!(
+        matches!(reply("responder", 100), Ok(StateEvent::Ack { ack }) if ack.target_milli == Some(100))
+    );
+    assert!(reply("responder", 100).is_err());
+    assert_eq!(session.next_action(20_000), StateAction::Renew);
+    assert_eq!(session.next_action(21_000), StateAction::Disconnect);
+    assert!(read(json!({"kind":"unknown"})).is_err());
 }

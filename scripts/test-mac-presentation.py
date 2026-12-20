@@ -23,7 +23,7 @@ def member(source, start, end):
     return source[source.index(start):source.index(end)]
 
 platform = member((root / 'Shared/PairingProtocol.swift').read_text(), 'public enum PeerPlatform:', 'public enum PeerTransport:')
-peers = member(model, 'struct MacPeerDisplay:', '@MainActor private final class PadPeerSession')
+peers = member(model, 'struct PeerDisplay:', '@MainActor private final class PeerSession')
 status = member(model, '    var coordinationStatus:', '    var inputError:')
 close = member(model, '    func endDevicePairingPresentation()', '    func offerDevicePairingCode()')
 stop = member(model, '    func cancelMacPairing()', '    private func restorePreviousPairing()')
@@ -33,15 +33,15 @@ volume_range = member(volume, '    private var sliderRange:', '    var body:')
 output = member(model, '    @discardableResult private func updateOutputQuiet(', '    func installBrowserAdapter()')
 notice = member(output, '        let nextNotice:', '        let protectedNames')
 microphone_name = member(model, '    func microphoneSourceDescription(', '    @discardableResult func setMicrophoneGain(')
-nearby_filter = member(model, '            let pairedIDs = Set(self.padSessions', '        }, onStatus:')
+nearby_filter = member(model, '            let pairedIDs = Set(self.sessions', '        }, onStatus:')
 
 
 source = r'''import Foundation
 struct NearbyPad { let id: UUID; let name: String }
 struct SavedPeripheral { let peripheralID: UUID? }
 final class DiscoveryProbe {
- var padSessions: [String: SavedPeripheral] = [:]
- var savedMacPeers: [SavedPeripheral] = []
+ struct Saved { let peer: SavedPeripheral }
+ var sessions: [String: Saved] = [:]
  var nearbyPads: [NearbyPad] = []
  func update(_ devices: [NearbyPad]) {
 '''+nearby_filter+r'''
@@ -49,8 +49,9 @@ final class DiscoveryProbe {
 }
 let discovery = DiscoveryProbe()
 let oldPad = UUID(), directPad = UUID(), sameNameNewPad = UUID()
-discovery.padSessions = ["old": SavedPeripheral(peripheralID: oldPad)]
-discovery.savedMacPeers = [SavedPeripheral(peripheralID: directPad), SavedPeripheral(peripheralID: nil)]
+discovery.sessions = ["old": .init(peer: SavedPeripheral(peripheralID: oldPad)),
+                      "direct": .init(peer: SavedPeripheral(peripheralID: directPad)),
+                      "none": .init(peer: SavedPeripheral(peripheralID: nil))]
 discovery.update([NearbyPad(id: oldPad, name: "iPad"), NearbyPad(id: directPad, name: "iPad"), NearbyPad(id: sameNameNewPad, name: "iPad")])
 assert(discovery.nearbyPads.map(\.id) == [sameNameNewPad])
 
@@ -64,13 +65,10 @@ final class Presentation {
  var enabled = true
  var localDuckingEnabled = true
  var peerDisplays = [PeerDisplay]()
- var pendingKey: Data? = Data([1])
- var pendingMacIDs: Set<String> = ["pending"]
- var pairingPendingActivation: Bool { pendingKey != nil || !pendingMacIDs.isEmpty }
+ var pairingPendingActivation: Bool { peerDisplays.contains(where: \.pending) }
  var pairingGeneration = 0
  var pairClient: Session? = Session()
- var macPairClient: Session? = Session()
- var macPairServer: Session? = Session()
+ var macPairing: Session? = Session()
  var pairingActive = true
  var pairingCodeInput = "123456"
  var pairingAwaitingCode = true
@@ -110,10 +108,8 @@ enum MicrophoneProtocol {
  static func peerID(_ peer: NamePeer) -> String { serviceName(key: peer.key) }
 }
 final class MicrophoneNameProbe {
- var savedMacPeers = [NamePeer]()
- var padSessions = [String: NamePeer]()
- var pendingMacIDs = Set<String>()
- var pendingKey: Data?
+ struct Saved { let peer: NamePeer; var pending = false }
+ var sessions = [String: Saved]()
  var peerNamesAvailable = false
  var physicalInputNames = [String: String]()
  func sourceID(for key: Data) -> String { "local-\(key.first!)" }
@@ -123,13 +119,13 @@ let names = MicrophoneNameProbe()
 let remoteMic = DedicatedMicrophone(remoteSource: RemoteSource(peerID: "remote-1"), sourceUID: nil)
 assert(names.microphoneSourceDescription(remoteMic).contains("Device name unavailable"))
 names.peerNamesAvailable = true
-names.savedMacPeers = [NamePeer(key: Data([1]), name: "离线电脑")]
+names.sessions["direct"] = .init(peer: NamePeer(key: Data([1]), name: "离线电脑"))
 assert(names.microphoneSourceDescription(remoteMic).contains("离线电脑"))
-names.pendingMacIDs.insert("local-1")
+names.sessions["direct"]?.pending = true
 assert(names.microphoneSourceDescription(remoteMic).contains("Unpaired"))
-names.padSessions = ["local-1": NamePeer(key: Data([1]), name: "已配对 iPad")]
+names.sessions["pad"] = .init(peer: NamePeer(key: Data([1]), name: "已配对 iPad"))
 assert(names.microphoneSourceDescription(remoteMic).contains("已配对 iPad"))
-names.pendingKey = Data([1])
+names.sessions["pad"]?.pending = true
 assert(names.microphoneSourceDescription(remoteMic).contains("Unpaired"))
 let localMic = DedicatedMicrophone(remoteSource: nil, sourceUID: "input")
 names.physicalInputNames["input"] = "物理麦克风"
@@ -146,16 +142,18 @@ for result in ["selectiveApplied", "alreadyQuiet", "restored", "alreadyRestored"
  notice.apply(result); assert(notice.outputNotice == nil)
 }
 func peer(_ id: String, connected: Bool, allowed: Bool, pending: Bool = false) -> PeerDisplay {
- PeerDisplay(id: id, name: "设备", status: "", link: "", connected: connected, spaceAllowed: allowed, pending: pending)
+ PeerDisplay(id: id, name: "设备", platform: .android, kind: .direct(requiresBLE: false),
+             bluetooth: false, lan: connected, spaceAllowed: allowed, pending: pending)
 }
-let android = MacPeerDisplay(id: "android", name: "手机", authenticated: true, spaceAllowed: false, pending: false, platform: .android, requiresBLE: true, bleAuthenticated: false)
+let android = PeerDisplay(id: "android", name: "手机", platform: .android, kind: .direct(requiresBLE: true),
+                          bluetooth: false, lan: true, spaceAllowed: false, pending: false)
 assert(android.platform.displayName == "Android")
 assert(android.status.contains("waiting for Bluetooth proximity verification"))
-let nearbyAndroid = MacPeerDisplay(id: "android", name: "手机", authenticated: true, spaceAllowed: true, pending: false, platform: .android, requiresBLE: false, bleAuthenticated: true)
-assert(nearbyAndroid.connected && nearbyAndroid.link == "Bluetooth and LAN verified")
+let nearbyAndroid = PeerDisplay(id: "android", name: "手机", platform: .android, kind: .direct(requiresBLE: false),
+                                bluetooth: true, lan: true, spaceAllowed: true, pending: false)
+assert(nearbyAndroid.connected && nearbyAndroid.link == "Android · Bluetooth and LAN verified")
 assert(nearbyAndroid.status.contains("Coordination allowed"))
 let state = Presentation()
-state.pendingKey = nil; state.pendingMacIDs = []
 assert(state.coordinationStatus == "Local Coordination is on")
 state.localDuckingEnabled = false
 assert(state.coordinationStatus == "No devices added")
@@ -171,9 +169,9 @@ assert(state.coordinationStatus == "Devices ready: 1")
 assert(state.peerDisplays[2].activity(enabled: true) == "Awaiting confirmation")
 state.enabled = false
 assert(state.coordinationStatus == "Auto Coordination paused")
-state.enabled = true; state.peerDisplays = []; state.pendingKey = Data([1])
+state.enabled = true; state.peerDisplays = [peer("new", connected: false, allowed: false, pending: true)]
 assert(state.coordinationStatus == "Verifying new pairing")
-var remote = peer("direct", connected: true, allowed: false)
+var remote = peer("direct", connected: false, allowed: false)
 remote.direct = true
 assert(remote.route == "Direct" && remote.activity(enabled: true) == "Nearby only")
 remote.acceptsRemote = true
@@ -183,23 +181,21 @@ assert(remote.activity(enabled: true) == "Both directions")
 assert(remote.activity(enabled: false) == "Paused")
 remote.acceptsRemote = false
 assert(remote.activity(enabled: true) == "Peer responds")
-state.pendingKey = nil
 state.peerDisplays = [remote]
 assert(state.coordinationStatus == "Devices ready: 1")
 remote.remoteAccepts = false
 state.peerDisplays = [remote]
 assert(state.coordinationStatus == "Nearby only")
-var offline = peer("ipad", connected: false, allowed: false)
+var offline = PeerDisplay(id: "ipad", name: "iPad", platform: .ipad, kind: .direct(requiresBLE: false), bluetooth: false, lan: false, spaceAllowed: false, pending: false)
 assert(offline.route == "Looking for paired devices")
-remote.localLink = true
+remote = peer("direct", connected: true, allowed: false)
+remote.direct = true
 assert(remote.route == "LAN")
-remote.bluetooth = true
+remote = nearbyAndroid
 assert(remote.route == "Bluetooth")
 offline.directConfigured = true
 assert(offline.route == "Open Shenglin on iPad")
-offline.platform = .android
-assert(offline.route == "Retrying direct connection")
-state.pendingKey = Data([1])
+state.peerDisplays = [peer("new", connected: false, allowed: false, pending: true)]
 let probe = CodeProbe(model: state)
 for value in ["123456", " 123456\n"] { state.pairingCodeInput = value; assert(probe.acceptsCode) }
 for value in ["", "12345", "1234567", "12345a", "１２３４５６"] {
@@ -207,16 +203,16 @@ for value in ["", "12345", "1234567", "12345a", "１２３４５６"] {
 }
 state.pairingAwaitingCode = false; state.macPairCodeInput = "654321"
 assert(probe.acceptsCode)
-state.pendingMacIDs = ["pending"]
-let client = state.pairClient!; let macClient = state.macPairClient!; let server = state.macPairServer!
+state.peerDisplays.append(peer("pending", connected: false, allowed: false, pending: true))
+let client = state.pairClient!; let macClient = state.macPairing!
 state.endDevicePairingPresentation()
-assert(client.rejected && macClient.stopped && server.stopped)
+assert(client.rejected && macClient.stopped && state.macPairing == nil)
 assert(!state.showPairing && !state.pairingActive && !state.macPairBrowsing)
 assert(state.pairingCodeInput.isEmpty && state.macPairCodeInput.isEmpty && state.macPairCode == nil)
 assert(!state.pairingAwaitingCode && !state.macPairAwaitingCode)
-assert(state.pendingKey == Data([1]) && state.pendingMacIDs == ["pending"])
+assert(state.peerDisplays.filter(\.pending).map(\.id) == ["new", "pending"])
 state.endDevicePairingPresentation()
-assert(state.pendingKey == Data([1]) && state.pendingMacIDs == ["pending"])
+assert(state.peerDisplays.filter(\.pending).map(\.id) == ["new", "pending"])
 print("Mac 展示状态、验证码边界及配对弹窗关闭检查通过。")
 '''
 with tempfile.TemporaryDirectory(prefix='shenglin-mac-presentation-') as directory:

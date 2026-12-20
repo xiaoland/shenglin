@@ -1,4 +1,5 @@
 import Foundation
+import ShenglinRust
 @testable import ShenglinCore
 import XCTest
 
@@ -17,6 +18,11 @@ final class ProtocolTests: XCTestCase {
     func testRemoteMountPreservesLocalConfigurationAndRejectsAmbiguousSources() throws {
         let legacy = try JSONDecoder().decode(DedicatedMicrophone.self, from: Data(#"{"bundle":"example.local","name":"Local","sourceUID":"usb"}"#.utf8))
         XCTAssertNil(legacy.remoteSource)
+        for partial in [DedicatedMicrophone(bundle: "test", name: "Mic", sampleRate: 48000),
+                        DedicatedMicrophone(bundle: "test", name: "Mic", channels: 1),
+                        DedicatedMicrophone(bundle: "test", name: "Mic", sourceUID: "")] {
+            XCTAssertThrowsError(try DedicatedMicrophoneStore.validate([partial]))
+        }
         let remote = RemoteMicrophoneSource(peerID: "Shenglin-0123456789abcdef", sourceID: "capture-endpoint")
         let mount = DedicatedMicrophone(bundle: "remote.example", name: "Peer mic", sampleRate: 48000, channels: 1, remoteSource: remote)
         try DedicatedMicrophoneStore.validate([legacy, mount])
@@ -128,46 +134,50 @@ final class ProtocolTests: XCTestCase {
     func testOptionalMediumEvidenceDoesNotInvalidateLegacyIdentityFrames() throws {
         for evidence in ["", ",\"medium\":null", ",\"medium\":42,\"mediumSignature\":{}",
                          ",\"medium\":\"unknown\",\"mediumSignature\":\"invalid\""] {
-            let data = Data(("{\"kind\":\"proof\",\"nonce\":\"challenge\",\"signature\":\"identity\"" + evidence + "}").utf8)
-            let frame = try JSONDecoder().decode(WiFiPeer.Frame.self, from: data)
-            XCTAssertEqual(frame.signature, "identity")
-            XCTAssertEqual(frame.nonce, "challenge")
-            XCTAssertNil(frame.medium.flatMap(NetworkMedium.init(rawValue:)))
+            let key = Data(repeating: 3, count: 32)
+            let session = try StateSession(key: key, local: "initiator", remote: "responder", medium: "wifi")
+            let challenge = session.challenge()
+            let json = try JSONSerialization.jsonObject(with: Data(challenge.utf8)) as? [String: String]
+            let nonce = try XCTUnwrap(json?["nonce"])
+            let signature = wifiProofSign(role: "responder", nonce: nonce, key: key)
+            _ = try session.receive(line: challenge, now: 100, elapsedMillis: 0)
+            let proof = #"{"kind":"proof","nonce":"\#(nonce)","signature":"\#(signature)"\#(evidence)}"#
+            XCTAssertThrowsError(try session.receive(line: #"{"kind":"proof","nonce":"\#(nonce)","signature":42}"#, now: 100, elapsedMillis: 0))
+            XCTAssertEqual(try session.receive(line: proof, now: 100, elapsedMillis: 0), .reply(line: #"{"kind":"ready"}"#))
+            XCTAssertEqual(try session.receive(line: #"{"kind":"ready"}"#, now: 100, elapsedMillis: 0), .connected(wifi: false))
         }
-        XCTAssertThrowsError(try JSONDecoder().decode(WiFiPeer.Frame.self,
-            from: Data("{\"kind\":\"proof\",\"signature\":42}".utf8)))
     }
 
-    func testNetworkMediumProofBindsMediumRoleNonceAndPairingKey() {
+    func testNetworkMediumProofBindsMediumRoleNonceAndPairingKey() throws {
         let key = Data(repeating: 3, count: 32)
         let nonce = Data(repeating: 4, count: 16).base64EncodedString()
-        let proof = NetworkMediumProof.sign(role: "initiator", nonce: nonce, medium: .wifi, key: key)
-        XCTAssertTrue(NetworkMediumProof.valid(proof, role: "initiator", nonce: nonce, medium: .wifi, key: key))
-        XCTAssertFalse(NetworkMediumProof.valid(proof, role: "initiator", nonce: nonce, medium: .ethernet, key: key))
-        XCTAssertFalse(NetworkMediumProof.valid(proof, role: "responder", nonce: nonce, medium: .wifi, key: key))
-        XCTAssertFalse(NetworkMediumProof.valid(proof, role: "initiator", nonce: Data(repeating: 5, count: 16).base64EncodedString(), medium: .wifi, key: key))
-        XCTAssertFalse(NetworkMediumProof.valid(proof, role: "initiator", nonce: "", medium: .wifi, key: key))
-        XCTAssertFalse(NetworkMediumProof.valid(proof, role: "initiator", nonce: nonce, medium: .wifi, key: Data(repeating: 6, count: 32)))
+        let proof = try networkMediumProofSign(role: "initiator", nonce: nonce, medium: "wifi", key: key)
+        XCTAssertTrue(networkMediumProofValid(signature: proof, role: "initiator", nonce: nonce, medium: "wifi", key: key))
+        XCTAssertFalse(networkMediumProofValid(signature: proof, role: "initiator", nonce: nonce, medium: "ethernet", key: key))
+        XCTAssertFalse(networkMediumProofValid(signature: proof, role: "responder", nonce: nonce, medium: "wifi", key: key))
+        XCTAssertFalse(networkMediumProofValid(signature: proof, role: "initiator", nonce: Data(repeating: 5, count: 16).base64EncodedString(), medium: "wifi", key: key))
+        XCTAssertFalse(networkMediumProofValid(signature: proof, role: "initiator", nonce: "", medium: "wifi", key: key))
+        XCTAssertFalse(networkMediumProofValid(signature: proof, role: "initiator", nonce: nonce, medium: "wifi", key: Data(repeating: 6, count: 32)))
     }
 
     func testWiFiProofBindsPairingKeyRoleAndFreshChallenge() {
         let key = Data(repeating: 3, count: 32)
         let nonce = Data(repeating: 4, count: 16).base64EncodedString()
-        let proof = WiFiProof.sign(role: "ipad", nonce: nonce, key: key)
-        XCTAssertTrue(WiFiProof.valid(proof, role: "ipad", nonce: nonce, key: key))
-        XCTAssertFalse(WiFiProof.valid(proof, role: "mac", nonce: nonce, key: key))
-        XCTAssertFalse(WiFiProof.valid(proof, role: "ipad", nonce: Data(repeating: 5, count: 16).base64EncodedString(), key: key))
-        XCTAssertFalse(WiFiProof.valid(proof, role: "ipad", nonce: nonce, key: Data(repeating: 6, count: 32)))
+        let proof = wifiProofSign(role: "ipad", nonce: nonce, key: key)
+        XCTAssertTrue(wifiProofValid(signature: proof, role: "ipad", nonce: nonce, key: key))
+        XCTAssertFalse(wifiProofValid(signature: proof, role: "mac", nonce: nonce, key: key))
+        XCTAssertFalse(wifiProofValid(signature: proof, role: "ipad", nonce: Data(repeating: 5, count: 16).base64EncodedString(), key: key))
+        XCTAssertFalse(wifiProofValid(signature: proof, role: "ipad", nonce: nonce, key: Data(repeating: 6, count: 32)))
     }
 
     func testDirectMacPeersKeepKeysAcksAndDemandIndependent() {
         let keyA = Data(repeating: 21, count: 32)
         let keyB = Data(repeating: 22, count: 32)
         let nonce = Data(repeating: 23, count: 16).base64EncodedString()
-        let proofA = WiFiProof.sign(role: PeerRole.initiator.rawValue, nonce: nonce, key: keyA)
-        XCTAssertTrue(WiFiProof.valid(proofA, role: PeerRole.initiator.rawValue, nonce: nonce, key: keyA))
-        XCTAssertFalse(WiFiProof.valid(proofA, role: PeerRole.initiator.rawValue, nonce: nonce, key: keyB))
-        XCTAssertFalse(WiFiProof.valid(proofA, role: PeerRole.responder.rawValue, nonce: nonce, key: keyA))
+        let proofA = wifiProofSign(role: PeerRole.initiator.rawValue, nonce: nonce, key: keyA)
+        XCTAssertTrue(wifiProofValid(signature: proofA, role: PeerRole.initiator.rawValue, nonce: nonce, key: keyA))
+        XCTAssertFalse(wifiProofValid(signature: proofA, role: PeerRole.initiator.rawValue, nonce: nonce, key: keyB))
+        XCTAssertFalse(wifiProofValid(signature: proofA, role: PeerRole.responder.rawValue, nonce: nonce, key: keyA))
 
         let a = PeerQuietUpdate(origin: PeerRole.initiator.rawValue, revision: 1, quiet: true,
                                 validUntil: 120, key: keyA)
@@ -278,10 +288,9 @@ final class ProtocolTests: XCTestCase {
                                      quiet: true, validUntil: 120, key: key)
         let unknown = PeerQuietUpdate(origin: PeerRole.responder.rawValue, revision: 2,
                                       quiet: false, known: false, validUntil: 124, key: key)
-        var modified = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(unknown)) as? [String: Any])
+        var modified = try XCTUnwrap(JSONSerialization.jsonObject(with: unknown.wire) as? [String: Any])
         modified["known"] = true
-        let forged = try JSONDecoder().decode(PeerQuietUpdate.self,
-                                              from: JSONSerialization.data(withJSONObject: modified))
+        let forged = try PeerQuietUpdate(wire: JSONSerialization.data(withJSONObject: modified))
         XCTAssertFalse(forged.valid(key: key, expectedOrigin: PeerRole.responder.rawValue, now: 105))
         XCTAssertTrue(ledger.accept(active, from: "ipad", expectedOrigin: PeerRole.responder.rawValue,
                                     key: key, at: 100).started)
@@ -388,7 +397,7 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(restored.records["peer"]?.revision, UInt64.max)
         let update = PeerQuietUpdate(origin: "initiator", revision: UInt64.max,
             quiet: true, validUntil: 120, key: key)
-        let decoded = try JSONDecoder().decode(PeerQuietUpdate.self, from: JSONEncoder().encode(update))
+        let decoded = try PeerQuietUpdate(wire: update.wire)
         XCTAssertEqual(decoded.revision, UInt64.max)
         XCTAssertTrue(decoded.valid(key: key, expectedOrigin: "initiator", now: 100))
         var gate = SpaceGate()

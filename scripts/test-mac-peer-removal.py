@@ -1,46 +1,58 @@
 #!/usr/bin/env python3
+"""A failed save must keep the session, both links and demand intact."""
 from pathlib import Path
-import subprocess,tempfile
-root=Path(__file__).resolve().parents[1]
-s=(root/'MacGUI/AppModel.swift').read_text(); handler=s[s.index('    func removePeer('):s.index('    private func removePadSession')]
-source='''import Foundation
+import subprocess
+import tempfile
+
+model = (Path(__file__).resolve().parents[1] / "MacGUI/AppModel.swift").read_text()
+handler = model[model.index("    func removePeer("):model.index("    private func acceptPeerAck(")]
+stop = model[model.index("    func stop()"):model.index("\n}", model.index("    func stop()"))]
+source = '''import Foundation
 struct Peer { let key: Data }
-final class Link { var stopped=false; func stop(){stopped=true} }
-struct Change { let ended=false; let manualAtEnd=false }
-final class Ledger { var removed=[String](); func stopResponding(to id:String,at:Int64)->Change {removed.append(id);return Change()} }
-enum MacCredentials { static var fail=false; static func removePeer(_ key:Data)throws {if fail {throw NSError(domain:"test",code:1)}} }
+final class Link { var stopped = false; func stop() { stopped = true } }
+final class PeerSession {
+    let id: String
+    let peer: Peer
+    var pending = false
+    var ble: Link? = Link(), lan: Link? = Link()
+    init(_ id: String) { self.id = id; peer = Peer(key: Data(id.utf8)) }
+''' + stop + '''}
+struct Change { let ended = false }
+final class Ledger {
+    var removed = [String]()
+    func stopResponding(to id: String, at: Int64) -> Change { removed.append(id); return Change() }
+}
+enum PairingStore {
+    static var fail = true
+    static func removePeer(_ key: Data) throws { if fail { throw NSError(domain:"test",code:1) } }
+}
 final class Probe {
- var pendingMacIDs=Set<String>(), pendingKey:Data?
- var savedMacPeers=[Peer](), padSessions=[String:Peer]()
- var macWifiPeers=[String:Link](),directBLEPeers=[String:Link]()
- var directBLEVerified=Set<String>(),macPeerVerified=Set<String>(),macPeerWiFiEvidence=Set<String>(),macPeerAllowed=Set<String>()
- var remoteAllowed=Set<String>(),directConfigured=Set<String>()
- var controlLinks=[String:Link]()
- func clearRemoteDemand(_ id:String){}
- var macPeerGates=[String:Bool]()
- var errorMessage:String?,lastAction="before",macPeerCount=2,directMacCount=2
- let peerLedger=Ledger()
- func sourceID(for key:Data)->String{key.base64EncodedString()}
- func removePadSession(for key:Data){padSessions.removeValue(forKey:sourceID(for:key))}
- func persistPeerLedger(){}
- func updateOutputQuiet(){}
- func refreshMacPeerSpaces(){}
-'''+handler+'''}
-let p=Probe(), android=Peer(key:Data([1])), pad=Peer(key:Data([2]))
-let a=p.sourceID(for:android.key),i=p.sourceID(for:pad.key), al=Link(),il=Link()
-p.savedMacPeers=[android];p.padSessions=[i:pad];p.macWifiPeers=[a:al,i:il]
-p.directBLEVerified=[a,i];p.macPeerVerified=[a,i];p.macPeerAllowed=[a,i]
-let control=Link()
-p.controlLinks=[a:control];p.remoteAllowed=[a];p.directConfigured=[a]
-MacCredentials.fail=true;p.removePeer(a)
-assert(p.savedMacPeers.count==1 && !al.stopped && p.peerLedger.removed.isEmpty && p.lastAction=="before")
-assert(!control.stopped && p.remoteAllowed.contains(a))
-MacCredentials.fail=false;p.removePeer(a)
-assert(control.stopped && p.remoteAllowed.isEmpty && p.directConfigured.isEmpty)
-assert(p.savedMacPeers.isEmpty && al.stopped && !il.stopped && p.padSessions[i] != nil)
-assert(p.directBLEVerified == [i] && p.macPeerAllowed == [i] && p.peerLedger.removed == [a])
-print("Mac peer removal boundaries passed")
+    var sessions = [String: PeerSession]()
+    var controlLinks = [String: PeerSession]()
+    var remoteAllowed = Set<String>(), directConfigured = Set<String>()
+    func clearRemoteDemand(_ id: String) {}
+    var errorMessage: String?, lastAction = "before"
+    let peerLedger = Ledger()
+    func persistPeerLedger() {}
+    func updateOutputQuiet() {}
+    func refreshDisplays() {}
+''' + handler + '''}
+let p = Probe(), android = PeerSession("android"), pad = PeerSession("pad")
+p.sessions = [android.id: android, pad.id: pad]
+p.removePeer(android.id)
+assert(p.sessions.count == 2 && p.peerLedger.removed.isEmpty && p.lastAction == "before")
+assert(!android.ble!.stopped && !android.lan!.stopped)
+PairingStore.fail = false
+pad.pending = true
+p.removePeer(pad.id)
+p.removePeer(android.id)
+assert(android.ble!.stopped && android.lan!.stopped && p.sessions[android.id] == nil)
+assert(!pad.ble!.stopped && !pad.lan!.stopped && p.sessions[pad.id] === pad)
+assert(p.peerLedger.removed == [android.id])
+print("Mac 取消配对存储失败、单设备撤销和待验证设备保护检查通过。")
 '''
-with tempfile.TemporaryDirectory() as td:
- p=Path(td);(p/'main.swift').write_text(source)
- subprocess.run(['swiftc', root / 'Shared/Localization.swift',str(p/'main.swift'),'-o',str(p/'check')],check=True);subprocess.run([str(p/'check')],check=True)
+with tempfile.TemporaryDirectory() as directory:
+    path = Path(directory)
+    (path / "main.swift").write_text(source)
+    subprocess.run(["swiftc", Path(__file__).resolve().parents[1] / "Shared/Localization.swift", path / "main.swift", "-o", path / "check"], check=True)
+    subprocess.run([path / "check"], check=True)

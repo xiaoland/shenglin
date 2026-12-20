@@ -117,9 +117,7 @@ final class DirectCoordinationTests: XCTestCase {
         var learned: DeviceRoute?
         var advertisedPort: UInt16?
         let receiver = DirectCoordination(peer: mac, outgoing: { requested in
-            var frame = idle(requested)
-            frame.audioPort = advertisedPort
-            return frame
+            CoordinationFrame(acceptsRequests: false, requestedByPeer: requested, audioPort: advertisedPort) { nil }
         }, incoming: { XCTAssertNil($0) },
                                           state: { online, _ in receiverOnline = online })
         let wrong = DirectCoordination(peer: stranger, routeChanged: { _ in XCTFail("Cached an unverified host") },

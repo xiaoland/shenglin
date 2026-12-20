@@ -73,102 +73,50 @@ public enum SpaceMode: String, Codable, CaseIterable, Hashable {
 
 public struct SpaceGate {
     private var lastAllowedAt: Int64?
+    public var allowed: Bool { lastAllowedAt != nil }
 
     public init() {}
 
     public mutating func reset() { lastAllowedAt = nil }
 
     public mutating func allows(_ mode: SpaceMode, ble: Bool, wifi: Bool, at now: Int64) -> Bool {
-        let gate = RustSpaceGate()
-        gate.loadSnapshot(last: lastAllowedAt)
-        let (bluetooth, network) = mode.evidence(ble, wifi)
-        let allowed = gate.allows(requireBoth: mode == .nearbyAndWiFi, ble: bluetooth, network: network, now: now)
-        lastAllowedAt = gate.snapshot()
+        lastAllowedAt = spaceLease(last: lastAllowedAt, observed: mode.allows(ble: ble, wifi: wifi), now: now)
         return allowed
     }
 }
 
-public struct PeerQuietUpdate: Codable {
-    public let origin: String
-    public let revision: UInt64
-    public let quiet: Bool
-    public let known: Bool
-    public let validUntil: Int64
-    public let targetMilli: Int?
-    public let signature: String
+// BLE carries a bare signed record. LAN carries the same record in a tagged frame.
+public typealias PeerQuietUpdate = PeerUpdate
+public typealias PeerStateAck = PeerAck
 
-    public init(origin: String, revision: UInt64, quiet: Bool, known: Bool = true, validUntil: Int64,
-                targetMilli: Int? = nil, key: Data) {
-        let update = signUpdate(origin: origin, revision: revision, quiet: quiet, known: known,
-                                validUntil: validUntil, targetMilli: targetMilli.map(Int64.init), key: key)
-        self.origin = update.origin
-        self.revision = update.revision
-        self.quiet = update.quiet
-        self.known = update.known
-        self.validUntil = update.validUntil
-        self.targetMilli = update.targetMilli.map(Int.init)
-        self.signature = update.signature
+public extension PeerUpdate {
+    init(origin: String, revision: UInt64, quiet: Bool, known: Bool = true, validUntil: Int64,
+         targetMilli: Int64? = nil, key: Data) {
+        self = signUpdate(origin: origin, revision: revision, quiet: quiet, known: known,
+                          validUntil: validUntil, targetMilli: targetMilli, key: key)
     }
 
-    public init(from decoder: Decoder) throws {
-        let update = try decodeRustWire(decoder, using: decodeUpdate)
-        origin = update.origin; revision = update.revision; quiet = update.quiet; known = update.known
-        validUntil = update.validUntil; targetMilli = update.targetMilli.map(Int.init); signature = update.signature
-    }
-    public func encode(to encoder: Encoder) throws { try encodeRustWire(encodeUpdate(value: rust), to: encoder) }
+    init(wire: Data) throws { self = try decodeUpdate(json: wireText(wire)) }
+    var wire: Data { Data(encodeUpdate(value: self).utf8) }
 
-    var rust: PeerUpdate {
-        PeerUpdate(origin: origin, revision: revision, quiet: quiet, known: known,
-                   validUntil: validUntil, targetMilli: targetMilli.map(Int64.init), signature: signature)
-    }
-
-    public func valid(key: Data, expectedOrigin: String, now: Int64) -> Bool {
-        validUpdate(update: rust, key: key, expectedOrigin: expectedOrigin, now: now)
+    func valid(key: Data, expectedOrigin: String, now: Int64) -> Bool {
+        validUpdate(update: self, key: key, expectedOrigin: expectedOrigin, now: now)
     }
 }
 
-public struct PeerStateAck: Codable {
-    public let origin: String
-    public let revision: UInt64
-    public let quiet: Bool
-    public let result: String
-    public let targetMilli: Int?
-    public let signature: String
-
-    public init(origin: String, revision: UInt64, quiet: Bool, result: String,
-                targetMilli: Int? = nil, key: Data) {
-        self.origin = origin
-        self.revision = revision
-        self.quiet = quiet
-        self.result = result
-        self.targetMilli = targetMilli
-        signature = signAck(origin: origin, revision: revision, quiet: quiet, result: result,
-                            targetMilli: targetMilli.map(Int64.init), key: key).signature
+public extension PeerAck {
+    init(origin: String, revision: UInt64, quiet: Bool, result: String,
+         targetMilli: Int64? = nil, key: Data) {
+        self = signAck(origin: origin, revision: revision, quiet: quiet, result: result,
+                       targetMilli: targetMilli, key: key)
     }
 
-    public init(from decoder: Decoder) throws {
-        let ack = try decodeRustWire(decoder, using: decodeAck)
-        origin = ack.origin; revision = ack.revision; quiet = ack.quiet; result = ack.result
-        targetMilli = ack.targetMilli.map(Int.init); signature = ack.signature
-    }
-    public func encode(to encoder: Encoder) throws { try encodeRustWire(encodeAck(value: rust), to: encoder) }
+    init(wire: Data) throws { self = try decodeAck(json: wireText(wire)) }
+    var wire: Data { Data(encodeAck(value: self).utf8) }
 
-    var rust: PeerAck {
-        PeerAck(origin: origin, revision: revision, quiet: quiet, result: result,
-                targetMilli: targetMilli.map(Int64.init), signature: signature)
+    func valid(key: Data, expectedOrigin: String) -> Bool {
+        validAck(ack: self, key: key, expectedOrigin: expectedOrigin)
     }
-
-    public func valid(key: Data, expectedOrigin: String) -> Bool {
-        validAck(ack: rust, key: key, expectedOrigin: expectedOrigin)
-    }
-}
-
-public struct QuietChange {
-    public let started: Bool
-    public let ended: Bool
-    public let manualAtEnd: Bool
-    public let activeCount: Int
-    public let accepted: Bool
 }
 
 public struct PeerDemandLedger: Codable {
@@ -196,34 +144,28 @@ public struct PeerDemandLedger: Codable {
         manualTakeover = snapshot.manualTakeover
     }
 
-    private mutating func change(_ operation: (DemandLedger) -> RustQuietChange) -> QuietChange {
+    private mutating func change<T>(_ operation: (DemandLedger) -> T) -> T {
         let ledger = core()
-        let result = operation(ledger)
-        adopt(ledger)
-        return QuietChange(started: result.started, ended: result.ended, manualAtEnd: result.manualAtEnd,
-                           activeCount: Int(result.activeCount), accepted: result.accepted)
+        defer { adopt(ledger) }
+        return operation(ledger)
     }
 
     public func activeCount(at now: Int64) -> Int { Int(core().activeCount(now: now)) }
 
-    public mutating func takeOver(at now: Int64) {
-        let ledger = core()
-        ledger.takeOver(now: now)
-        adopt(ledger)
-    }
+    public mutating func takeOver(at now: Int64) { change { $0.takeOver(now: now) } }
 
-    public mutating func expire(at now: Int64) -> QuietChange { change { $0.expire(now: now) } }
+    public mutating func expire(at now: Int64) -> RustQuietChange { change { $0.expire(now: now) } }
 
     public mutating func accept(_ update: PeerQuietUpdate, from source: String, expectedOrigin: String,
-                                key: Data, at now: Int64) -> QuietChange {
-        change { $0.accept(update: update.rust, source: source, expectedOrigin: expectedOrigin, key: key, now: now) }
+                                key: Data, at now: Int64) -> RustQuietChange {
+        change { $0.accept(update: update, source: source, expectedOrigin: expectedOrigin, key: key, now: now) }
     }
 
-    public mutating func stopResponding(at now: Int64) -> QuietChange {
+    public mutating func stopResponding(at now: Int64) -> RustQuietChange {
         change { $0.stopResponding(source: nil, now: now) }
     }
 
-    public mutating func stopResponding(to source: String, at now: Int64) -> QuietChange {
+    public mutating func stopResponding(to source: String, at now: Int64) -> RustQuietChange {
         change { $0.stopResponding(source: source, now: now) }
     }
 }
@@ -233,15 +175,15 @@ public final class PeerLinkProof {
     private let core = LinkProof()
     public init() {}
     private var elapsed: Int64 { Int64(ProcessInfo.processInfo.systemUptime * 1000) }
-    public func sent(_ update: PeerQuietUpdate) { core.sent(update: update.rust) }
+    public func sent(_ update: PeerQuietUpdate) { core.sent(update: update) }
     public func clear() { core.clear() }
     public var verified: Bool { core.verified(elapsedMillis: elapsed) }
     public func accept(_ ack: PeerStateAck, key: Data, remoteOrigin: String) -> Bool {
-        core.accept(ack: ack.rust, key: key, remoteOrigin: remoteOrigin,
+        core.accept(ack: ack, key: key, remoteOrigin: remoteOrigin,
                     wallSeconds: Int64(Date().timeIntervalSince1970), elapsedMillis: elapsed)
     }
     public func accept(_ update: PeerQuietUpdate, key: Data, remoteOrigin: String) -> Bool {
-        core.acceptUpdate(update: update.rust, key: key, remoteOrigin: remoteOrigin,
+        core.acceptUpdate(update: update, key: key, remoteOrigin: remoteOrigin,
                           wallSeconds: Int64(Date().timeIntervalSince1970), elapsedMillis: elapsed)
     }
 }

@@ -163,9 +163,22 @@ public struct DedicatedMicrophone: Codable, Equatable {
     public var inputGain: Float { gain ?? 1 }
     public var selector: String { "bundle:\(bundle)" }
     public var uid: String { "local.shenglin.virtual-microphone.\(bundle)" }
-    public var deviceName: String { "声邻 · \(name)" }
+    public var deviceName: String { L("Shenglin · %@", name) }
     public var outputSampleRate: Int { sampleRate ?? 48000 }
     public var outputChannels: Int { channels ?? 2 }
+
+    fileprivate var validInput: Bool {
+        if let remoteSource {
+            return sourceUID == nil && remoteSource.valid && sampleRate == 48000 && channels == 1 &&
+                MicrophoneGain.values.contains(inputGain)
+        }
+        guard inputGain == 1, sourceUID.map({ (1...255).contains($0.utf8.count) }) ?? true else { return false }
+        switch (sampleRate, channels) {
+        case (nil, nil): return true
+        case let (rate?, count?): return (8000...192000).contains(rate) && (1...2).contains(count)
+        default: return false
+        }
+    }
 
     public init(bundle: String, name: String, sourceUID: String? = nil,
                 sampleRate: Int? = nil, channels: Int? = nil, remoteSource: RemoteMicrophoneSource? = nil,
@@ -187,13 +200,7 @@ public enum DedicatedMicrophoneStore {
               devices.allSatisfy({ !$0.bundle.isEmpty && $0.bundle.utf8.count <= 255 &&
                   $0.bundle.unicodeScalars.allSatisfy(allowed.contains) &&
                   !$0.name.isEmpty && $0.name.utf8.count <= 160 && !$0.name.contains("\0") &&
-                  MicrophoneGain.values.contains($0.inputGain) && ($0.remoteSource != nil || $0.inputGain == 1) &&
-                  ($0.sourceUID == nil || (!$0.sourceUID!.isEmpty && $0.sourceUID!.utf8.count <= 255)) &&
-                  ($0.remoteSource == nil || ($0.sourceUID == nil && $0.remoteSource!.valid &&
-                    $0.outputSampleRate == 48000 && $0.outputChannels == 1)) &&
-                  ($0.sampleRate == nil && $0.channels == nil ||
-                   $0.sampleRate != nil && $0.channels != nil &&
-                   (8000...192000).contains($0.sampleRate!) && (1...2).contains($0.channels!)) }) else {
+                  $0.validInput }) else {
             throw NSError(domain: "Shenglin", code: 3,
                           userInfo: [NSLocalizedDescriptionKey: L("Invalid microphone configuration. Use up to 32 unique app IDs.")])
         }
@@ -232,41 +239,7 @@ public enum DedicatedInputPolicy {
     }
 }
 
-// Codable is the native transport/storage boundary; Rust owns each protocol schema.
-// Preserve integer precision while forwarding an enclosing Encoder/Decoder to the core JSON codec.
-private indirect enum RustWireJSON: Codable {
-    case object([String: RustWireJSON]), array([RustWireJSON]), string(String)
-    case unsigned(UInt64), signed(Int64), number(Double), bool(Bool), null
-    init(from decoder: Decoder) throws {
-        let value = try decoder.singleValueContainer()
-        if value.decodeNil() { self = .null }
-        else if let v = try? value.decode(Bool.self) { self = .bool(v) }
-        else if let v = try? value.decode(UInt64.self) { self = .unsigned(v) }
-        else if let v = try? value.decode(Int64.self) { self = .signed(v) }
-        else if let v = try? value.decode(Double.self) { self = .number(v) }
-        else if let v = try? value.decode(String.self) { self = .string(v) }
-        else if let v = try? value.decode([String: RustWireJSON].self) { self = .object(v) }
-        else { self = .array(try value.decode([RustWireJSON].self)) }
-    }
-    func encode(to encoder: Encoder) throws {
-        var value = encoder.singleValueContainer()
-        switch self {
-        case .object(let v): try value.encode(v)
-        case .array(let v): try value.encode(v)
-        case .string(let v): try value.encode(v)
-        case .unsigned(let v): try value.encode(v)
-        case .signed(let v): try value.encode(v)
-        case .number(let v): try value.encode(v)
-        case .bool(let v): try value.encode(v)
-        case .null: try value.encodeNil()
-        }
-    }
-}
-
-func decodeRustWire<T>(_ decoder: Decoder, using decode: (String) throws -> T) throws -> T {
-    let json = try JSONEncoder().encode(RustWireJSON(from: decoder))
-    return try decode(String(decoding: json, as: UTF8.self))
-}
-func encodeRustWire(_ json: String, to encoder: Encoder) throws {
-    try JSONDecoder().decode(RustWireJSON.self, from: Data(json.utf8)).encode(to: encoder)
+func wireText(_ bytes: Data) throws -> String {
+    guard let text = String(data: bytes, encoding: .utf8) else { throw CoreError.InvalidMessage }
+    return text
 }

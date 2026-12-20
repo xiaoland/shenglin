@@ -1,87 +1,58 @@
 package local.shenglin.transport
 
-import local.shenglin.core.PeerState
 import java.net.InetAddress
-import uniffi.shenglin_core.localUpdate as rustLocalUpdate
-import uniffi.shenglin_core.networkScopeAllows as rustNetworkScopeAllows
-import uniffi.shenglin_core.spacePredicate as rustSpacePredicate
-import uniffi.shenglin_core.wifiEvidence as rustWifiEvidence
+import java.net.Socket
+import uniffi.shenglin_core.StateSession
+import uniffi.shenglin_core.LocalActivity
+import uniffi.shenglin_core.spaceLease
+
+sealed class PairingState {
+    data object Idle : PairingState()
+    sealed class Active(val deadline: Long) : PairingState()
+    class Waiting(val code: String, deadline: Long) : Active(deadline)
+    class Verifying(deadline: Long) : Active(deadline)
+    sealed class Paired(val id: String) : PairingState()
+    class Verified(id: String) : Paired(id)
+    class Activated(id: String) : Paired(id)
+    data object Cancelled : PairingState()
+    data object Expired : PairingState()
+    data object Failed : PairingState()
+
+    fun at(now: Long) = if (this is Active && now >= deadline) Expired else this
+    fun forget(peer: String) = if (this is Paired && id == peer) Idle else this
+    fun activate(peer: String) = if (this is Verified && id == peer) Activated(id) else this
+}
 
 /** Android lifecycle edges and thin access to shared Rust space/state decisions. */
 object TransportLifecycle {
-    class Epoch {
-        private var value = 0L
+    fun pendingExpired(expiresAtMillis: Long, nowMillis: Long): Boolean = expiresAtMillis <= nowMillis
 
-        @Synchronized fun advance(): Long = ++value
-        @Synchronized fun current(): Long = value
-        @Synchronized fun isCurrent(candidate: Long): Boolean = value == candidate
-    }
-
-    @JvmStatic fun pendingExpired(expiresAtMillis: Long, nowMillis: Long): Boolean = expiresAtMillis <= nowMillis
-
-    @JvmStatic fun sameServiceEndpoint(
-        localAddress: InetAddress?, localPort: Int,
-        discoveredAddress: InetAddress?, discoveredPort: Int,
-    ): Boolean = sameServiceEndpointOnAddresses(
-        localAddress?.let(::setOf) ?: emptySet(), localPort, discoveredAddress, discoveredPort,
-    )
-
-    @JvmStatic fun sameServiceEndpointOnAddresses(
+    fun sameServiceEndpointOnAddresses(
         localAddresses: Collection<InetAddress>?, localPort: Int,
         discoveredAddress: InetAddress?, discoveredPort: Int,
     ): Boolean = !localAddresses.isNullOrEmpty() && discoveredAddress != null && localPort > 0 &&
         localPort == discoveredPort && discoveredAddress in localAddresses
+}
 
-    @JvmStatic fun pairingStatusAt(status: String, deadline: Long, now: Long): String =
-        if ((status == "waiting" || status == "verifying") && now >= deadline) "expired" else status
+internal sealed class LinkPhase(open val socket: Socket? = null) {
+    data object Waiting : LinkPhase()
+    data object Connecting : LinkPhase()
+    class Handshake(socket: Socket) : LinkPhase(socket)
+    class Online(override val socket: Socket, val session: StateSession, val wifi: Boolean) : LinkPhase(socket)
+    class Draining(socket: Socket?) : LinkPhase(socket)
+    data object Closed : LinkPhase()
 
-    @JvmStatic fun pairingCodeVisible(status: String, deadline: Long, now: Long): Boolean =
-        status == "waiting" && now < deadline
+    fun accepts(candidate: Socket) = socket === candidate && this !is Draining
+}
 
-    @JvmStatic fun clearPairingSnapshotOnForget(
-        status: String, pairedPeerId: String?, forgottenPeerId: String, sessionActive: Boolean,
-    ): Boolean = !sessionActive && pairedPeerId == forgottenPeerId &&
-        (status == "verified" || status == "activated")
+internal data class SpaceEvidence(val predicate: Boolean, val wallMillis: Long, val lastProof: Long?) {
+    fun allows(now: Long) = spaceLease(lastProof, false, now) != null
 
-    @JvmStatic fun wifiEvidence(
-        identityVerified: Boolean, localMedium: String?, remoteMedium: String?, remoteMediumVerified: Boolean,
-    ): Boolean = rustWifiEvidence(identityVerified, localMedium, remoteMedium, remoteMediumVerified)
-
-    @JvmStatic fun selectedNetworkProof(lanScope: Boolean, lanVerified: Boolean, wifiVerified: Boolean): Boolean =
-        rustNetworkScopeAllows(!lanScope, lanVerified, wifiVerified)
-
-    @JvmStatic fun spacePredicate(requireBoth: Boolean, ble: Boolean, network: Boolean): Boolean =
-        rustSpacePredicate(requireBoth, ble, network)
-
-    @JvmStatic fun recordingChanged(wasKnown: Boolean, wasRecording: Boolean, sample: Boolean?): Boolean =
-        wasKnown != (sample != null) || wasRecording != (sample == true)
-
-    @JvmStatic fun localUpdate(
-        origin: String, revision: Long, enabled: Boolean,
-        recordingKnown: Boolean, recording: Boolean, spaceEvidence: Boolean,
-        paused: Boolean, nowSeconds: Long, key: ByteArray,
-    ): PeerState.Update = PeerState.Update.from(
-        rustLocalUpdate(
-            origin, revision.toULong(), enabled, recordingKnown, recording,
-            spaceEvidence, paused, nowSeconds, null, key,
-        ),
-    )
-
-    /** Only transport evidence and its timer advance the Rust gate. Readers see the last decision. */
-    internal class SpaceEvidence {
-        private val gate = PeerState.SpaceGate()
-        var allowed = false
-            private set
-        var predicate = false
-            private set
-        var wallMillis = 0L
-            private set
-
-        fun observe(requireBoth: Boolean, ble: Boolean, network: Boolean, nowMillis: Long): Boolean {
-            predicate = spacePredicate(requireBoth, ble, network)
-            wallMillis = nowMillis
-            allowed = gate.allows(requireBoth, ble, network, nowMillis / 1000)
-            return allowed
-        }
+    companion object {
+        fun observe(previous: SpaceEvidence?, predicate: Boolean, wallMillis: Long) =
+            SpaceEvidence(predicate, wallMillis, spaceLease(previous?.lastProof, predicate, wallMillis / 1000))
     }
 }
+
+internal fun SpaceEvidence?.activity(recording: Boolean?, now: Long) =
+    if (this?.allows(now) == true) LocalActivity.Monitoring(true, recording) else LocalActivity.Released

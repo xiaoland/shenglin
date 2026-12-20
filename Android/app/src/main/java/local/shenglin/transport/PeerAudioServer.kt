@@ -7,8 +7,9 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import local.shenglin.core.Crypto
+import org.json.JSONObject
+import uniffi.shenglin_core.AudioRequest
 import java.io.Closeable
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -22,10 +23,9 @@ import java.util.concurrent.TimeUnit
 
 internal data class AudioPeer(val id: String, val name: String, val key: ByteArray, val role: String, val directAudioPort: Int?)
 
-internal enum class AudioKind(val serviceType: String, val authenticationLabel: String, val label: Int) {
-    MICROPHONE("_shenglin-mic._tcp.", "microphone", R.string.microphone),
-    SPEAKER("_shenglin-spk._tcp.", "speaker", R.string.speaker),
-}
+internal typealias AudioKind = uniffi.shenglin_core.AudioKind
+private val AudioKind.serviceType get() = if (this == AudioKind.MICROPHONE) "_shenglin-mic._tcp." else "_shenglin-spk._tcp."
+internal val AudioKind.label get() = if (this == AudioKind.MICROPHONE) R.string.microphone else R.string.speaker
 
 internal data class AudioBinding(val peerID: String, val address: InetAddress?, val port: Int)
 
@@ -45,13 +45,12 @@ internal class PeerAudioServer(
     private val context: Context,
     private val kind: AudioKind,
     private val reportFailure: (String) -> Unit,
-    private val serve: (AudioPeer, SocketChannel) -> Unit,
+    private val serve: (AudioPeer, PeerAudioWire, AudioRequest) -> Unit,
 ) : Closeable {
     private val main = Handler(Looper.getMainLooper())
     private val nsd = context.getSystemService(NsdManager::class.java)
     private val workers = ThreadPoolExecutor(0, 8, 30, TimeUnit.SECONDS, SynchronousQueue<Runnable>())
-    private val endpoints = mutableMapOf<AudioBinding, Endpoint>()
-    private val retryAfter = mutableMapOf<AudioBinding, Long>()
+    private val endpoints = mutableMapOf<AudioBinding, Closeable>()
     private var portAddress: InetAddress? = null
     private val ports = mutableMapOf<String, Int>()
 
@@ -60,14 +59,31 @@ internal class PeerAudioServer(
         if (address != null && portAddress != address) { ports.clear(); portAddress = address }
         val desired = kind.bindings(address, peers)
         endpoints.keys.filter { it !in desired }.forEach { endpoints.remove(it)?.close() }
-        val now = SystemClock.elapsedRealtime()
-        retryAfter.entries.removeAll { it.key !in desired || it.value <= now }
-        for ((binding, peer) in desired) {
-            if (binding in endpoints || binding in retryAfter) continue
-            try { endpoints[binding] = Endpoint(binding, peer).also { it.start() } }
-            catch (error: Exception) {
-                retryAfter[binding] = SystemClock.elapsedRealtime() + 5000
-                reportFailure(context.getString(R.string.audio_service_failed, context.getString(kind.label), context.errorText(error)))
+        for ((binding, peer) in desired) if (binding !in endpoints) listen(binding, peer)
+    }
+
+    private fun listen(binding: AudioBinding, peer: AudioPeer) {
+        try { endpoints[binding] = Endpoint(binding, peer).also { it.start() } }
+        catch (error: Exception) { retry(binding, peer, context.getString(R.string.audio_service_failed, context.getString(kind.label), context.errorText(error))) }
+    }
+
+    // Revocation closes this binding whether it owns a listener or a delayed retry.
+    private fun retry(binding: AudioBinding, peer: AudioPeer, message: String) {
+        val attempt = Runnable { listen(binding, peer) }
+        endpoints[binding] = Closeable { main.removeCallbacks(attempt) }
+        main.postDelayed(attempt, 5000)
+        reportFailure(message)
+    }
+
+    private fun handle(peer: AudioPeer, channel: SocketChannel) {
+        PeerAudioWire(channel, kind).use { wire ->
+            wire.authenticate(peer.key, peer.role)
+            val request = wire.request()
+            try {
+                if (request == AudioRequest.Probe) wire.respond(JSONObject().put("available", true))
+                else serve(peer, wire, request)
+            } catch (error: Exception) {
+                if (wire.isOpen) wire.respond(JSONObject().put("error", context.errorText(error).take(120)))
             }
         }
     }
@@ -103,12 +119,12 @@ internal class PeerAudioServer(
                     nsd.registerService(NsdServiceInfo().apply { serviceName = name; serviceType = kind.serviceType; port = server.socket().localPort }, NsdManager.PROTOCOL_DNS_SD, registration)
                     registered = true
                 }
-                Thread({ accept() }, "Shenglin-${kind.authenticationLabel}-listener").start()
+                Thread({ accept() }, "Shenglin-${kind.name.lowercase()}-listener").start()
             } catch (error: Exception) { close(); throw error }
         }
         private fun fail(message: String) {
-            close(); if (endpoints[binding] === this) endpoints.remove(binding)
-            retryAfter[binding] = SystemClock.elapsedRealtime() + 5000; reportFailure(message)
+            close()
+            retry(binding, peer, message)
         }
         private fun accept() {
             try {
@@ -118,7 +134,8 @@ internal class PeerAudioServer(
                     if (closed) { channel.close(); clients.remove(channel); break }
                     try {
                         workers.execute {
-                            try { serve(peer, channel) }
+                            try { handle(peer, channel) }
+                            catch (_: Exception) { /* 未认证、断线和慢客户端只关闭自己的连接。 */ }
                             finally { clients.remove(channel); channel.close() }
                         }
                     } catch (_: RejectedExecutionException) { clients.remove(channel); channel.close() }

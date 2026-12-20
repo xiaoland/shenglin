@@ -1,6 +1,5 @@
 use crate::store::Peer;
 use anyhow::{bail, ensure, Result};
-use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use mdns_sd::{IfKind, ServiceDaemon, ServiceEvent, ServiceInfo};
 use serde_json::{json, Value};
 use shenglin_core::*;
@@ -13,32 +12,6 @@ use std::{
 pub const PAIR_SERVICE: &str = "_shenglin-pair4._tcp.local.";
 pub const STATE_SERVICE: &str = "_shenglin._tcp.local.";
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub enum AudioKind {
-    Microphone,
-    Speaker,
-}
-impl AudioKind {
-    pub fn service(self) -> &'static str {
-        match self {
-            Self::Microphone => "_shenglin-mic._tcp.local.",
-            Self::Speaker => "_shenglin-spk._tcp.local.",
-        }
-    }
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Microphone => tr!(microphone),
-            Self::Speaker => tr!(speaker),
-        }
-    }
-    fn proof(self, stage: &str) -> String {
-        let kind = match self {
-            Self::Microphone => "microphone",
-            Self::Speaker => "speaker",
-        };
-        format!("{kind}-{stage}|1")
-    }
-}
 pub fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -77,17 +50,13 @@ fn read_before(s: &mut TcpStream, mut bytes: &mut [u8], deadline: Instant) -> Re
     }
     Ok(())
 }
-pub fn send(s: &mut TcpStream, v: &Value) -> Result<()> {
-    let mut b = serde_json::to_vec(v)?;
+pub fn send_line(s: &mut TcpStream, line: String) -> Result<()> {
+    let mut b = line.into_bytes();
     ensure!(b.len() <= 1024, tr!(control_too_long));
     b.push(10);
     s.write_all(&b)?;
     Ok(())
 }
-pub fn receive(s: &mut TcpStream) -> Result<Value> {
-    Ok(serde_json::from_str(&line(s, 1024)?)?)
-}
-
 pub fn with_daemon<T>(
     ip: Ipv4Addr,
     operation: impl FnOnce(&ServiceDaemon) -> Result<T>,
@@ -251,46 +220,22 @@ pub fn pair_client(ip: Ipv4Addr, addr: SocketAddr, name: &str, code: &str) -> Re
 
 pub struct AudioWire {
     pub stream: TcpStream,
-    tx: Vec<u8>,
-    rx: Vec<u8>,
-    sent: u64,
-    received: u64,
+    session: AudioSession,
 }
 impl AudioWire {
     pub fn accept(mut stream: TcpStream, p: &Peer, kind: AudioKind) -> Result<Self> {
         setup(&stream)?;
-        let server = random_bytes(32)?;
-        send(
-            &mut stream,
-            &json!({"version":1,"nonce":B64.encode(&server)}),
-        )?;
-        let open = receive(&mut stream)?;
-        let client = B64.decode(open["nonce"].as_str().unwrap_or(""))?;
-        let rx = audio_session_key(
+        let session = AudioSession::server(
+            SessionService::Audio { kind },
             p.key.clone(),
-            server.clone(),
-            client.clone(),
-            p.remote_role().into(),
+            p.role.clone(),
         )?;
-        let tx = audio_session_key(p.key.clone(), server, client, p.role.clone())?;
-        ensure!(
-            authentication_matches(
-                open["proof"].as_str().unwrap_or("").into(),
-                authentication_sign(kind.proof("open"), rx.clone())
-            ),
-            tr!(audio_authentication, kind.label())
-        );
-        send(
-            &mut stream,
-            &json!({"proof":authentication_sign(kind.proof("ready"),tx.clone())}),
-        )?;
-        Ok(Self {
-            stream,
-            tx,
-            rx,
-            sent: 0,
-            received: 0,
-        })
+        send_line(&mut stream, session.first_line())?;
+        let reply = session
+            .finish(line(&mut stream, 1024)?)?
+            .ok_or_else(|| anyhow::anyhow!(tr!(incomplete_authentication)))?;
+        send_line(&mut stream, reply)?;
+        Ok(Self { stream, session })
     }
     pub fn read(&mut self) -> Result<Vec<u8>> {
         let deadline = Instant::now() + Duration::from_secs(3);
@@ -303,16 +248,10 @@ impl AudioWire {
         );
         let mut data = vec![0; n];
         read_before(&mut self.stream, &mut data, deadline)?;
-        let plain = audio_open(self.rx.clone(), self.received, data)?;
-        self.received += 1;
-        Ok(plain)
+        Ok(self.session.open(data)?)
     }
     pub fn write(&mut self, plain: Vec<u8>) -> Result<()> {
-        let cipher = audio_seal(self.tx.clone(), self.sent, plain)?;
-        self.stream
-            .write_all(&(cipher.len() as u32).to_be_bytes())?;
-        self.stream.write_all(&cipher)?;
-        self.sent += 1;
+        self.stream.write_all(&self.session.seal(plain)?)?;
         Ok(())
     }
     pub fn json(&mut self, v: Value) -> Result<()> {
@@ -325,6 +264,7 @@ impl AudioWire {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::{engine::general_purpose::STANDARD as B64, Engine};
     use std::thread;
 
     #[test]
@@ -349,13 +289,13 @@ mod tests {
         });
         let mut client = connect_from("127.0.0.1".parse().unwrap(), address).unwrap();
         setup(&client).unwrap();
-        let hello = receive(&mut client).unwrap();
+        let hello: Value = serde_json::from_str(&line(&mut client, 1024).unwrap()).unwrap();
         let server = B64.decode(hello["nonce"].as_str().unwrap()).unwrap();
         let nonce = vec![2; 32];
         let wrong =
             audio_session_key(vec![9; 32], server, nonce.clone(), "initiator".into()).unwrap();
-        send(&mut client,&json!({"nonce":B64.encode(nonce),"proof":authentication_sign("microphone-open|1".into(),wrong)})).unwrap();
-        assert!(receive(&mut client).is_err());
+        send_line(&mut client,json!({"nonce":B64.encode(nonce),"proof":authentication_sign("microphone-open|1".into(),wrong)}).to_string()).unwrap();
+        assert!(line(&mut client, 1024).is_err());
         worker.join().unwrap();
     }
 

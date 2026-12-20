@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""Run Mac promotion, recovery and revocation against an in-memory Keychain with failed writes."""
+"""Exercise both Apple stores with in-memory Keychain failures and legacy records."""
 from pathlib import Path
 import subprocess
 import tempfile
 
 root = Path(__file__).resolve().parents[1]
-store = (root / "Mac/Keychain.swift").read_text()
+store = (root / "Shared/PairingStore.swift").read_text()
 types = (root / "Shared/PairingProtocol.swift").read_text()
-peer_types = types[types.index("public enum PeerName {"):types.index("public struct PeerNameClaim:")]
+peer_types = types[types.index("public enum PeerName {"):types.index("public typealias PeerNameClaim")]
 # Replace only the Security adapter, exercising the production account names and record encodings.
 start = store.index("    private static func query(")
-end = store.index("    private static func storedPendingPairing(", start)
+end = store.rindex("}")
 store = store[:start] + """
     static var values = [String: Data]()
     static var failedWrite: String?
@@ -26,6 +26,8 @@ store = store[:start] + """
 """ + store[end:]
 
 probe = r'''
+func audioFailure(_ message: String) -> Error { PairingError.invalidMessage }
+enum PeerAudioKind { case microphone, speaker }
 enum PairingError: Error { case invalidMessage, expired }
 enum TestError: Error { case write }
 func check(_ result: Bool, _ message: String) { precondition(result, message) }
@@ -39,59 +41,81 @@ let other = try PairedPeer(key: Data(repeating: 2, count: 32), name: "Other", pl
                            localRole: .responder, transport: .wifiDirect)
 let legacy = Data(repeating: 3, count: 32)
 let peripheral = UUID()
-_ = try MacCredentials.stagePairing(legacy, name: "iPad", peripheralID: peripheral)
-try MacCredentials.stageMacPeer(wifi)
-try MacCredentials.stageMacPeer(other)
-MacCredentials.failedWrite = "pairedPeersV3"
-try expectWriteFailure { try MacCredentials.promoteMacPeer(wifi.key) }
-try check(MacCredentials.peers().isEmpty, "failed commit must not create a saved peer")
-try check(MacCredentials.pendingMacPeers().count == 2, "failed commit must be retryable")
-MacCredentials.failedWrite = "pendingMacPeersV3"
-try MacCredentials.promoteMacPeer(wifi.key)
-try check(MacCredentials.pendingMacPeers().map(\.key) == [other.key], "stale cleanup cannot hide other peers")
+_ = try PairingStore.stage(legacy, name: "iPad", peripheralID: peripheral)
+try PairingStore.stageWiFi(wifi)
+try PairingStore.stageWiFi(other)
+PairingStore.failedWrite = "pairedPeersV3"
+try expectWriteFailure { try PairingStore.promoteWiFi(wifi.key) }
+try check(PairingStore.peers().isEmpty, "failed commit must not create a saved peer")
+try check(PairingStore.pendingWiFi().count == 2, "failed commit must be retryable")
+PairingStore.failedWrite = "pendingMacPeersV3"
+try PairingStore.promoteWiFi(wifi.key)
+try check(PairingStore.pendingWiFi().map(\.key) == [other.key], "stale cleanup cannot hide other peers")
 let address = try DirectAudioAddress(host: "studio.example.net")
-try MacCredentials.setAudioAddress(address, for: wifi.key)
-try MacCredentials.updatePeerName(wifi.key, name: "Renamed")
-try check(MacCredentials.peers().first?.audioAddress == address, "renaming must preserve the audio address")
-try MacCredentials.promoteMacPeer(wifi.key)
-try check(MacCredentials.peers().first?.name == "Renamed", "duplicate promotion must keep saved metadata")
-try expectWriteFailure { try MacCredentials.removePeer(wifi.key) }
-try check(MacCredentials.peers().map(\.key) == [wifi.key], "failed revocation must preserve the saved key")
-MacCredentials.failedWrite = nil
-try MacCredentials.setAudioAddress(nil, for: wifi.key)
-try check(MacCredentials.peers().first?.audioAddress == nil, "clearing the address must keep the peer")
-try MacCredentials.removePeer(wifi.key)
-try check(MacCredentials.peers().isEmpty && MacCredentials.pendingMacPeers().map(\.key) == [other.key],
+try PairingStore.setAudioAddress(address, for: wifi.key)
+try PairingStore.updateName(wifi.key, name: "Renamed")
+try check(PairingStore.peers().first?.audioAddress == address, "renaming must preserve the audio address")
+try PairingStore.promoteWiFi(wifi.key)
+try check(PairingStore.peers().first?.name == "Renamed", "duplicate promotion must keep saved metadata")
+try expectWriteFailure { try PairingStore.removePeer(wifi.key) }
+try check(PairingStore.peers().map(\.key) == [wifi.key], "failed revocation must preserve the saved key")
+PairingStore.failedWrite = nil
+try PairingStore.setAudioAddress(nil, for: wifi.key)
+try check(PairingStore.peers().first?.audioAddress == nil, "clearing the address must keep the peer")
+try PairingStore.removePeer(wifi.key)
+try check(PairingStore.peers().isEmpty && PairingStore.pendingWiFi().map(\.key) == [other.key],
           "revocation must not revive the target or clear another Wi-Fi pairing")
-try check(MacCredentials.pendingPairing(excluding: MacCredentials.peers())?.key == legacy,
+try check(PairingStore.pending(excluding: PairingStore.peers())?.key == legacy,
           "removing a Wi-Fi peer must preserve another iPad pairing")
-MacCredentials.failedWrite = "pendingPeerV3"
-try MacCredentials.promotePairing(legacy, name: "iPad", peripheralID: peripheral)
-try check(MacCredentials.peers().map(\.key) == [legacy], "iPad promotion commits before cleanup")
+PairingStore.failedWrite = "pendingPeerV3"
+try PairingStore.promotePending(legacy, name: "iPad", peripheralID: peripheral)
+try check(PairingStore.peers().map(\.key) == [legacy], "iPad promotion commits before cleanup")
 let learned = DeviceRoute(host: "192.0.2.10", port: 42469, audioPort: 42470)!
-try MacCredentials.rememberRoute(learned, for: legacy)
-try check(MacCredentials.peers().first?.effectiveAudioAddress?.host == learned.host, "use authenticated discovery")
-try MacCredentials.setAudioAddress(address, for: legacy)
-try check(MacCredentials.peers().first?.effectiveAudioAddress == address, "manual port mapping takes precedence")
-try MacCredentials.setAudioAddress(nil, for: legacy)
-try check(MacCredentials.peers().first?.discoveredRoute == learned, "restore discovery after removing manual address")
-try check(MacCredentials.pendingPairing(excluding: MacCredentials.peers()) == nil,
+try PairingStore.rememberRoute(learned, for: legacy)
+try check(PairingStore.peers().first?.effectiveAudioAddress?.host == learned.host, "use authenticated discovery")
+try PairingStore.setAudioAddress(address, for: legacy)
+try check(PairingStore.peers().first?.effectiveAudioAddress == address, "manual port mapping takes precedence")
+try PairingStore.setAudioAddress(nil, for: legacy)
+try check(PairingStore.peers().first?.discoveredRoute == learned, "restore discovery after removing manual address")
+try check(PairingStore.pending(excluding: PairingStore.peers()) == nil,
           "startup must not restore a promoted iPad as pending")
-try expectWriteFailure { try MacCredentials.removePeer(legacy) }
-try check(MacCredentials.peers().map(\.key) == [legacy], "failed iPad cleanup must preserve the saved key")
-MacCredentials.failedWrite = nil
-try MacCredentials.removePeer(legacy)
-try MacCredentials.rememberRoute(learned, for: legacy)
-try check(MacCredentials.peers().isEmpty, "late callbacks cannot restore a removed route")
-try check(MacCredentials.pendingPairing(excluding: MacCredentials.peers()) == nil &&
-          MacCredentials.pendingMacPeers().map(\.key) == [other.key], "iPad revocation must survive reload")
+try expectWriteFailure { try PairingStore.removePeer(legacy) }
+try check(PairingStore.peers().map(\.key) == [legacy], "failed iPad cleanup must preserve the saved key")
+PairingStore.failedWrite = nil
+try PairingStore.removePeer(legacy)
+try PairingStore.rememberRoute(learned, for: legacy)
+try check(PairingStore.peers().isEmpty, "late callbacks cannot restore a removed route")
+try check(PairingStore.pending(excluding: PairingStore.peers()) == nil &&
+          PairingStore.pendingWiFi().map(\.key) == [other.key], "iPad revocation must survive reload")
 print("Mac 配对存储通过：提交、清理失败、重试、恢复和单设备撤销。")
 '''
 
 with tempfile.TemporaryDirectory(prefix="shenglin-mac-pairing-") as temporary:
     path = Path(temporary)
     source = path / "main.swift"
-    source.write_text(store + peer_types + probe)
-    executable = path / "check"
-    subprocess.run(["swiftc", root / 'Shared/Localization.swift', "-j1", str(source), "-o", str(executable)], check=True)
-    subprocess.run([str(executable)], check=True)
+    ipad = r'''
+let mac = Data(repeating: 4, count: 32)
+let old: [String: Any] = ["key": mac.base64EncodedString(), "name": "Old Mac",
+                          "expiresAt": Date().addingTimeInterval(90).timeIntervalSinceReferenceDate]
+PairingStore.values["ShenglinPendingPeerV3"] = try JSONSerialization.data(withJSONObject: old)
+let saved = try PairingStore.promotePending(mac)
+check(saved.first?.platform == .mac && saved.first?.localRole == .responder, "legacy iPad pairing")
+check(PairingStore.values["ShenglinPairedPeersV3"] != nil, "iPad account")
+_ = try PairingStore.setShared(.speaker, key: mac, shared: true)
+try PairingStore.stageWiFi(wifi)
+try PairingStore.promoteWiFi(wifi.key)
+do {
+    _ = try PairingStore.setShared(.speaker, key: wifi.key, shared: true)
+    preconditionFailure("Android cannot request Mac speaker access")
+} catch PairingError.invalidMessage {}
+_ = try PairingStore.setShared(.microphone, key: wifi.key, shared: true)
+let remaining = try PairingStore.removePeer(wifi.key)
+check(remaining.count == 1 && remaining[0].speakerShared == true, "unrelated grants must survive removal")
+print("iPad 配对存储通过：旧记录、逐设备授权和单设备撤销。")
+'''
+    for platform, checks in [("macOS", probe), ("iOS", probe.split("let other =")[0] + ipad)]:
+        variant = store.replace("#if os(macOS)", "#if false").replace("#if !os(macOS)", "#if true") if platform == "iOS" else store
+        source.write_text(variant + peer_types + checks)
+        executable = path / "check"
+        subprocess.run(["swiftc", "-j1", root / "Shared/Localization.swift", str(source), "-o", str(executable)], check=True)
+        subprocess.run([str(executable)], check=True)

@@ -2,7 +2,7 @@ plugins { id 'org.jetbrains.kotlin.jvm' }
 kotlin { jvmToolchain(17) }
 sourceSets {
     main {
-        kotlin.srcDirs '../app/src/main/java/local/shenglin/core', '../../local/rust-bindings/kotlin'
+        kotlin.srcDirs '../app/src/main/java/local/shenglin/core', '../app/src/test/java/local/shenglin/core', '../../local/rust-bindings/kotlin'
         java.srcDirs '../app/src/test/java/local/shenglin/core'
     }
 }

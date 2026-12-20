@@ -57,29 +57,29 @@ final class DirectAudioTests: XCTestCase {
 
     func testMicrophoneListAndStreamWithoutBonjour() throws {
         try exchange(kind: .microphone) { wire in
-            let request = try JSONDecoder().decode([String:String].self, from: wire.response())
+            let request = try wire.response([String:String].self)
             XCTAssertEqual(request["operation"], "list")
-            try wire.respond(["sources": [["id": "ipad.builtin", "name": "iPad", "sampleRate": 48000, "channels": 1]]])
+            try wire.respond(["sources": [PeerMicrophone(id: "ipad.builtin", name: "iPad", sampleRate: 48000, channels: 1)]])
         } client: { peer in
             XCTAssertEqual(try MicrophoneProtocol.sources(peer: peer).first?.id, "ipad.builtin")
         }
         let samples = Data([2]) + Data(repeating: 23, count: 3840)
         try exchange(kind: .microphone) { wire in
-            let request = try JSONDecoder().decode([String:String].self, from: wire.response())
+            let request = try wire.response([String:String].self)
             XCTAssertEqual(request, ["operation": "stream", "sourceID": "ipad.builtin"])
             try wire.send(samples)
         } client: { peer in
             let wire = PeerAudioConnection()
             defer { wire.cancel() }
             try wire.connect(peer: peer)
-            try wire.request(["operation": "stream", "sourceID": "ipad.builtin"])
+            try wire.request(.stream(source: "ipad.builtin"))
             XCTAssertEqual(try wire.next(), samples)
         }
     }
 
     func testSpeakerProbeAndRejectedKey() throws {
         try exchange(kind: .speaker) { wire in
-            let request = try JSONDecoder().decode([String:String].self, from: wire.response())
+            let request = try wire.response([String:String].self)
             XCTAssertEqual(request, ["operation": "probe"])
             try wire.respond(["available": true])
         } client: { peer in
@@ -93,9 +93,9 @@ final class DirectAudioTests: XCTestCase {
     func testSpeakerProbeOffersOnlyAuthenticatedReturnTickets() throws {
         let tickets = [SpeakerInvitation(port: 51333), SpeakerInvitation(port: 51333)]
         try exchange(kind: .speaker) { wire in
-            let request = try JSONDecoder().decode([String: String].self, from: wire.response())
-            XCTAssertEqual(request["operation"], "probe")
-            XCTAssertEqual(SpeakerInvitation.slots.compactMap { SpeakerInvitation(request: request, slot: $0) }, tickets)
+            let request = try wire.readRequest()
+            XCTAssertEqual(request.operation, .probe)
+            XCTAssertEqual(SpeakerInvitation.slots.compactMap { SpeakerInvitation(request: request.fields, slot: $0) }, tickets)
             try wire.respond(["available": true, "volume": true])
         } client: { peer in
             XCTAssertTrue(try PeerAudioConnection(kind: .speaker).probe(peer: peer, invitations: tickets).volume)
@@ -104,7 +104,7 @@ final class DirectAudioTests: XCTestCase {
 
     func testIPv6AndDirectPermission() throws {
         try exchange(kind: .microphone, host: "[::1]") { wire in
-            let request = try JSONDecoder().decode([String:String].self, from: wire.response())
+            let request = try wire.response([String:String].self)
             XCTAssertEqual(request["operation"], "probe")
             try wire.respond(["available": true])
         } client: { peer in
@@ -183,18 +183,26 @@ final class DirectAudioTests: XCTestCase {
         let initial = try XCTUnwrap(SpeakerLevel(0.125))
         let edited = try XCTUnwrap(SpeakerLevel(0.1875))
         try exchange(kind: .speaker) { wire in
+            let request = try wire.readRequest()
+            XCTAssertEqual(request.operation, .play)
+            XCTAssertEqual(request.fields["volume"], "1")
+            try wire.respond(SpeakerProtocol.Ready(level: initial))
             for batch in 1...6 {
                 if batch == 4 { XCTAssertEqual(try SpeakerProtocol.volumeCommand(from: wire.next()), edited) }
-                for _ in 0..<4 { _ = try SpeakerProtocol.pcm(from: wire.next()) }
+                for _ in 0..<4 { _ = try PeerAudioKind.speaker.pcm(from: wire.next()) }
                 if batch < 4 { try wire.send(SpeakerProtocol.receipt(level: initial)) }
             }
             try wire.send(SpeakerProtocol.receipt(level: edited))
-            for _ in 0..<4 { _ = try SpeakerProtocol.pcm(from: wire.next()) }
+            for _ in 0..<4 { _ = try PeerAudioKind.speaker.pcm(from: wire.next()) }
             try wire.respond(["error": "结束"])
         } client: { peer in
             let wire = PeerAudioConnection(kind: .speaker)
             defer { wire.cancel() }
             try wire.connect(peer: peer)
+            try wire.request(.play, volume: true)
+            let ready = try wire.response(SpeakerProtocol.Ready.self)
+            XCTAssertTrue(ready.ready)
+            XCTAssertEqual(ready.volume, initial.value)
             var hardware: SpeakerVolumeSync.Controls?
             let sync = SpeakerVolumeSync(initial: initial, read: { hardware }, write: { hardware = $0; return hardware })
             let buffer = AudioPacketBuffer(packetBytes: SpeakerProtocol.packetBytes)
@@ -208,7 +216,7 @@ final class DirectAudioTests: XCTestCase {
     func testSpeakerCanSendBeyondOneRoundTripWithDelayedReceipts() throws {
         try exchange(kind: .speaker) { wire in
             for _ in 0..<12 {
-                let pcm = try SpeakerProtocol.pcm(from: wire.next())
+                let pcm = try PeerAudioKind.speaker.pcm(from: wire.next())
                 XCTAssertEqual(pcm.count, SpeakerProtocol.packetBytes)
             }
             try wire.send(SpeakerProtocol.acknowledgement)

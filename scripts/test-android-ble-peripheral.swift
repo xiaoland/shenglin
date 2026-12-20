@@ -9,7 +9,7 @@ import Network
     private let ackID = CBUUID(string: BLEIdentifiers.stateAck)
     private let stateID = CBUUID(string: BLEIdentifiers.peerState)
     private let peerAckID = CBUUID(string: BLEIdentifiers.peerAckWrite)
-    private var pairing: WiFiPairServer?
+    private var pairing: WiFiPairing?
     private var link: WiFiPeer?
     private var diagnosticBrowser: NWBrowser?
     private var manager: CBPeripheralManager?
@@ -32,11 +32,11 @@ import Network
     }
 
     func start() throws {
-        pairing = try WiFiPairServer(localName: "声邻蓝牙外设探针", platform: .ipad,
+        let session = WiFiPairing(localName: "声邻蓝牙外设探针", platform: .ipad,
             onStatus: { [weak self] in self?.event(["status": $0.text]) },
             onComplete: { [weak self] in self?.paired($0) })
-        try pairing!.start()
-        event(["code": pairing!.code, "name": "声邻蓝牙外设探针", "platform": "ipad"])
+        pairing = session
+        event(["code": try session.offer(), "name": "声邻蓝牙外设探针", "platform": "ipad"])
         timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.publish() }
         }
@@ -65,8 +65,8 @@ import Network
         }
         diagnosticBrowser = browser
         browser.start(queue: .main)
-        link = WiFiPeer(localOrigin: peer.localRole.rawValue, remoteOrigin: peer.localRole.remote.rawValue,
-            listens: peer.localRole == .initiator, key: peer.key, localUpdate: { [unowned self] in localUpdate() },
+        link = WiFiPeer(role: peer.localRole, listens: peer.localRole == .initiator,
+            key: peer.key, localUpdate: { [unowned self] in localUpdate() },
             localName: { "声邻蓝牙外设探针" }, receiveName: { [weak self] _ in self?.event(["nameVerified": true]) },
             receiveUpdate: { [weak self] update in
                 self?.event(["transport": "lan", "receivedQuiet": update.quiet, "revision": update.revision])
@@ -118,7 +118,7 @@ import Network
             else if request.characteristic.uuid == stateID, authenticated.contains(id) {
                 let update = localUpdate()
                 pending[id, default: [:]][update.revision] = update
-                data = (try? JSONEncoder().encode(update)) ?? Data()
+                data = update.wire
             } else { peripheral.respond(to: request, withResult: .readNotPermitted); return }
             snapshots[id, default: [:]][request.characteristic.uuid] = data
         } else if let snapshot = snapshots[id]?[request.characteristic.uuid] { data = snapshot }
@@ -137,20 +137,20 @@ import Network
         }
         let id = request.central.identifier
         if request.characteristic.uuid == writeID,
-           let update = try? JSONDecoder().decode(PeerQuietUpdate.self, from: data),
+           let update = try? PeerQuietUpdate(wire: data),
            update.valid(key: peer.key, expectedOrigin: peer.localRole.remote.rawValue, now: Int64(Date().timeIntervalSince1970)) {
             if authenticated.insert(id).inserted { event(["bleAuthenticated": true]) }
             event(["transport": "ble", "receivedQuiet": update.quiet, "revision": update.revision])
             let ack = PeerStateAck(origin: peer.localRole.rawValue, revision: update.revision, quiet: update.quiet,
                                    result: "alreadyRestored", key: peer.key)
-            let encoded = try! JSONEncoder().encode(ack)
+            let encoded = ack.wire
             lastAck[id] = encoded
             peripheral.respond(to: request, withResult: .success)
             if let characteristic = ackCharacteristic, encoded.count <= request.central.maximumUpdateValueLength {
                 peripheral.updateValue(encoded, for: characteristic, onSubscribedCentrals: [request.central])
             }
         } else if request.characteristic.uuid == peerAckID,
-                  let ack = try? JSONDecoder().decode(PeerStateAck.self, from: data),
+                  let ack = try? PeerStateAck(wire: data),
                   ack.valid(key: peer.key, expectedOrigin: peer.localRole.remote.rawValue),
                   let expected = pending[id]?[ack.revision], expected.validUntil > Int64(Date().timeIntervalSince1970), ack.quiet == expected.quiet {
             event(["transport": "ble", "ack": ack.result, "quiet": ack.quiet, "revision": ack.revision])
@@ -183,7 +183,8 @@ import Network
         guard let manager, let characteristic = stateCharacteristic else { return }
         for central in characteristic.subscribedCentrals ?? [] where authenticated.contains(central.identifier) {
             let update = localUpdate()
-            guard let data = try? JSONEncoder().encode(update), data.count <= central.maximumUpdateValueLength else { continue }
+            let data = update.wire
+            guard data.count <= central.maximumUpdateValueLength else { continue }
             pending[central.identifier, default: [:]][update.revision] = update
             manager.updateValue(data, for: characteristic, onSubscribedCentrals: [central])
         }
