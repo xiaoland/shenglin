@@ -34,11 +34,11 @@ enum DirectStatus: Equatable {
 @MainActor final class DirectCoordination {
     static func source(_ id: String) -> String { "direct." + id }
 
-    private static let service = "_shenglin-link._tcp"
+    private static let service = PeerBrowser("_shenglin-link._tcp", scope: .direct)
     private var peer: PairedPeer
     private let hosts: [String]
     private let routeChanged: (DeviceRoute) -> Void
-    private var discovery: PeerDiscovery?
+    private var discovery: PeerService?
     private var services = [NWEndpoint]()
     private var previous: NWEndpoint?
     private var connectedEndpoint: NWEndpoint?
@@ -97,20 +97,16 @@ enum DirectStatus: Equatable {
         guard discovery == nil else { return }
         let name = MicrophoneProtocol.peerID(peer)
         if peer.platform == .ipad {
-            discovery = PeerDiscovery(.browse(.bonjour(type: Self.service, domain: nil)) { [weak self] results in
-                self?.services = results.compactMap { result in
-                    guard case .service(name, _, _, _) = result.endpoint else { return nil }
-                    return result.endpoint
-                }
+            discovery = .browsing(Self.service.watch(name) { [weak self] endpoints in
+                self?.services = endpoints
                 self?.connectNext()
-            }, using: .tcp).startOrRetry()
-            connectNext()
+            })
         } else if peer.platform == .mac, let raw = peer.directControlPort, raw > 0,
                   let port = NWEndpoint.Port(rawValue: raw) {
-            discovery = PeerDiscovery(.listen(.init(name: name, type: Self.service), on: port) { [weak self] candidate in
+            discovery = .listening(PeerListener(.init(name: name, type: Self.service.type), on: port, accept: { [weak self] candidate in
                 guard let self, self.wire == nil else { candidate.cancel(); return }
                 self.attach(.accepted(candidate))
-            }, using: .tcp).startOrRetry()
+            }, using: .tcp).startOrRetry())
         }
     }
 
@@ -207,11 +203,7 @@ enum DirectStatus: Equatable {
     private func ended(_ channel: PeerAudioConnection) {
         guard wire === channel else { return }
         disconnect()
-        if peer.platform == .ipad, let discovery {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self, weak discovery] in
-                if discovery != nil { self?.connectNext() }
-            }
-        }
+        discovery?.retry(after: 5) { [weak self] in self?.connectNext() }
     }
 
     private func disconnect() {

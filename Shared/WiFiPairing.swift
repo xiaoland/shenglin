@@ -46,9 +46,12 @@ public enum PairingPhase: Equatable {
 }
 
 @MainActor public final class WiFiPairing {
+    private static let service = PeerBrowser(wifiPairService, scope: .pairing {
+        isLocalPairAdvertisement($0, localID: localPairAdvertisementID)
+    })
     private enum Mode {
-        case offering(PeerDiscovery, code: String)
-        case browsing(PeerDiscovery)
+        case offering(PeerListener, code: String)
+        case browsing(PeerBrowser.Watch)
     }
     private enum Handshake {
         case waiting
@@ -86,7 +89,7 @@ public enum PairingPhase: Equatable {
         let service = NWListener.Service(
             name: PeerName.display(localName, fallback: platform.displayName), type: wifiPairService,
             txtRecord: NWTXTRecord(["instance": localPairAdvertisementID]))
-        let listener = try PeerDiscovery(.listen(service, on: .any) { [weak self] connection in
+        let listener = try PeerListener(service, on: .any, accept: { [weak self] connection in
             guard let self, self.socket == nil else { connection.cancel(); return }
             self.attach(connection)
         }, using: .shenglinLAN) { [weak self] issue in
@@ -100,18 +103,14 @@ public enum PairingPhase: Equatable {
 
     public func browse() {
         guard timer == nil else { return }
-        let descriptor = NWBrowser.Descriptor.bonjourWithTXTRecord(type: wifiPairService, domain: nil)
-        let browser = PeerDiscovery(.browse(descriptor) { [weak self] results in
-            guard let self else { return }
-            self.endpoints.removeAll()
-            for result in results where !isLocalPairAdvertisement(result.metadata, localID: localPairAdvertisementID) {
-                if let service = result.lanServices.first { self.endpoints[service.name] = service.endpoint }
-            }
-            if self.socket == nil { self.showDevices() }
-        }, using: .shenglinLAN) { [weak self] issue in
+        let browser = Self.service.watch(issue: { [weak self] issue in
             self?.onStatus(.message(issue.map { L("Device discovery failed: %@", $0) }
                 ?? L("Looking for nearby devices to pair")))
-        }.startOrRetry()
+        }) { [weak self] services in
+            guard let self else { return }
+            self.endpoints = services
+            if case .browsing = self.mode, self.socket == nil { self.showDevices() }
+        }
         start(.browsing(browser))
         showDevices()
     }

@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Network
 #if canImport(ShenglinRust)
@@ -57,7 +58,8 @@ private enum NetworkMedium: String {
         data.append(10)
         connection.send(content: data, completion: .contentProcessed { [weak self] error in
             Task { @MainActor [weak self] in
-                if error != nil { self?.close() }
+                guard let self, !self.closed else { return }
+                if error != nil { self.close() }
                 else { onComplete?() }
             }
         })
@@ -88,45 +90,147 @@ private enum NetworkMedium: String {
     }
 }
 
-/// Retain for the lifetime of a service. Retry failed discovery independently
-/// of the authenticated sockets that outlive it.
-@MainActor public final class PeerDiscovery {
-    public static func browseLAN(_ type: String, issue: @escaping (String?) -> Void = { _ in },
-                                 update: @escaping ([(name: String, endpoint: NWEndpoint)]) -> Void) -> PeerDiscovery {
-        PeerDiscovery(.browse(.bonjour(type: type, domain: nil)) { results in
-            update(results.flatMap(\.lanServices))
-        }, using: .shenglinLAN, issue: issue).startOrRetry()
+/// Subscribers own the search. The last subscriber leaving cancels browsing and retries.
+@MainActor public final class PeerBrowser {
+    enum Scope {
+        case lan, direct, pairing(exclude: (NWBrowser.Result.Metadata) -> Bool)
+    }
+    typealias Services = [String: [NWEndpoint]]
+    let type: String
+    private let scope: Scope
+    private weak var active: Search?
+
+    public convenience init(_ type: String) { self.init(type, scope: .lan) }
+
+    init(_ type: String, scope: Scope) {
+        self.type = type
+        self.scope = scope
     }
 
-    enum Mode {
-        case listen(NWListener.Service?, on: NWEndpoint.Port, accept: (NWConnection) -> Void)
-        case browse(NWBrowser.Descriptor, update: (Set<NWBrowser.Result>) -> Void)
+    public func watch(issue: @escaping (String?) -> Void = { _ in },
+                      update: @escaping ([String: NWEndpoint]) -> Void) -> Watch {
+        observe(issue, select: { $0.compactMapValues(\.first) }, update: update)
     }
 
-    private let mode: Mode
-    private let parameters: () -> NWParameters
-    private let retryDelay: TimeInterval
-    private let issue: (String?) -> Void
-    private enum Source {
-        case listener(NWListener), browser(NWBrowser)
-        func cancel() {
-            switch self {
-            case .listener(let listener): listener.cancel()
-            case .browser(let browser): browser.cancel()
-            }
+    func watch(_ name: String, issue: @escaping (String?) -> Void = { _ in },
+               update: @escaping ([NWEndpoint]) -> Void) -> Watch {
+        observe(issue, select: { $0[name] ?? [] }, update: update)
+    }
+
+    private func observe<Value: Equatable>(_ issue: @escaping (String?) -> Void,
+                                           select: @escaping (Services) -> Value, update: @escaping (Value) -> Void) -> Watch {
+        let search = active ?? Search(self)
+        active = search
+        return Watch(search, results: search.$services.map(select).removeDuplicates().sink(receiveValue: update),
+                     status: search.$issue.removeDuplicates().sink(receiveValue: issue))
+    }
+
+    public final class Watch {
+        let search: Search
+        private let results, status: AnyCancellable
+
+        fileprivate init(_ search: Search, results: AnyCancellable, status: AnyCancellable) {
+            self.search = search
+            self.results = results
+            self.status = status
         }
     }
-    private var source: Source?
 
-    init(_ mode: Mode, using parameters: @escaping @autoclosure () -> NWParameters,
+    @MainActor final class Search {
+        @Published private(set) var services = Services()
+        @Published private(set) var issue: String?
+        private let service: PeerBrowser
+        private var browser: NWBrowser?
+
+        init(_ service: PeerBrowser) {
+            self.service = service
+            start()
+        }
+
+        deinit { browser?.cancel() }
+
+        private func start() {
+            let type = service.type
+            let source: NWBrowser
+            switch service.scope {
+            case .direct: source = NWBrowser(for: .bonjour(type: type, domain: nil), using: .tcp)
+            case .lan: source = NWBrowser(for: .bonjour(type: type, domain: nil), using: .shenglinLAN)
+            case .pairing: source = NWBrowser(for: .bonjourWithTXTRecord(type: type, domain: nil), using: .shenglinLAN)
+            }
+            browser = source
+            source.browseResultsChangedHandler = { [weak self, weak source] results, _ in
+                DispatchQueue.main.async {
+                    guard let self, let source, self.browser === source else { return }
+                    var services = Services()
+                    for result in results {
+                        switch self.service.scope {
+                        case .direct:
+                            if case .service(let name, _, _, _) = result.endpoint {
+                                services[name, default: []].append(result.endpoint)
+                            }
+                        case .pairing(let exclude) where exclude(result.metadata): continue
+                        default:
+                            for (name, endpoint) in result.lanServices { services[name, default: []].append(endpoint) }
+                        }
+                    }
+                    self.services = services
+                }
+            }
+            source.stateUpdateHandler = { [weak self, weak source] state in
+                DispatchQueue.main.async {
+                    guard let self, let source, self.browser === source else { return }
+                    switch state {
+                    case .ready: self.issue = nil
+                    case .waiting(let error), .failed(let error):
+                        self.services = [:]
+                        self.issue = error.localizedDescription
+                        if case .failed = state {
+                            self.browser = nil
+                            source.cancel()
+                            DispatchQueue.main.asyncAfter(deadline: .now() + PeerTiming.renewalSeconds) { [weak self] in self?.start() }
+                        }
+                    default: break
+                    }
+                }
+            }
+            source.start(queue: .main)
+        }
+    }
+}
+
+enum PeerService {
+    case listening(PeerListener), browsing(PeerBrowser.Watch)
+
+    @MainActor func retry(after delay: TimeInterval, _ connect: @escaping () -> Void) {
+        guard case .browsing(let watch) = self else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak watch] in
+            if watch != nil { connect() }
+        }
+    }
+}
+
+@MainActor final class PeerListener {
+    private let make: () throws -> NWListener
+    private let accept: (NWConnection) -> Void
+    private let retryDelay: TimeInterval
+    private let issue: (String?) -> Void
+    private var listener: NWListener?
+    var port: NWEndpoint.Port? { listener?.port }
+
+    init(_ service: NWListener.Service?, on port: NWEndpoint.Port, accept: @escaping (NWConnection) -> Void,
+         using parameters: @escaping @autoclosure () -> NWParameters,
          retryDelay: TimeInterval = PeerTiming.renewalSeconds, issue: @escaping (String?) -> Void = { _ in }) {
-        self.mode = mode
-        self.parameters = parameters
+        make = {
+            let listener = try NWListener(using: parameters(), on: port)
+            listener.service = service
+            return listener
+        }
+        self.accept = accept
         self.retryDelay = retryDelay
         self.issue = issue
     }
 
-    deinit { source?.cancel() }
+    deinit { listener?.cancel() }
 
     @discardableResult func startOrRetry() -> Self {
         do { return try start() } catch { failed(error) }
@@ -134,64 +238,39 @@ private enum NetworkMedium: String {
     }
 
     func start() throws -> Self {
-        switch mode {
-        case .listen(let service, let port, let accept):
-            let listener = try NWListener(using: parameters(), on: port)
-            source = .listener(listener)
-            listener.service = service
-            listener.newConnectionHandler = { [weak self, weak listener] connection in
-                DispatchQueue.main.async {
-                    guard case .listener(let active) = self?.source, active === listener else { connection.cancel(); return }
-                    accept(connection)
-                }
+        let source = try make()
+        listener = source
+        source.newConnectionHandler = { [weak self, weak source] connection in
+            DispatchQueue.main.async {
+                guard let self, let source, self.listener === source else { connection.cancel(); return }
+                self.accept(connection)
             }
-            listener.stateUpdateHandler = { [weak self, weak listener] state in
-                DispatchQueue.main.async {
-                    guard let self, case .listener(let active) = self.source, active === listener else { return }
-                    switch state {
-                    case .ready: self.issue(nil)
-                    case .waiting(let error): self.issue(error.localizedDescription)
-                    case .failed(let error): self.failed(error)
-                    default: break
-                    }
-                }
-            }
-            listener.start(queue: .main)
-        case .browse(let descriptor, let update):
-            let browser = NWBrowser(for: descriptor, using: parameters())
-            source = .browser(browser)
-            browser.browseResultsChangedHandler = { [weak self, weak browser] results, _ in
-                DispatchQueue.main.async {
-                    guard case .browser(let active) = self?.source, active === browser else { return }
-                    update(results)
-                }
-            }
-            browser.stateUpdateHandler = { [weak self, weak browser] state in
-                DispatchQueue.main.async {
-                    guard let self, case .browser(let active) = self.source, active === browser else { return }
-                    switch state {
-                    case .ready: self.issue(nil)
-                    case .waiting(let error): update([]); self.issue(error.localizedDescription)
-                    case .failed(let error): update([]); self.failed(error)
-                    default: break
-                    }
-                }
-            }
-            browser.start(queue: .main)
         }
+        source.stateUpdateHandler = { [weak self, weak source] state in
+            DispatchQueue.main.async {
+                guard let self, let source, self.listener === source else { return }
+                switch state {
+                case .ready: self.issue(nil)
+                case .waiting(let error): self.issue(error.localizedDescription)
+                case .failed(let error): self.failed(error)
+                default: break
+                }
+            }
+        }
+        source.start(queue: .main)
         return self
     }
 
     private func failed(_ error: Error) {
-        source?.cancel()
-        source = nil
+        listener?.cancel()
+        listener = nil
         issue(error.localizedDescription)
         DispatchQueue.main.asyncAfter(deadline: .now() + retryDelay) { [weak self] in self?.startOrRetry() }
     }
 }
 
 @MainActor final class WiFiPeer {
-    private static let service = "_shenglin._tcp"
+    private static let service = PeerBrowser("_shenglin._tcp")
     private let role: PeerRole
     private let listens: Bool
     private let instanceName: String
@@ -205,7 +284,7 @@ private enum NetworkMedium: String {
     private var networkScope: NetworkScope
     private var localMedium: NetworkMedium?
     private let onIssue: (String?) -> Void
-    private var discovery: PeerDiscovery?
+    private var discovery: PeerService?
     private var endpoints = [NWEndpoint]()
     private var nextEndpoint = 0
     private var socket: LineSocket?
@@ -241,17 +320,17 @@ private enum NetworkMedium: String {
     func start() {
         guard discovery == nil else { return }
         if listens {
-            discovery = PeerDiscovery(.listen(.init(name: instanceName, type: Self.service), on: .any) { [weak self] candidate in
+            discovery = .listening(PeerListener(.init(name: instanceName, type: Self.service.type), on: .any, accept: { [weak self] candidate in
                 guard let self, self.socket == nil else { candidate.cancel(); return }
                 self.attach(candidate)
-            }, using: .shenglinLAN, issue: onIssue).startOrRetry()
+            }, using: .shenglinLAN, issue: onIssue).startOrRetry())
         } else {
-            discovery = .browseLAN(Self.service, issue: onIssue) { [weak self] services in
+            discovery = .browsing(Self.service.watch(instanceName, issue: onIssue) { [weak self] endpoints in
                 guard let self else { return }
-                self.endpoints = services.filter { $0.name == self.instanceName }.map(\.endpoint)
+                self.endpoints = endpoints
                 self.preferWiFiEndpoints()
                 self.connectNext()
-            }
+            })
         }
     }
 
@@ -361,11 +440,7 @@ private enum NetworkMedium: String {
             online = nil
             verifiedChanged(false)
         }
-        if !listens, let discovery {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self, weak discovery] in
-                if discovery != nil { self?.connectNext() }
-            }
-        }
+        discovery?.retry(after: 2) { [weak self] in self?.connectNext() }
     }
 
     private func handle(_ event: StateEvent, on socket: LineSocket, session: StateSession) {

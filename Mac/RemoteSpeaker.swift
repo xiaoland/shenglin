@@ -53,7 +53,7 @@ private struct SpeakerControls {
         return AudioObjectHasProperty(plugin, &address) ? plugin : nil
     }
 
-    private var browser: PeerDiscovery?
+    private var browser: PeerBrowser.Watch?
     private var paired = [String: PairedPeer]()
     private var advertised = [String: NWEndpoint]()
     private var directOnline = Set<String>()
@@ -119,8 +119,8 @@ private struct SpeakerControls {
             browser = nil
             advertised.removeAll()
         } else if browser == nil {
-            browser = .browseLAN(PeerAudioKind.speaker.service) { [weak self] services in
-                self?.advertised = Dictionary(services.map { ($0.name, $0.endpoint) }, uniquingKeysWith: { first, _ in first })
+            browser = PeerBrowser(PeerAudioKind.speaker.service).watch { [weak self] services in
+                self?.advertised = services
                 self?.poll()
             }
         }

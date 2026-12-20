@@ -14,7 +14,7 @@ import Network
     }
 
     private let kind: PeerAudioKind
-    private var listeners = [Binding: PeerDiscovery]()
+    private var listeners = [Binding: PeerListener]()
     init(_ kind: PeerAudioKind) { self.kind = kind }
 
     func update(_ peers: [String: PairedPeer],
@@ -43,7 +43,7 @@ import Network
                     service = .init(name: kind.instanceName(for: peer, role: peer.localRole), type: kind.service)
                     port = .any
                 }
-                listeners[key] = PeerDiscovery(.listen(service, on: port) { connection in
+                listeners[key] = PeerListener(service, on: port, accept: { connection in
                     accept(connection, peer, key)
                 }, using: .audio(key.port == nil ? .shenglinLAN : .tcp), retryDelay: 2) { issue in
                     if let issue { failure(issue) }

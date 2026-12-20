@@ -118,17 +118,45 @@ final class DirectCoordinationTests: XCTestCase {
         XCTFail("Timed out waiting for a network transition", file: file, line: line)
     }
 
+    @MainActor func testLateObserverSharesLiveSearchUntilLastRelease() async throws {
+        let service = PeerBrowser("_sln-test._tcp", scope: .direct)
+        let name = UUID().uuidString
+        let publisher = try NWListener(using: .tcp)
+        defer { publisher.cancel() }
+        publisher.service = .init(name: name, type: service.type)
+        publisher.newConnectionHandler = { $0.cancel() }
+        publisher.start(queue: .main)
+        var a = [NWEndpoint](), b = [NWEndpoint]()
+        var unrelated = 0
+        var other: PeerBrowser.Watch? = service.watch(UUID().uuidString) { _ in unrelated += 1 }
+        var first: PeerBrowser.Watch? = service.watch(name) { a = $0 }
+        XCTAssertTrue(other?.search === first?.search)
+        let released = { [weak search = first?.search] in search == nil }
+        try await eventually { !a.isEmpty }
+        var second: PeerBrowser.Watch? = service.watch(name) { b = $0 }
+        XCTAssertTrue(first?.search === second?.search)
+        XCTAssertEqual(a, b)
+        first = nil
+        publisher.cancel()
+        try await eventually { b.isEmpty }
+        XCTAssertFalse(a.isEmpty)
+        XCTAssertEqual(unrelated, 1, "Only the initial empty snapshot should reach an unrelated peer")
+        other = nil
+        second = nil
+        XCTAssertTrue(released())
+    }
+
     @MainActor func testBusyPortRecoveryBelongsToTheCurrentListener() async throws {
         let occupied = try listen()
         defer { occupied.cancel() }
         let port = try XCTUnwrap(occupied.port)
         var failures = 0, ready = 0
-        func attempt() -> PeerDiscovery {
-            PeerDiscovery(.listen(nil, on: port) { $0.cancel() }, using: .tcp) { error in
+        func attempt() -> PeerListener {
+            PeerListener(nil, on: port, accept: { $0.cancel() }, using: .tcp) { error in
                 if error == nil { ready += 1 } else { failures += 1 }
             }.startOrRetry()
         }
-        var old: PeerDiscovery? = attempt()
+        var old: PeerListener? = attempt()
         let discarded = { [weak old] in old == nil }
         try await eventually { failures > 0 }
         old = nil
