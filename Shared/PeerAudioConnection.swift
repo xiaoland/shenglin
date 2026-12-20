@@ -116,35 +116,46 @@ public final class SpeakerVolumeSync {
             self.level = level
             self.muted = muted
         }
-        var effective: SpeakerLevel { muted ? SpeakerLevel(value: 0)! : level }
     }
 
     private let read: () -> Controls?
     private let write: (Controls) -> Controls?
     private var baseline: Controls?
     private var lastEdit = 0
+    private var inheritedMute: Bool
+    var muted: Bool { baseline?.muted == true }
+
+    private var target: SpeakerLevel? {
+        guard let baseline else { return nil }
+        return baseline.muted && !inheritedMute ? SpeakerLevel(value: 0) : baseline.level
+    }
 
     public init(initial: SpeakerLevel, read: @escaping () -> Controls?, write: @escaping (Controls) -> Controls?) {
         self.read = read
         self.write = write
-        // The receiver owns the starting level. Never push a remembered Mac value on connect.
-        baseline = write(Controls(level: initial, muted: false))
+        // Screen Sharing may mute the device as soon as it becomes the default.
+        // Respect that local mute without turning it into a volume edit on the iPad.
+        inheritedMute = read()?.muted == true
+        baseline = write(Controls(level: initial, muted: inheritedMute))
     }
 
     func change(for batch: Int) -> SpeakerLevel? {
         guard let baseline, let current = read(), current != baseline else { return nil }
+        let previous = target
         self.baseline = current
+        if !current.muted { inheritedMute = false }
+        guard target != previous else { return nil }
         lastEdit = batch
-        return current.effective
+        return target
     }
 
     func receive(_ level: SpeakerLevel, for batch: Int) {
         // A delayed receipt cannot undo a slider edit or a key press during the read.
         guard batch >= lastEdit else { return }
         if let baseline {
-            guard baseline.effective != level, read() == baseline else { return }
+            guard target != level, read() == baseline else { return }
         }
-        baseline = write(Controls(level: level, muted: false))
+        baseline = write(Controls(level: level, muted: inheritedMute))
     }
 }
 
@@ -172,7 +183,8 @@ public enum SpeakerProtocol {
         while true {
             if let edit = volume?.change(for: batches + 1) { try wire.send(edit.frame(4)) }
             for _ in 0..<acknowledgementInterval {
-                try wire.send(Data([2]) + (try packets.read(until: Date().addingTimeInterval(0.02)) ?? silence))
+                let packet = try packets.read(until: Date().addingTimeInterval(0.02)) ?? silence
+                try wire.send(Data([2]) + (volume?.muted == true ? silence : packet))
             }
             // Keep the v1 acknowledgement cadence, with at most three unacknowledged batches (240 ms).
             batches += 1

@@ -120,7 +120,7 @@ final class DirectAudioTests: XCTestCase {
         let start = try XCTUnwrap(SpeakerLevel(0.25))
         let edit = try XCTUnwrap(SpeakerLevel(0.125))
         let zero = try XCTUnwrap(SpeakerLevel(0))
-        var hardware = Controls(level: try XCTUnwrap(SpeakerLevel(1)), muted: true)
+        var hardware = Controls(level: try XCTUnwrap(SpeakerLevel(1)), muted: false)
         let sync = SpeakerVolumeSync(initial: start, read: { hardware }, write: { hardware = $0; return hardware })
         XCTAssertEqual(hardware, Controls(level: start, muted: false))
         XCTAssertNil(sync.change(for: 1))
@@ -146,6 +146,29 @@ final class DirectAudioTests: XCTestCase {
         sync.receive(edit, for: 6)
         XCTAssertEqual(hardware, Controls(level: edit, muted: false))
         XCTAssertNil(sync.change(for: 7))
+    }
+
+    func testExistingMacMuteDoesNotSilenceOtherMediaOnTheReceiver() throws {
+        typealias Controls = SpeakerVolumeSync.Controls
+        let start = try XCTUnwrap(SpeakerLevel(0.125))
+        let edit = try XCTUnwrap(SpeakerLevel(0.1875))
+        var hardware = Controls(level: edit, muted: true)
+        let sync = SpeakerVolumeSync(initial: start, read: { hardware }, write: { hardware = $0; return hardware })
+        XCTAssertTrue(sync.muted)
+        XCTAssertEqual(hardware, Controls(level: start, muted: true))
+        XCTAssertNil(sync.change(for: 1))
+        hardware = Controls(level: edit, muted: true)
+        XCTAssertEqual(sync.change(for: 2), edit)
+        sync.receive(start, for: 2)
+        XCTAssertEqual(hardware, Controls(level: start, muted: true))
+        hardware = Controls(level: start, muted: false)
+        XCTAssertNil(sync.change(for: 3))
+        XCTAssertFalse(sync.muted)
+        hardware = Controls(level: start, muted: true)
+        XCTAssertEqual(sync.change(for: 4)?.value, 0)
+        sync.receive(SpeakerLevel(0)!, for: 4)
+        hardware = Controls(level: start, muted: false)
+        XCTAssertEqual(sync.change(for: 5), start)
     }
 
     func testSpeakerVolumeFrameValidationAndFeedback() throws {
