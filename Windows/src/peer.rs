@@ -257,16 +257,11 @@ fn microphone_session(
     let mut wire = AudioWire::accept(s, p, AudioKind::Microphone)?;
     let request = decode_audio_request(AudioKind::Microphone, wire.read()?)?;
     let config = store.load()?;
-    let peer = config
-        .peers
-        .iter()
-        .find(|v| {
-            v.key == p.key
-                && v.pending_until.is_none()
-                && endpoint.allowed(v, AudioKind::Microphone)
-        })
+    let peer = endpoint
+        .authorized(&config, p, AudioKind::Microphone)
+        .filter(|_| !stop.load(Ordering::Relaxed))
         .ok_or_else(|| anyhow::anyhow!(tr!(inactive_pairing)))?;
-    if matches!(request, AudioRequest::Probe) && !peer.sources.is_empty() {
+    if matches!(request, AudioRequest::Probe) {
         return wire.json(json!({"available":true}));
     }
     let sources = crate::audio::sources()?
@@ -301,9 +296,10 @@ fn microphone_session(
             }
             if checked.elapsed() >= Duration::from_millis(250) {
                 let c = store.load()?;
-                if !c.peers.iter().any(|v| {
-                    v.key == p.key && v.pending_until.is_none() && v.sources.iter().any(|s| s == id)
-                }) {
+                if !endpoint
+                    .authorized(&c, p, AudioKind::Microphone)
+                    .is_some_and(|v| v.sources.contains(id))
+                {
                     return Ok(false);
                 }
                 checked = Instant::now();
@@ -333,10 +329,9 @@ fn speaker_session(
         let request = decode_audio_request(AudioKind::Speaker, wire.read()?)?;
         let config = store.load()?;
         ensure!(
-            config.speaker_enabled
-                && config.peers.iter().any(|saved| saved.key == p.key
-                    && saved.speaker_granted()
-                    && endpoint.allowed(saved, AudioKind::Speaker))
+            endpoint
+                .authorized(&config, p, AudioKind::Speaker)
+                .is_some()
                 && !stop.load(Ordering::Relaxed),
             tr!(not_allowed)
         );
@@ -392,16 +387,18 @@ pub enum AudioEndpoint {
 
 impl AudioEndpoint {
     pub fn direct(peer: &Peer, kind: AudioKind) -> Option<Self> {
-        let base = peer.direct_audio_port?;
-        if peer.platform != "mac" || !(42470..=49150).contains(&base) || base % 2 != 0 {
-            return None;
-        }
-        Some(Self::Direct(base + u16::from(kind == AudioKind::Speaker)))
+        // Store::load has already assigned validated, non-overlapping port pairs.
+        peer.direct_audio_port
+            .map(|port| Self::Direct(port + u16::from(kind == AudioKind::Speaker)))
     }
 
-    // Permissions can change between accepting a connection and receiving its first request.
-    fn allowed(self, peer: &Peer, kind: AudioKind) -> bool {
-        matches!(self, Self::Lan(_)) || Self::direct(peer, kind) == Some(self)
+    // Recheck grants and port ownership after a handshake and during capture.
+    fn authorized<'a>(self, config: &'a Config, peer: &Peer, kind: AudioKind) -> Option<&'a Peer> {
+        config.peers.iter().find(|saved| {
+            saved.key == peer.key
+                && config.allows_audio(saved, kind)
+                && (matches!(self, Self::Lan(_)) || Self::direct(saved, kind) == Some(self))
+        })
     }
 }
 
@@ -486,4 +483,42 @@ pub fn spawn_audio(
             eprintln!("{}", tr!(service_error, label, e));
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use AudioKind::{Microphone, Speaker};
+
+    #[test]
+    fn accepted_audio_connections_follow_current_grants_and_port_ownership() {
+        let peer: Peer = serde_json::from_value(json!({
+            "key": vec![1; 32], "name": "Mac", "platform": "mac", "role": "initiator",
+            "sources": ["mic"], "speakerShared": true, "directAudioPort": 42470
+        }))
+        .unwrap();
+        let mut config = Config {
+            peers: vec![peer.clone()],
+            ..Config::default()
+        };
+        let lan = AudioEndpoint::Lan("192.168.1.2".parse().unwrap());
+        let mic = AudioEndpoint::direct(&peer, Microphone).unwrap();
+        let speaker = AudioEndpoint::direct(&peer, Speaker).unwrap();
+        assert!(lan.authorized(&config, &peer, Microphone).is_some());
+        assert!(mic.authorized(&config, &peer, Microphone).is_some());
+        assert!(speaker.authorized(&config, &peer, Speaker).is_none());
+        config.speaker_enabled = true;
+        assert!(speaker.authorized(&config, &peer, Speaker).is_some());
+        assert!(mic.authorized(&config, &peer, Speaker).is_none());
+        config.peers[0].direct_audio_port = Some(42472);
+        assert!(mic.authorized(&config, &peer, Microphone).is_none());
+        assert!(speaker.authorized(&config, &peer, Speaker).is_none());
+        assert!(lan.authorized(&config, &peer, Microphone).is_some());
+        config.peers[0].sources.clear();
+        assert!(lan.authorized(&config, &peer, Microphone).is_none());
+        config.peers[0] = peer.clone();
+        config.peers[0].pending_until = Some(123);
+        assert!(lan.authorized(&config, &peer, Microphone).is_none());
+        assert!(lan.authorized(&config, &peer, Speaker).is_none());
+    }
 }

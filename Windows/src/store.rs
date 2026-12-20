@@ -1,6 +1,7 @@
 use anyhow::{bail, Result};
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
+use shenglin_core::AudioKind;
 use std::{
     fs::{self, File, OpenOptions},
     path::{Path, PathBuf},
@@ -29,8 +30,11 @@ impl Peer {
     pub fn id(&self) -> String {
         shenglin_core::service_name(self.key.clone())
     }
+    fn confirmed_mac(&self) -> bool {
+        self.pending_until.is_none() && self.platform == "mac"
+    }
     pub fn speaker_granted(&self) -> bool {
-        self.speaker_shared && self.pending_until.is_none() && self.platform == "mac"
+        self.speaker_shared && self.confirmed_mac()
     }
     pub fn remote_role(&self) -> &str {
         if self.role == "initiator" {
@@ -56,14 +60,20 @@ impl Config {
         self.enabled && (self.network_scope == "lan" || wifi)
     }
 
+    pub fn allows_audio(&self, peer: &Peer, kind: AudioKind) -> bool {
+        match kind {
+            AudioKind::Microphone => peer.pending_until.is_none() && !peer.sources.is_empty(),
+            AudioKind::Speaker => self.speaker_enabled && peer.speaker_granted(),
+        }
+    }
+
     // Ports are addresses, not grants. Only shared sources and authorized speakers
     // get workers, regardless of whether the route is LAN or direct.
     fn assign_audio_ports(&mut self) -> Result<()> {
         let mut used = std::collections::HashSet::new();
         for peer in &mut self.peers {
             peer.direct_audio_port = peer.direct_audio_port.filter(|port| {
-                peer.platform == "mac"
-                    && peer.pending_until.is_none()
+                peer.confirmed_mac()
                     && (42470..=49150).contains(port)
                     && port % 2 == 0
                     && used.insert(*port)
@@ -71,10 +81,7 @@ impl Config {
         }
         let mut available = (42470..=49150).step_by(2).filter(|p| !used.contains(p));
         for peer in &mut self.peers {
-            if peer.platform == "mac"
-                && peer.pending_until.is_none()
-                && peer.direct_audio_port.is_none()
-            {
+            if peer.confirmed_mac() && peer.direct_audio_port.is_none() {
                 peer.direct_audio_port = Some(
                     available
                         .next()
@@ -109,34 +116,27 @@ impl Store {
         }
         Ok(Self(path))
     }
-    fn lock(&self, name: &str) -> Result<File> {
-        let f = OpenOptions::new()
+    fn lock_file(&self, name: &str) -> std::io::Result<File> {
+        OpenOptions::new()
             .create(true)
             .truncate(false)
             .read(true)
             .write(true)
-            .open(self.0.join(name))?;
+            .open(self.0.join(name))
+    }
+    fn config_lock(&self) -> Result<File> {
+        let f = self.lock_file("config.lock")?;
         f.lock_exclusive()?;
         Ok(f)
     }
     pub fn run_lock(&self) -> Result<File> {
-        let f = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(self.0.join("run.lock"))?;
+        let f = self.lock_file("run.lock")?;
         f.try_lock_exclusive()
             .map_err(|_| anyhow::anyhow!(tr!(already_running)))?;
         Ok(f)
     }
     pub fn is_running(&self) -> Result<bool> {
-        let f = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(self.0.join("run.lock"))?;
+        let f = self.lock_file("run.lock")?;
         match f.try_lock_exclusive() {
             Ok(()) => Ok(false),
             Err(e) if e.raw_os_error() == fs2::lock_contended_error().raw_os_error() => Ok(true),
@@ -144,7 +144,7 @@ impl Store {
         }
     }
     pub fn load(&self) -> Result<Config> {
-        let _lock = self.lock("config.lock")?;
+        let _lock = self.config_lock()?;
         self.load_unlocked()
     }
     fn load_unlocked(&self) -> Result<Config> {
@@ -170,7 +170,7 @@ impl Store {
         Ok(c)
     }
     pub fn change(&self, change: impl FnOnce(&mut Config) -> Result<()>) -> Result<()> {
-        let _lock = self.lock("config.lock")?;
+        let _lock = self.config_lock()?;
         let mut c = self.load_unlocked()?;
         change(&mut c)?;
         c.assign_audio_ports()?;

@@ -310,7 +310,8 @@ fn serve(
             let config = Arc::new(store.load()?);
             let observation = audio::recording_pids();
             let known = observation.is_ok();
-            let pids = observation.as_ref().cloned().unwrap_or_default();
+            let empty = HashSet::new();
+            let pids = observation.as_ref().unwrap_or(&empty);
             {
                 let mut current = live.lock().unwrap();
                 if current.config.network_scope != config.network_scope
@@ -327,29 +328,12 @@ fn serve(
                 if net.is_some() {
                     desired.insert((id.clone(), WorkerKind::State), p);
                 }
-                if p.pending_until.is_some() {
-                    continue;
-                }
-                for (kind, granted) in [
-                    (AudioKind::Microphone, !p.sources.is_empty()),
-                    (
-                        AudioKind::Speaker,
-                        config.speaker_enabled && p.speaker_granted(),
-                    ),
-                ] {
-                    if !granted {
+                for kind in [AudioKind::Microphone, AudioKind::Speaker] {
+                    if !config.allows_audio(p, kind) {
                         continue;
                     }
-                    if let Some(net) = &net {
-                        desired.insert(
-                            (
-                                id.clone(),
-                                WorkerKind::Audio(kind, AudioEndpoint::Lan(net.ip)),
-                            ),
-                            p,
-                        );
-                    }
-                    if let Some(endpoint) = AudioEndpoint::direct(p, kind) {
+                    let lan = net.as_ref().map(|n| AudioEndpoint::Lan(n.ip));
+                    for endpoint in lan.into_iter().chain(AudioEndpoint::direct(p, kind)) {
                         desired.insert((id.clone(), WorkerKind::Audio(kind, endpoint)), p);
                     }
                 }
@@ -400,7 +384,7 @@ fn serve(
             ledger.expire(wire::now());
             let demand =
                 config.enabled && (ledger.active_count(wire::now()) > 0 || !pids.is_empty());
-            let applied = volume.apply(demand, known, &pids, config.gain);
+            let applied = volume.apply(demand, known, pids, config.gain);
             let response = applied.as_ref().copied().unwrap_or("unavailable");
             for reply in replies {
                 let _ = reply.send(response.to_string());
