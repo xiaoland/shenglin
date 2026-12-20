@@ -2,14 +2,18 @@ package local.shenglin.core
 
 import uniffi.shenglin_core.DemandLedger
 import uniffi.shenglin_core.PeerUpdate
+import uniffi.shenglin_core.QuietTransition
 import uniffi.shenglin_core.RustQuietChange
+
+internal fun RustQuietChange.persistIfChanged(persist: () -> Boolean) =
+    transition == QuietTransition.Unchanged || persist()
 
 internal fun DemandLedger.acceptPersisted(
     update: PeerUpdate, source: String, origin: String, key: ByteArray, now: Long, persist: () -> Boolean,
 ): RustQuietChange? {
     val before = snapshot()
     val change = accept(update, source, origin, key, now)
-    if (snapshot() == before || persist()) return change
+    if (change.persistIfChanged(persist)) return change
     loadSnapshot(before)
     return null
 }

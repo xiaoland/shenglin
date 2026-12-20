@@ -1,5 +1,6 @@
 package local.shenglin.core;
 import uniffi.shenglin_core.DemandLedger;
+import uniffi.shenglin_core.QuietTransition;
 import uniffi.shenglin_core.RustPairingFrame;
 import uniffi.shenglin_core.RustNameClaim;
 import uniffi.shenglin_core.RustPairingInitiator;
@@ -19,10 +20,10 @@ public final class CoreSelfTest {
         check(authenticationSign("The quick brown fox jumps over the lazy dog", "key".getBytes(java.nio.charset.StandardCharsets.UTF_8)).equals("97yD9DBThCSxMpjmqm+xQ+9NWaFJRhdZl0edvC0aPNg="));
         DemandLedger ledger = new DemandLedger();
         var first = TestRecords.update("initiator", 1, true, true, 125, 100, key);
-        check(ledger.accept(first,"peer","initiator",key,100).getStarted());
+        check(ledger.accept(first,"peer","initiator",key,100).getTransition() == QuietTransition.Started.INSTANCE);
         check(!ledger.accept(first,"peer","initiator",key,105).getAccepted());
         check(ledger.accept(TestRecords.update("initiator",2,false,false,130,100,key),"peer","initiator",key,110).getAccepted());
-        check(TestRecords.count(ledger,119) == 1); check(ledger.expire(120).getEnded());
+        check(TestRecords.count(ledger,119) == 1); check(ledger.expire(120).getTransition().equals(new QuietTransition.Ended(false)));
         check(!ledger.accept(first,"peer","initiator",key,100).getAccepted());
         check(!validUpdate(TestRecords.update("initiator",3,true,true,126,100,key),key,"initiator",100));
         var invalid = TestRecords.update("initiator",3,true,true,120,501,key);
@@ -31,7 +32,7 @@ public final class CoreSelfTest {
         catch (uniffi.shenglin_core.CoreException.InvalidMessage expected) {}
         check(!validUpdate(TestRecords.update("initiator",3,true,true,120,100,key),key,"responder",100));
         check(ledger.accept(TestRecords.update("initiator",Long.MIN_VALUE,true,true,150,100,key),"peer","initiator",key,130).getAccepted());
-        ledger.takeOver(131); check(ledger.stopResponding("peer",132).getManualAtEnd());
+        ledger.takeOver(131); check(ledger.stopResponding("peer",132).getTransition().equals(new QuietTransition.Ended(true)));
         DemandLedger restored = new DemandLedger(); restored.loadSnapshot(ledger.snapshot());
         check(TestRecords.count(restored,130) == 0);
         check(!restored.accept(TestRecords.update("initiator",Long.MIN_VALUE,true,true,150,100,key),"peer","initiator",key,130).getAccepted());
@@ -42,8 +43,8 @@ public final class CoreSelfTest {
         DemandLedger restarted = new DemandLedger();
         restarted.restore(active.snapshot(), 210);
         check(restarted.snapshot().getManualTakeover() && TestRecords.count(restarted,210) == 2);
-        check(!restarted.expire(220).getEnded() && restarted.snapshot().getManualTakeover());
-        check(restarted.expire(225).getManualAtEnd() && !restarted.snapshot().getManualTakeover());
+        check(restarted.expire(220).getTransition() == QuietTransition.Updated.INSTANCE && restarted.snapshot().getManualTakeover());
+        check(restarted.expire(225).getTransition().equals(new QuietTransition.Ended(true)) && !restarted.snapshot().getManualTakeover());
         restarted.restore(active.snapshot(), 225);
         check(TestRecords.count(restarted,225) == 0 && !restarted.snapshot().getManualTakeover());
         Long observed = spaceLease(null, spacePredicate(true, true, true), 100);

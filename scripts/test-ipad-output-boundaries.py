@@ -56,7 +56,7 @@ source = r'''import Foundation
  }
  func end(at now: Int64) -> String {
    let change = peerLedger.stopResponding(at: now)
-   return coordinateOutput(at: now, manualAtEnd: change.manualAtEnd).rawValue
+   return coordinateOutput(at: now, manualAtEnd: change == .ended(manual: true)).rawValue
  }
  func tick(_ now: Int64) -> String { observeManualTakeover(at: now); return coordinateOutput(at: now).rawValue }
  func direct(_ now: Int64) -> String { coordinateOutput(at: now).rawValue }

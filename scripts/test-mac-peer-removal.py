@@ -17,12 +17,12 @@ final class PeerSession {
     var ble: Link? = Link(), lan: Link? = Link(), control: Link? = Link()
     init(_ id: String) { self.id = id; peer = Peer(key: Data(id.utf8)) }
 ''' + stop + '''}
-struct Change { let ended = false }
+enum Change { case updated, ended(manual: Bool) }
 final class Ledger {
     struct Record { let validUntil = 100 }
     var records = ["android": Record(), "pad": Record()]
     var removed = [String]()
-    func stopResponding(to id: String, at: Int64) -> Change { removed.append(id); return Change() }
+    func stopResponding(to id: String, at: Int64) -> Change { removed.append(id); return .updated }
 }
 enum PairingStore {
     static var fail = true

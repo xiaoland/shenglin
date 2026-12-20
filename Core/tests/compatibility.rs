@@ -50,9 +50,10 @@ fn old_swift_wire_vectors() {
 fn ledger_unknown_manual_unsigned_and_restore() {
     let l = DemandLedger::new();
     let u = |r, q, k, until| sign_update("a".into(), r, q, k, until, None, key());
-    assert!(
+    assert_eq!(
         l.accept(u(1, true, true, 120), "a".into(), "a".into(), key(), 100)
-            .started
+            .transition,
+        QuietTransition::Started
     );
     l.take_over(101);
     assert!(
@@ -67,7 +68,7 @@ fn ledger_unknown_manual_unsigned_and_restore() {
     let copy = DemandLedger::new();
     copy.load_snapshot(l.snapshot());
     let end = copy.expire(120);
-    assert!(end.ended && end.manual_at_end);
+    assert_eq!(end.transition, QuietTransition::Ended { manual: true });
     assert!(!copy.snapshot().manual_takeover);
     assert!(
         l.accept(
@@ -83,7 +84,10 @@ fn ledger_unknown_manual_unsigned_and_restore() {
         !l.accept(u(3, false, true, 130), "a".into(), "a".into(), key(), 110)
             .accepted
     );
-    assert!(l.stop_responding(Some("a".into()), 111).ended);
+    assert_eq!(
+        l.stop_responding(Some("a".into()), 111).transition,
+        QuietTransition::Ended { manual: true }
+    );
     assert_eq!(l.snapshot().records["a"].revision, u64::MAX);
 }
 #[test]
@@ -312,22 +316,20 @@ fn old_swift_ledger_trace() {
             "removePeer" => ledger.stop_responding(Some("a".into()), now + 23),
             _ => panic!("unknown fixture event"),
         };
-        assert_eq!(
-            change.started,
-            step["started"].as_bool().unwrap(),
-            "{event}"
-        );
-        assert_eq!(change.ended, step["ended"].as_bool().unwrap(), "{event}");
-        assert_eq!(
-            change.accepted,
-            step["accepted"].as_bool().unwrap(),
-            "{event}"
-        );
-        assert_eq!(
-            change.manual_at_end,
-            step["manualAtEnd"].as_bool().unwrap(),
-            "{event}"
-        );
+        let accepted = step["accepted"].as_bool().unwrap();
+        let expected = if step["started"].as_bool().unwrap() {
+            QuietTransition::Started
+        } else if step["ended"].as_bool().unwrap() {
+            QuietTransition::Ended {
+                manual: step["manualAtEnd"].as_bool().unwrap(),
+            }
+        } else if accepted {
+            QuietTransition::Updated
+        } else {
+            QuietTransition::Unchanged
+        };
+        assert_eq!(change.transition, expected, "{event}");
+        assert_eq!(change.accepted, accepted, "{event}");
         assert_eq!(
             change.active_count as u64,
             step["activeCount"].as_u64().unwrap(),

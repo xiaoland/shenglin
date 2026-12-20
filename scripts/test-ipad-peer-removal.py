@@ -15,11 +15,12 @@ struct Proof { let key: Data; var evidence: Self { self }; let verified = true }
 struct SpaceGate {
  func allows(_ mode: Bool, ble: Bool, wifi: Bool, at: Int64) -> Bool { ble || wifi }
 }
+enum Change { case updated, ended(manual: Bool) }
 final class Ledger {
  var removed = [String]()
- func stopResponding(to source: String, at: Int64) -> (ended: Bool, manualAtEnd: Bool) {
+ func stopResponding(to source: String, at: Int64) -> Change {
   removed.append(source)
-  return (false, false)
+  return .updated
  }
 }
 struct Volume { func release(manual: Bool) {} }

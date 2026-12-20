@@ -4,7 +4,7 @@
 
 配对继续调用 `NativePAKE/NativePAKE.c` 和仓库锁定版本的 BoringSSL。角色标识、v3/v4 transcript、HMAC/HKDF、wire 字段及旧关系密钥保持兼容。`RustPairingInitiator`、`RustPairingResponder` 和 `DemandLedger` 的内部可变状态由互斥锁保护；单个 PAKE context 仍只消费一次。
 
-`DemandLedger` 保存每个来源的修订号、租约期限和手动接管标志。`load_snapshot` 原样加载，适合 Swift 值语义薄包装；`restore` 用当前时间处理过期，适合应用启动。未知录音状态推进修订号，但不续租也不清除仍有效需求。停止响应保留修订号，防止旧包重新触发。
+`DemandLedger` 保存每个来源的修订号、租约期限和手动接管标志。Swift 直接保存 UniFFI 生成的不可变 `LedgerSnapshot`，只读计数直接比较快照中的期限。修改时用 `load_snapshot` 原样加载，由 Rust 更新并返回新快照。需要在恢复时处理过期请求的调用方使用 `restore`。`QuietTransition` 区分未变化、已更新、开始和结束。部分请求过期需要保存，只有最后一个请求结束才携带手动接管结果。未知录音状态推进修订号，但不续租也不清除仍有效需求。停止响应保留修订号，防止旧包重新触发。
 
 `space_lease` 根据本次证据和上次有效时间计算宽限期，证据过期或时钟回拨时清除旧值。Android 以 `LocalActivity` 区分已释放和正在监测，监测时保留录音状态未知的情况。Apple 仍按各自的录音观察规则决定 `known` 和 `quiet`。
 

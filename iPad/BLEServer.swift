@@ -235,7 +235,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             readSnapshots.removeAll()
             refreshSpace()
             let change = peerLedger.stopResponding(at: Int64(Date().timeIntervalSince1970))
-            _ = volume?.release(manual: change.manualAtEnd)
+            _ = volume?.release(manual: change == .ended(manual: true))
             status = LocalizedStatus("Listening stopped")
         }
     }
@@ -270,9 +270,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         spaceGates = next
         for source in removed where enabled {
             let change = peerLedger.stopResponding(to: source, at: now)
-            if change.ended {
-                _ = volume?.release(manual: change.manualAtEnd)
-            }
+            if case let .ended(manual) = change { _ = volume?.release(manual: manual) }
         }
         refreshDisplays()
         if changed || reset {
@@ -660,7 +658,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         let now = Int64(Date().timeIntervalSince1970)
         observeManualTakeover(at: now)
         let change = peerLedger.expire(at: now)
-        let result = coordinateOutput(at: now, manualAtEnd: change.manualAtEnd)
+        let result = coordinateOutput(at: now, manualAtEnd: change == .ended(manual: true))
         if result != .alreadyQuiet && result != .alreadyRestored {
             lastAction = PeerResult.message(result.rawValue, device: deviceName)
         }
@@ -762,7 +760,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             if change.accepted, let target = update.targetMilli {
                 UserDefaults.standard.set(Double(target) / 1000, forKey: "targetVolume")
             }
-            result = coordinateOutput(at: now, manualAtEnd: change.manualAtEnd).rawValue
+            result = coordinateOutput(at: now, manualAtEnd: change.transition == .ended(manual: true)).rawValue
         }
         lastAction = PeerResult.message(result, device: deviceName)
         let target = Float(UserDefaults.standard.double(forKey: "targetVolume"))
@@ -966,7 +964,7 @@ extension BLEServer {
         guard peerLedger.records[source]?.validUntil != nil else { return }
         let now = Int64(Date().timeIntervalSince1970)
         let change = peerLedger.stopResponding(to: source, at: now)
-        if change.ended { _ = coordinateOutput(at: now, manualAtEnd: change.manualAtEnd) }
+        if case let .ended(manual) = change { _ = coordinateOutput(at: now, manualAtEnd: manual) }
     }
 
     private func startPairedLinks() {

@@ -1,6 +1,8 @@
 [bindings.swift]
 module_name = "ShenglinRust"
 ffi_module_name = "ShenglinRustFFI"
+generate_codable_conformance = true
+generate_immutable_records = true
 [bindings.kotlin]
 package_name = "uniffi.shenglin_core"
 cdylib_name = "shenglin_core"

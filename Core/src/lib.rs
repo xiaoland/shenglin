@@ -299,11 +299,16 @@ pub struct LedgerSnapshot {
     pub records: HashMap<String, DemandRecord>,
     pub manual_takeover: bool,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum QuietTransition {
+    Unchanged,
+    Updated,
+    Started,
+    Ended { manual: bool },
+}
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct RustQuietChange {
-    pub started: bool,
-    pub ended: bool,
-    pub manual_at_end: bool,
+    pub transition: QuietTransition,
     pub active_count: u32,
     pub accepted: bool,
 }
@@ -315,7 +320,11 @@ impl LedgerSnapshot {
             .count() as u32
     }
     fn change(&mut self, now: i64, edit: impl FnOnce(&mut Self) -> bool) -> RustQuietChange {
-        let was = self.records.values().any(|r| r.valid_until.is_some());
+        let before = self
+            .records
+            .values()
+            .filter(|r| r.valid_until.is_some())
+            .count() as u32;
         for r in self.records.values_mut() {
             if r.valid_until.is_some_and(|v| v <= now) {
                 r.valid_until = None;
@@ -323,15 +332,17 @@ impl LedgerSnapshot {
         }
         let accepted = edit(self);
         let count = self.count(now);
-        let ended = was && count == 0;
-        let manual_at_end = ended && self.manual_takeover;
-        if ended {
-            self.manual_takeover = false
-        }
+        // An accepted revision always changes the snapshot. Other edits can only clear leases.
+        let transition = match (before, count) {
+            (0, 1..) => QuietTransition::Started,
+            (1.., 0) => QuietTransition::Ended {
+                manual: std::mem::take(&mut self.manual_takeover),
+            },
+            _ if accepted || before != count => QuietTransition::Updated,
+            _ => QuietTransition::Unchanged,
+        };
         RustQuietChange {
-            started: !was && count > 0,
-            ended,
-            manual_at_end,
+            transition,
             active_count: count,
             accepted,
         }

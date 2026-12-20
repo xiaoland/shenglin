@@ -20,6 +20,7 @@ import local.shenglin.SecureStore
 import local.shenglin.ble.BleProtocol
 import local.shenglin.ble.BlePeers
 import local.shenglin.core.acceptPersisted
+import local.shenglin.core.persistIfChanged
 import local.shenglin.core.removePeer
 import uniffi.shenglin_core.*
 import org.json.JSONArray
@@ -185,10 +186,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
         enabled = value
         peers.values.forEach { it.observeSpace(reset = true) }
         links.forEach(StateLink::sendCurrentState)
-        if (!value) {
-            val change = ledger.stopResponding(null, nowSeconds())
-            if (change.ended || change.activeCount == 0u) persist()
-        }
+        if (!value) ledger.stopResponding(null, nowSeconds()).persistIfChanged(::persist)
         blePeers.publish()
         recomputeDemand()
     }
@@ -388,10 +386,10 @@ class PeerTransport(private val context: Context, private val listener: Listener
     fun diagnostics(): String {
         check(Looper.myLooper() == Looper.getMainLooper()) { "Must read on the main thread" }
         val now = nowSeconds()
-        val records = ledger.snapshot().records
+        val snapshot = ledger.snapshot()
         val rows = JSONArray()
         peers.values.sortedBy { it.name.lowercase(Locale.ROOT) }.forEachIndexed { index, peer ->
-            val record = records[peer.id]
+            val record = snapshot.records[peer.id]
             val evaluation = peer.space
             val inbound = peer.inbound
             rows.put(JSONObject()
@@ -431,7 +429,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
             .put("lanNetworkAvailable", lanNetwork != null)
             .put("lanMedium", lanMedium)
             .put("activeLeaseCount", ledger.activeCount(now).toInt())
-            .put("manualTakeover", ledger.snapshot().manualTakeover)
+            .put("manualTakeover", snapshot.manualTakeover)
             .put("peers", rows)
             .toString()
     }
@@ -448,7 +446,8 @@ class PeerTransport(private val context: Context, private val listener: Listener
             if (!started) return
             val now = nowSeconds()
             val expired = ledger.expire(now)
-            if (expired.ended) { persist(); recomputeDemand() }
+            expired.persistIfChanged(::persist)
+            if (expired.transition is QuietTransition.Ended) recomputeDemand()
             if (enabled) {
                 links.forEach(StateLink::tick)
                 peers.values.forEach { it.observeSpace() }

@@ -469,7 +469,7 @@ struct PeerDisplay: Identifiable, Equatable {
     private func releaseDemand(_ id: String) {
         guard peerLedger.records[id]?.validUntil != nil else { return }
         let change = peerLedger.stopResponding(to: id, at: Int64(Date().timeIntervalSince1970))
-        if change.ended { updateOutputQuiet() }
+        if case .ended = change { updateOutputQuiet() }
     }
 
     private func acceptPeerAck(_ ack: PeerStateAck, session: PeerSession) {
@@ -562,19 +562,21 @@ struct PeerDisplay: Identifiable, Equatable {
         let source = direct ? DirectCoordination.source(session.id) : session.id
         let change = peerLedger.accept(update, from: source, expectedOrigin: session.peer.localRole.remote.rawValue,
                                        key: session.peer.key, at: Int64(Date().timeIntervalSince1970))
-        if change.started || change.ended {
+        switch change.transition {
+        case .started, .ended:
             let result = updateOutputQuiet()
             lastAction = PeerResult.message(result, device: localMacName)
             return result
+        case .updated, .unchanged:
+            return update.known ? updateOutputQuiet() : "unknown"
         }
-        return update.known ? updateOutputQuiet() : "unknown"
     }
 
     private func expirePeerRequests() {
         let change = peerLedger.expire(at: Int64(Date().timeIntervalSince1970))
-        guard change.ended else { return }
+        guard case let .ended(manual) = change else { return }
         updateOutputQuiet()
-        lastAction = change.manualAtEnd ? L("Kept your Mac volume setting") : L("Remote request timed out. Restoring Mac volume.")
+        lastAction = manual ? L("Kept your Mac volume setting") : L("Remote request timed out. Restoring Mac volume.")
     }
 
     func setEnabled(_ value: Bool) {

@@ -184,17 +184,17 @@ final class ProtocolTests: XCTestCase {
         let b = PeerQuietUpdate(origin: PeerRole.responder.rawValue, revision: 1, quiet: true,
                                 validUntil: 120, key: keyB)
         var ledger = PeerDemandLedger()
-        XCTAssertTrue(ledger.accept(a, from: "mac-a", expectedOrigin: PeerRole.initiator.rawValue,
-                                    key: keyA, at: 100).started)
+        XCTAssertEqual(ledger.accept(a, from: "mac-a", expectedOrigin: PeerRole.initiator.rawValue,
+                                    key: keyA, at: 100).transition, .started)
         XCTAssertEqual(ledger.accept(b, from: "mac-b", expectedOrigin: PeerRole.responder.rawValue,
                                      key: keyB, at: 100).activeCount, 2)
-        XCTAssertFalse(ledger.stopResponding(to: "mac-a", at: 101).ended)
+        XCTAssertEqual(ledger.stopResponding(to: "mac-a", at: 101), .updated)
         XCTAssertEqual(ledger.activeCount(at: 101), 1)
         let ack = PeerStateAck(origin: PeerRole.responder.rawValue, revision: 1, quiet: true,
                                result: "alreadyQuiet", key: keyA)
         XCTAssertTrue(ack.valid(key: keyA, expectedOrigin: PeerRole.responder.rawValue))
         XCTAssertFalse(ack.valid(key: keyB, expectedOrigin: PeerRole.responder.rawValue))
-        XCTAssertTrue(ledger.stopResponding(to: "mac-b", at: 102).ended)
+        XCTAssertEqual(ledger.stopResponding(to: "mac-b", at: 102), .ended(manual: false))
     }
 
     func testPeerRequestsRemainIndependentAcrossRetriesExpiryAndManualTakeover() throws {
@@ -203,34 +203,34 @@ final class ProtocolTests: XCTestCase {
             PeerQuietUpdate(origin: PeerRole.responder.rawValue, revision: revision, quiet: quiet, validUntil: until, key: key)
         }
         var ledger = PeerDemandLedger()
-        XCTAssertTrue(ledger.accept(update(1, true, 120), from: "a", expectedOrigin: PeerRole.responder.rawValue, key: key, at: 100).started)
+        XCTAssertEqual(ledger.accept(update(1, true, 120), from: "a", expectedOrigin: PeerRole.responder.rawValue, key: key, at: 100).transition, .started)
         let replay = ledger.accept(update(1, true, 120), from: "a", expectedOrigin: PeerRole.responder.rawValue, key: key, at: 101)
         XCTAssertEqual(replay.activeCount, 1)
         XCTAssertFalse(replay.accepted)
         XCTAssertEqual(ledger.accept(update(1, true, 125), from: "b", expectedOrigin: PeerRole.responder.rawValue, key: key, at: 105).activeCount, 2)
         XCTAssertEqual(ledger.accept(update(2, false, 120), from: "a", expectedOrigin: PeerRole.responder.rawValue, key: key, at: 106).activeCount, 1)
-        XCTAssertFalse(ledger.expire(at: 124).ended)
-        XCTAssertTrue(ledger.expire(at: 125).ended)
+        XCTAssertEqual(ledger.expire(at: 124), .unchanged)
+        XCTAssertEqual(ledger.expire(at: 125), .ended(manual: false))
 
-        XCTAssertTrue(ledger.accept(update(3, true, 145), from: "a", expectedOrigin: PeerRole.responder.rawValue, key: key, at: 130).started)
+        XCTAssertEqual(ledger.accept(update(3, true, 145), from: "a", expectedOrigin: PeerRole.responder.rawValue, key: key, at: 130).transition, .started)
         ledger.takeOver(at: 130)
-        XCTAssertFalse(ledger.accept(update(2, true, 145), from: "b", expectedOrigin: PeerRole.responder.rawValue, key: key, at: 131).started)
-        XCTAssertFalse(ledger.accept(update(4, false, 145), from: "a", expectedOrigin: PeerRole.responder.rawValue, key: key, at: 132).ended)
+        XCTAssertEqual(ledger.accept(update(2, true, 145), from: "b", expectedOrigin: PeerRole.responder.rawValue, key: key, at: 131).transition, .updated)
+        XCTAssertEqual(ledger.accept(update(4, false, 145), from: "a", expectedOrigin: PeerRole.responder.rawValue, key: key, at: 132).transition, .updated)
         let ended = ledger.accept(update(3, false, 145), from: "b", expectedOrigin: PeerRole.responder.rawValue, key: key, at: 133)
-        XCTAssertTrue(ended.ended && ended.manualAtEnd)
+        XCTAssertEqual(ended.transition, .ended(manual: true))
         XCTAssertFalse(ledger.manualTakeover)
 
         let restored = try JSONDecoder().decode(PeerDemandLedger.self, from: JSONEncoder().encode(ledger))
         var next = restored
-        XCTAssertFalse(next.accept(update(2, true, 145), from: "a", expectedOrigin: PeerRole.responder.rawValue, key: key, at: 134).started)
-        XCTAssertFalse(next.accept(update(5, true, 145), from: "a", expectedOrigin: PeerRole.initiator.rawValue, key: key, at: 134).started)
-        XCTAssertFalse(next.accept(update(5, true, 145), from: "a", expectedOrigin: PeerRole.responder.rawValue, key: Data(repeating: 8, count: 32), at: 134).started)
-        XCTAssertTrue(next.accept(update(5, true, 145), from: "a", expectedOrigin: PeerRole.responder.rawValue, key: key, at: 134).started)
+        XCTAssertEqual(next.accept(update(2, true, 145), from: "a", expectedOrigin: PeerRole.responder.rawValue, key: key, at: 134).transition, .unchanged)
+        XCTAssertEqual(next.accept(update(5, true, 145), from: "a", expectedOrigin: PeerRole.initiator.rawValue, key: key, at: 134).transition, .unchanged)
+        XCTAssertEqual(next.accept(update(5, true, 145), from: "a", expectedOrigin: PeerRole.responder.rawValue, key: Data(repeating: 8, count: 32), at: 134).transition, .unchanged)
+        XCTAssertEqual(next.accept(update(5, true, 145), from: "a", expectedOrigin: PeerRole.responder.rawValue, key: key, at: 134).transition, .started)
         let renewalAfterTimerDelay = next.accept(update(6, true, 160), from: "a", expectedOrigin: PeerRole.responder.rawValue, key: key, at: 146)
         XCTAssertTrue(renewalAfterTimerDelay.accepted)
-        XCTAssertFalse(renewalAfterTimerDelay.started || renewalAfterTimerDelay.ended)
+        XCTAssertEqual(renewalAfterTimerDelay.transition, .updated)
         XCTAssertEqual(renewalAfterTimerDelay.activeCount, 1)
-        XCTAssertTrue(next.expire(at: 160).ended)
+        XCTAssertEqual(next.expire(at: 160), .ended(manual: false))
         let ack = PeerStateAck(origin: PeerRole.initiator.rawValue, revision: 5, quiet: true, result: "applied", key: key)
         XCTAssertTrue(ack.valid(key: key, expectedOrigin: PeerRole.initiator.rawValue))
         XCTAssertFalse(ack.valid(key: key, expectedOrigin: PeerRole.responder.rawValue))
@@ -241,15 +241,15 @@ final class ProtocolTests: XCTestCase {
                                     expectedOrigin: PeerRole.responder.rawValue, key: key, at: 140)
         }
         XCTAssertEqual(threeSources.activeCount(at: 140), 3)
-        XCTAssertFalse(threeSources.stopResponding(to: "mac-a", at: 141).ended)
+        XCTAssertEqual(threeSources.stopResponding(to: "mac-a", at: 141), .updated)
         XCTAssertEqual(threeSources.activeCount(at: 141), 2)
         for source in ["mac-b"] {
-            XCTAssertFalse(threeSources.accept(update(11, false, 155), from: source,
-                                               expectedOrigin: PeerRole.responder.rawValue, key: key, at: 141).ended)
+            XCTAssertEqual(threeSources.accept(update(11, false, 155), from: source,
+                                               expectedOrigin: PeerRole.responder.rawValue, key: key, at: 141).transition, .updated)
         }
         XCTAssertEqual(threeSources.activeCount(at: 141), 1)
-        XCTAssertTrue(threeSources.accept(update(11, false, 155), from: "ipad-c",
-                                          expectedOrigin: PeerRole.responder.rawValue, key: key, at: 141).ended)
+        XCTAssertEqual(threeSources.accept(update(11, false, 155), from: "ipad-c",
+                                          expectedOrigin: PeerRole.responder.rawValue, key: key, at: 141).transition, .ended(manual: false))
     }
 
     func testPeerClockSkewDoesNotDisconnectOrExtendReceiverLease() {
@@ -267,17 +267,17 @@ final class ProtocolTests: XCTestCase {
         XCTAssertFalse(state.valid(key: key, expectedOrigin: origin, now: 120))
 
         var ledger = PeerDemandLedger()
-        XCTAssertTrue(ledger.accept(state, from: "mac", expectedOrigin: origin, key: key, at: 99).started)
+        XCTAssertEqual(ledger.accept(state, from: "mac", expectedOrigin: origin, key: key, at: 99).transition, .started)
         XCTAssertEqual(ledger.records["mac"]?.validUntil, 119)
         XCTAssertFalse(ledger.accept(state, from: "mac", expectedOrigin: origin, key: key, at: 100).accepted)
         XCTAssertEqual(ledger.records["mac"]?.validUntil, 119)
-        XCTAssertFalse(ledger.expire(at: 118).ended)
-        XCTAssertTrue(ledger.expire(at: 119).ended)
+        XCTAssertEqual(ledger.expire(at: 118), .unchanged)
+        XCTAssertEqual(ledger.expire(at: 119), .ended(manual: false))
 
-        XCTAssertTrue(ledger.accept(update(2, until: 145), from: "mac", expectedOrigin: origin, key: key, at: 120).started)
+        XCTAssertEqual(ledger.accept(update(2, until: 145), from: "mac", expectedOrigin: origin, key: key, at: 120).transition, .started)
         XCTAssertEqual(ledger.records["mac"]?.validUntil, 140)
-        XCTAssertTrue(ledger.expire(at: 140).ended)
-        XCTAssertTrue(ledger.accept(update(3, until: 160), from: "mac", expectedOrigin: origin, key: key, at: 141).started)
+        XCTAssertEqual(ledger.expire(at: 140), .ended(manual: false))
+        XCTAssertEqual(ledger.accept(update(3, until: 160), from: "mac", expectedOrigin: origin, key: key, at: 141).transition, .started)
         XCTAssertEqual(ledger.records["mac"]?.validUntil, 160)
     }
 
@@ -292,14 +292,14 @@ final class ProtocolTests: XCTestCase {
         modified["known"] = true
         let forged = try PeerQuietUpdate(wire: JSONSerialization.data(withJSONObject: modified))
         XCTAssertFalse(forged.valid(key: key, expectedOrigin: PeerRole.responder.rawValue, now: 105))
-        XCTAssertTrue(ledger.accept(active, from: "ipad", expectedOrigin: PeerRole.responder.rawValue,
-                                    key: key, at: 100).started)
+        XCTAssertEqual(ledger.accept(active, from: "ipad", expectedOrigin: PeerRole.responder.rawValue,
+                                    key: key, at: 100).transition, .started)
         let change = ledger.accept(unknown, from: "ipad", expectedOrigin: PeerRole.responder.rawValue,
                                    key: key, at: 105)
         XCTAssertTrue(change.accepted)
-        XCTAssertFalse(change.ended)
+        XCTAssertEqual(change.transition, .updated)
         XCTAssertEqual(ledger.activeCount(at: 119), 1)
-        XCTAssertTrue(ledger.expire(at: 120).ended)
+        XCTAssertEqual(ledger.expire(at: 120), .ended(manual: false))
     }
 
     func testVolumeRestoration() {
@@ -381,6 +381,20 @@ final class ProtocolTests: XCTestCase {
         try InputMuteStore.change("bundle:nz.owo.koe", add: false, at: muted)
         XCTAssertEqual(try InputMuteStore.load(at: muted), ["bundle:com.openai.codex"])
     }
+
+    func testLedgerProjectionMatchesCoreAtExpiryWithoutEditingStoredRecords() throws {
+        let saved = Data(#"{"manualTakeover":true,"records":{"idle":{"revision":1},"old":{"revision":2,"validUntil":10},"new":{"revision":18446744073709551615,"validUntil":30}}}"#.utf8)
+        let ledger = try JSONDecoder().decode(PeerDemandLedger.self, from: saved)
+        let core = DemandLedger()
+        core.loadSnapshot(snapshot: ledger)
+        for now: Int64 in [.min, 9, 10, 11, 29, 30, .max] {
+            XCTAssertEqual(ledger.activeCount(at: now), Int(core.activeCount(now: now)))
+        }
+        XCTAssertEqual(ledger.records["new"]?.revision, UInt64.max)
+        XCTAssertEqual(ledger, core.snapshot())
+        XCTAssertTrue(ledger.manualTakeover)
+    }
+
     func testStoredPeerDemandsSavePartialExpiryAndManualTakeover() throws {
         let suite = "shenglin-ledger-\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -393,13 +407,13 @@ final class ProtocolTests: XCTestCase {
         _ = ledger.expire(at: 101)
         XCTAssertEqual(defaults.data(forKey: store), saved)
         ledger.takeOver(at: 102)
-        XCTAssertFalse(ledger.expire(at: 110).ended)
+        XCTAssertEqual(ledger.expire(at: 110), .updated)
         let reopened = StoredPeerDemands(defaults).wrappedValue
         XCTAssertNil(reopened.records["near"]?.validUntil)
         XCTAssertEqual(reopened.records["near"]?.revision, 1)
         XCTAssertEqual(reopened.records["direct"]?.validUntil, 120)
         XCTAssertTrue(reopened.manualTakeover)
-        XCTAssertTrue(ledger.stopResponding(to: "direct", at: 111).manualAtEnd)
+        XCTAssertEqual(ledger.stopResponding(to: "direct", at: 111), .ended(manual: true))
         XCTAssertEqual(StoredPeerDemands(defaults).wrappedValue, ledger)
         XCTAssertFalse(ledger.manualTakeover)
     }

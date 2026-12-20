@@ -137,54 +137,36 @@ public extension PeerAck {
     }
 }
 
-public struct PeerDemandLedger: Codable, Equatable {
-    public struct Record: Codable, Equatable {
-        public var revision: UInt64
-        public var validUntil: Int64?
-    }
+public typealias PeerDemandLedger = LedgerSnapshot
 
-    public private(set) var records: [String: Record] = [:]
-    public private(set) var manualTakeover = false
+public extension LedgerSnapshot {
+    typealias Record = DemandRecord
 
-    public init() {}
+    init() { self.init(records: [:], manualTakeover: false) }
 
-    private func core() -> DemandLedger {
-        let ledger = DemandLedger()
-        ledger.loadSnapshot(snapshot: LedgerSnapshot(records: records.mapValues {
-            DemandRecord(revision: $0.revision, validUntil: $0.validUntil)
-        }, manualTakeover: manualTakeover))
-        return ledger
-    }
-
-    private mutating func adopt(_ ledger: DemandLedger) {
-        let snapshot = ledger.snapshot()
-        records = snapshot.records.mapValues { Record(revision: $0.revision, validUntil: $0.validUntil) }
-        manualTakeover = snapshot.manualTakeover
+    // A read only needs the stored deadlines. Keep all state transitions in Rust.
+    func activeCount(at now: Int64) -> Int {
+        records.values.lazy.compactMap(\.validUntil).filter { $0 > now }.count
     }
 
     private mutating func change<T>(_ operation: (DemandLedger) -> T) -> T {
-        let ledger = core()
-        defer { adopt(ledger) }
+        let ledger = DemandLedger()
+        ledger.loadSnapshot(snapshot: self)
+        defer { self = ledger.snapshot() }
         return operation(ledger)
     }
 
-    public func activeCount(at now: Int64) -> Int { Int(core().activeCount(now: now)) }
+    mutating func takeOver(at now: Int64) { change { $0.takeOver(now: now) } }
 
-    public mutating func takeOver(at now: Int64) { change { $0.takeOver(now: now) } }
+    mutating func expire(at now: Int64) -> QuietTransition { change { $0.expire(now: now).transition } }
 
-    public mutating func expire(at now: Int64) -> RustQuietChange { change { $0.expire(now: now) } }
-
-    public mutating func accept(_ update: PeerQuietUpdate, from source: String, expectedOrigin: String,
-                                key: Data, at now: Int64) -> RustQuietChange {
+    mutating func accept(_ update: PeerQuietUpdate, from source: String, expectedOrigin: String,
+                         key: Data, at now: Int64) -> RustQuietChange {
         change { $0.accept(update: update, source: source, expectedOrigin: expectedOrigin, key: key, now: now) }
     }
 
-    public mutating func stopResponding(at now: Int64) -> RustQuietChange {
-        change { $0.stopResponding(source: nil, now: now) }
-    }
-
-    public mutating func stopResponding(to source: String, at now: Int64) -> RustQuietChange {
-        change { $0.stopResponding(source: source, now: now) }
+    mutating func stopResponding(to source: String? = nil, at now: Int64) -> QuietTransition {
+        change { $0.stopResponding(source: source, now: now).transition }
     }
 }
 
