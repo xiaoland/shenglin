@@ -283,10 +283,7 @@ public final class PeerAudioConnection: @unchecked Sendable {
         connection?.cancel()
         browser?.cancel()
     }
-    private func checkCancelled() throws {
-        lock.lock(); let value = cancelled; lock.unlock()
-        if value { throw audioFailure(L("Audio connection closed")) }
-    }
+
     public func connect(peer: PairedPeer, discoveredEndpoint: NWEndpoint? = nil, waitingForWake: Bool = false) throws {
         if discoveredEndpoint == nil, let address = peer.effectiveAudioAddress {
             do { try startDirect(address) }
@@ -309,7 +306,6 @@ public final class PeerAudioConnection: @unchecked Sendable {
     }
 
     private func startLAN(_ peer: PairedPeer, endpoint: NWEndpoint?) throws {
-        try checkCancelled()
         let parameters = NWParameters.audio(.shenglinLAN)
         let selected = try endpoint ?? discover(peer: peer, parameters: parameters)
         guard case .service(let name, let type, _, let interface?) = selected,
@@ -365,60 +361,68 @@ public final class PeerAudioConnection: @unchecked Sendable {
         return Capabilities(volume: reply["volume"] == true)
     }
 
+    /// Network callbacks run on queue. Only the first terminal event completes a worker operation.
+    private func waitForNetwork<Value>(_ seconds: Double, _ message: @autoclosure () -> String,
+                                       onFailure: () -> Void = {},
+                                       start: (@escaping (Result<Value, Error>) -> Void) throws -> Void) throws -> Value {
+        let done = DispatchSemaphore(value: 0)
+        var result: Result<Value, Error>?
+        do {
+            try lock.withLock {
+                guard !cancelled else { throw audioFailure(L("Audio connection closed")) }
+                try start { value in
+                    guard result == nil else { return }
+                    result = value
+                    done.signal()
+                }
+            }
+            guard done.wait(timeout: .now() + seconds) == .success, let value = queue.sync(execute: { result })
+            else { throw audioFailure(message()) }
+            return try value.get()
+        } catch {
+            onFailure()
+            throw error
+        }
+    }
+
     private func discover(peer: PairedPeer, parameters: NWParameters) throws -> NWEndpoint {
-        let browser = NWBrowser(for: .bonjour(type: kind.service, domain: nil), using: parameters)
-        let found = DispatchSemaphore(value: 0)
-        var endpoint: NWEndpoint?
-        var browseFailure: Error?
         let expected = kind.instanceName(for: peer, role: peer.localRole.remote)
-        browser.browseResultsChangedHandler = { results, _ in
-            guard endpoint == nil else { return }
-            if let match = results.lazy.flatMap(\.lanServices).first(where: { $0.name == expected }) {
-                endpoint = match.endpoint
-                found.signal()
-            }
+        defer {
+            lock.lock(); let search = browser; browser = nil; lock.unlock()
+            search?.cancel()
         }
-        browser.stateUpdateHandler = { state in
-            switch state {
-            case .failed(let error): browseFailure = error; found.signal()
-            case .cancelled: found.signal()
-            default: break
+        return try waitForNetwork(5, L("Could not find %@. Make sure the device is online, the feature is on and this Mac has access.", kind.label)) { finish in
+            let browser = NWBrowser(for: .bonjour(type: kind.service, domain: nil), using: parameters)
+            self.browser = browser
+            browser.browseResultsChangedHandler = { results, _ in
+                if let match = results.lazy.flatMap(\.lanServices).first(where: { $0.name == expected }) {
+                    finish(.success(match.endpoint))
+                }
             }
+            browser.stateUpdateHandler = { state in
+                switch state {
+                case .failed(let error): finish(.failure(error))
+                case .cancelled: finish(.failure(audioFailure(L("Audio connection closed"))))
+                default: break
+                }
+            }
+            browser.start(queue: queue)
         }
-        lock.lock()
-        if cancelled { lock.unlock(); throw audioFailure(L("Audio connection closed")) }
-        self.browser = browser
-        browser.start(queue: queue)
-        lock.unlock()
-        let discovered = found.wait(timeout: .now() + 5) == .success
-        browser.cancel()
-        lock.lock(); self.browser = nil; lock.unlock()
-        try checkCancelled()
-        let selected = try queue.sync { if let browseFailure { throw browseFailure }; return endpoint }
-        guard discovered, let selected else { throw audioFailure(L("Could not find %@. Make sure the device is online, the feature is on and this Mac has access.", kind.label)) }
-        return selected
     }
 
     private func start(_ candidate: NWConnection) throws {
-        lock.lock(); connection = candidate; let stopped = cancelled; lock.unlock()
-        if stopped { candidate.cancel(); throw audioFailure(L("Audio connection closed")) }
-        let ready = DispatchSemaphore(value: 0)
-        var result: Result<Void, Error>?
-        candidate.stateUpdateHandler = { state in
-            guard result == nil else { return }
-            switch state {
-            case .ready: result = .success(()); ready.signal()
-            case .failed(let error): result = .failure(error); ready.signal()
-            case .cancelled: result = .failure(audioFailure(L("Audio connection closed"))); ready.signal()
-            default: break
+        return try waitForNetwork(5, L("Audio connection timed out"), onFailure: candidate.cancel) { finish in
+            candidate.stateUpdateHandler = { state in
+                switch state {
+                case .ready: finish(.success(()))
+                case .failed(let error): finish(.failure(error))
+                case .cancelled: finish(.failure(audioFailure(L("Audio connection closed"))))
+                default: break
+                }
             }
+            connection = candidate
+            candidate.start(queue: queue)
         }
-        candidate.start(queue: queue)
-        guard ready.wait(timeout: .now() + 5) == .success, let result = queue.sync(execute: { result }) else {
-            candidate.cancel()
-            throw audioFailure(L("Audio connection timed out"))
-        }
-        try result.get()
     }
 
     /// Accept only an already-authorized peer; the caller owns revocation and connection limits.
@@ -472,27 +476,22 @@ public final class PeerAudioConnection: @unchecked Sendable {
     }
 
     private func write(_ data: Data, timeout: Double = 2) throws {
-        try checkCancelled()
-        guard let connection else { throw audioFailure(L("Audio disconnected")) }
-        let done = DispatchSemaphore(value: 0)
-        var failure: NWError?
-        connection.send(content: data, completion: .contentProcessed { error in failure = error; done.signal() })
-        guard done.wait(timeout: .now() + timeout) == .success else { cancel(); throw audioFailure(L("Audio send timed out")) }
-        if let failure = queue.sync(execute: { failure }) { throw failure }
-    }
-    private func read(_ length: Int, timeout: Double = 3) throws -> Data {
-        try checkCancelled()
-        guard let connection else { throw audioFailure(L("Audio disconnected")) }
-        let done = DispatchSemaphore(value: 0)
-        var output = Data(), failure: Error?
-        connection.receive(minimumIncompleteLength: length, maximumLength: length) { data, _, _, error in
-            output = data ?? Data(); failure = error; done.signal()
+        return try waitForNetwork(timeout, L("Audio send timed out"), onFailure: cancel) { finish in
+            guard let connection else { throw audioFailure(L("Audio disconnected")) }
+            connection.send(content: data, completion: .contentProcessed { error in
+                if let error { finish(.failure(error)) } else { finish(.success(())) }
+            })
         }
-        guard done.wait(timeout: .now() + timeout) == .success else { cancel(); throw audioFailure(L("Audio receive timed out")) }
-        return try queue.sync {
-            if let failure { throw failure }
-            guard output.count == length else { throw audioFailure(L("Audio connection interrupted")) }
-            return output
+    }
+
+    private func read(_ length: Int, timeout: Double = 3) throws -> Data {
+        return try waitForNetwork(timeout, L("Audio receive timed out"), onFailure: cancel) { finish in
+            guard let connection else { throw audioFailure(L("Audio disconnected")) }
+            connection.receive(minimumIncompleteLength: length, maximumLength: length) { data, _, _, error in
+                if let error { finish(.failure(error)) }
+                else if let data, data.count == length { finish(.success(data)) }
+                else { finish(.failure(audioFailure(L("Audio connection interrupted")))) }
+            }
         }
     }
     private func writeLine(_ line: String) throws { try write(Data((line + "\n").utf8)) }

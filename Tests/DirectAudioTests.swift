@@ -80,6 +80,26 @@ final class DirectAudioTests: XCTestCase {
         }
     }
 
+    func testAudioReadTimeoutCancelsOnlyThatWire() throws {
+        let closed = DispatchSemaphore(value: 0)
+        try exchange(kind: .microphone) { _ in
+            XCTAssertEqual(closed.wait(timeout: .now() + 2), .success)
+        } client: { peer in
+            defer { closed.signal() }
+            let wire = PeerAudioConnection()
+            try wire.connect(peer: peer)
+            XCTAssertThrowsError(try wire.next(timeout: 0.05)) {
+                XCTAssertEqual($0.localizedDescription, L("Audio receive timed out"))
+            }
+            XCTAssertThrowsError(try wire.next()) {
+                XCTAssertEqual($0.localizedDescription, L("Audio connection closed"))
+            }
+            XCTAssertThrowsError(try wire.connect(peer: peer)) {
+                XCTAssertEqual($0.localizedDescription, L("Audio connection closed"))
+            }
+        }
+    }
+
     func testSpeakerProbeAndRejectedKey() throws {
         try exchange(kind: .speaker) { wire in
             let request = try wire.response([String:String].self)
