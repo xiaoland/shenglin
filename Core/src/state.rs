@@ -69,10 +69,13 @@ enum Phase {
     Challenge,
     Proof,
     Ready(bool),
-    Connected {
-        last_name: Option<String>,
-        last_sent: Option<i64>,
-    },
+    Connected(Published),
+}
+
+#[derive(Default)]
+struct Published {
+    name: String,
+    sent: Option<i64>,
 }
 
 #[derive(uniffi::Object)]
@@ -84,6 +87,21 @@ pub struct StateSession {
     nonce: String,
     phase: Mutex<Phase>,
     proof: LinkProof,
+}
+
+impl StateSession {
+    // Socket callbacks and the maintenance timer are independent. A late receipt
+    // must never revive the connection before the platform gets to close it.
+    fn live_phase(
+        &self,
+        elapsed_millis: i64,
+    ) -> Result<std::sync::MutexGuard<'_, Phase>, CoreError> {
+        let phase = self.phase.lock().unwrap();
+        if self.proof.phase(elapsed_millis) == LinkPhase::Expired {
+            return Err(CoreError::Expired);
+        }
+        Ok(phase)
+    }
 }
 
 #[uniffi::export]
@@ -116,14 +134,17 @@ impl StateSession {
     /// Only the transport owns the clock and socket. Sending does not extend peer proof.
     pub fn next_action(&self, elapsed_millis: i64) -> StateAction {
         let phase = self.phase.lock().unwrap();
-        let Phase::Connected { last_sent, .. } = &*phase else {
+        let Phase::Connected(last) = &*phase else {
             return StateAction::Disconnect;
         };
         let LinkPhase::Verified { remaining_ms } = self.proof.phase(elapsed_millis) else {
             return StateAction::Disconnect;
         };
         const PERIOD: i64 = 5_000;
-        match last_sent.map(|at| at.saturating_add(PERIOD).saturating_sub(elapsed_millis)) {
+        match last
+            .sent
+            .map(|at| at.saturating_add(PERIOD).saturating_sub(elapsed_millis))
+        {
             Some(due) if due > 0 => StateAction::Wait {
                 millis: due.min(remaining_ms),
             },
@@ -133,31 +154,29 @@ impl StateSession {
         }
     }
 
-    pub fn name(&self, name: String) -> Option<String> {
-        let mut phase = self.phase.lock().unwrap();
-        let Phase::Connected { last_name, .. } = &mut *phase else {
-            return None;
-        };
-        let name = sign_name(name, self.key.clone());
-        if last_name.as_ref() == Some(&name.name) {
-            return None;
-        }
-        *last_name = Some(name.name.clone());
-        Some(Frame::Name { name }.line())
-    }
-
-    pub fn update(&self, update: PeerUpdate, elapsed_millis: i64) -> Result<String, CoreError> {
-        let mut phase = self.phase.lock().unwrap();
-        let Phase::Connected { last_sent, .. } = &mut *phase else {
+    /// Renaming alone never consumes a revision or postpones the next renewal.
+    pub fn publish(
+        &self,
+        name: String,
+        update: Option<PeerUpdate>,
+        elapsed_millis: i64,
+    ) -> Result<Vec<String>, CoreError> {
+        let mut phase = self.live_phase(elapsed_millis)?;
+        let Phase::Connected(last) = &mut *phase else {
             return Err(CoreError::WrongStep);
         };
-        *last_sent = Some(elapsed_millis);
-        let frame = Frame::Update {
-            update: update.clone(),
+        let mut lines = Vec::new();
+        let name = sign_name(name, self.key.clone());
+        if last.name != name.name {
+            last.name = name.name.clone();
+            lines.push(Frame::Name { name }.line());
         }
-        .line();
-        self.proof.sent(update);
-        Ok(frame)
+        if let Some(update) = update {
+            last.sent = Some(elapsed_millis);
+            self.proof.sent(update.clone());
+            lines.push(Frame::Update { update }.line());
+        }
+        Ok(lines)
     }
 
     pub fn receive(
@@ -167,7 +186,7 @@ impl StateSession {
         elapsed_millis: i64,
     ) -> Result<StateEvent, CoreError> {
         let frame = serde_json::from_str(&line).map_err(|_| CoreError::InvalidMessage)?;
-        let mut phase = self.phase.lock().unwrap();
+        let mut phase = self.live_phase(elapsed_millis)?;
         let key = self.key.clone();
         let remote = self.remote.clone();
         let event = match (&*phase, frame) {
@@ -227,23 +246,20 @@ impl StateSession {
             (Phase::Ready(wifi), Frame::Ready) => {
                 let event = StateEvent::Connected { wifi: *wifi };
                 self.proof.confirm(elapsed_millis);
-                *phase = Phase::Connected {
-                    last_name: None,
-                    last_sent: None,
-                };
+                *phase = Phase::Connected(Published::default());
                 event
             }
-            (Phase::Connected { .. }, Frame::Name { name })
+            (Phase::Connected(_), Frame::Name { name })
                 if valid_name(name.clone(), key.clone()) =>
             {
                 StateEvent::Name { name: name.name }
             }
-            (Phase::Connected { .. }, Frame::Update { update })
+            (Phase::Connected(_), Frame::Update { update })
                 if valid_update(update.clone(), key.clone(), remote.clone(), now) =>
             {
                 StateEvent::Update { update }
             }
-            (Phase::Connected { .. }, Frame::Ack { ack })
+            (Phase::Connected(_), Frame::Ack { ack })
                 if self.proof.accept(
                     ack.clone(),
                     key.clone(),

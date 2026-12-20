@@ -382,13 +382,11 @@ enum PeerService {
 
     func sendCurrentState() {
         guard let socket, let session = online?.session else { return }
-        sendCurrentName(on: socket)
-        do { socket.send(Data(try session.update(update: localUpdate(), elapsedMillis: elapsed).utf8)) }
-        catch { socket.close() }
-    }
-
-    private func sendCurrentName(on socket: LineSocket) {
-        if let line = online?.session.name(name: localName()) { socket.send(Data(line.utf8)) }
+        do {
+            for line in try session.publish(name: localName(), update: localUpdate(), elapsedMillis: elapsed) {
+                socket.send(Data(line.utf8))
+            }
+        } catch { socket.close() }
     }
 
     private func connectNext() {

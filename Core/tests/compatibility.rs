@@ -481,15 +481,17 @@ fn state_session_accepts_legacy_frames_only_after_mutual_proof() {
     assert!(read(ready).is_err());
     assert!(matches!(read(name), Ok(StateEvent::Name { name }) if name == "iPad"));
     assert!(read(json!({"kind":"name","name":sign_name("Mac".into(), vec![0;32])})).is_err());
-    assert!(session.name("Mac".into()).is_some());
-    assert!(session.name("Mac".into()).is_none());
+    let publish = |update, at| session.publish("Mac".into(), update, at);
+    assert_eq!(publish(None, 0).unwrap().len(), 1);
+    assert!(publish(None, 0).unwrap().is_empty());
+    assert!(session.publish(" Mac ".into(), None, 0).unwrap().is_empty());
     assert_eq!(
         session.next_action(19_999),
         StateAction::Renew { millis: 1 }
     );
     assert_eq!(session.next_action(20_000), StateAction::Disconnect);
     let update = sign_update("responder".into(), u64::MAX, true, true, 120, None, key());
-    let frame = session.update(update.clone(), 0).unwrap();
+    let frame = publish(Some(update.clone()), 0).unwrap().pop().unwrap();
     assert_eq!(session.next_action(4_999), StateAction::Wait { millis: 1 });
     assert_eq!(
         session.next_action(5_000),
@@ -506,12 +508,19 @@ fn state_session_accepts_legacy_frames_only_after_mutual_proof() {
     let ack = |role: &str| sign_ack(role.into(), 5, true, "applied".into(), Some(100), key());
     let reply = |role, now| session.receive(state_ack(ack(role)), now, 1_000);
     assert!(reply("responder", 100).is_err());
-    session
-        .update(
-            sign_update("initiator".into(), 5, true, true, 120, None, key()),
-            500,
-        )
+    let outgoing = sign_update("initiator".into(), 5, true, true, 120, None, key());
+    let frames = session
+        .publish("Renamed".into(), Some(outgoing), 500)
         .unwrap();
+    assert_eq!(frames.len(), 2);
+    assert_eq!(
+        serde_json::from_str::<Value>(&frames[0]).unwrap()["kind"],
+        "name"
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&frames[1]).unwrap()["kind"],
+        "update"
+    );
     assert_eq!(
         session.next_action(5_000),
         StateAction::Wait { millis: 500 }
@@ -527,8 +536,25 @@ fn state_session_accepts_legacy_frames_only_after_mutual_proof() {
         StateAction::Renew { millis: 1_000 }
     );
     // Renewal is due at 25s, but the last receipt at 1s only proves the peer until 21s.
-    session.update(update, 20_000).unwrap();
+    assert!(session
+        .publish("Renamed".into(), None, 19_999)
+        .unwrap()
+        .is_empty());
+    publish(Some(update.clone()), 20_000).unwrap();
     assert_eq!(session.next_action(20_999), StateAction::Wait { millis: 1 });
+    assert_eq!(session.next_action(21_000), StateAction::Disconnect);
+    // A delayed timer must not let a still-valid receipt revive an expired connection.
+    let late = sign_ack(
+        "responder".into(),
+        u64::MAX,
+        true,
+        "applied".into(),
+        None,
+        key(),
+    );
+    assert!(session.receive(state_ack(late), 101, 21_000).is_err());
+    assert!(publish(Some(update), 21_000).is_err());
+    assert!(publish(None, 21_000).is_err());
     assert_eq!(session.next_action(21_000), StateAction::Disconnect);
     assert!(read(json!({"kind":"unknown"})).is_err());
 }

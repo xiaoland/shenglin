@@ -131,11 +131,10 @@ fn connected(
             if let Some(revision) = revision {
                 let update =
                     local_update(p.role.clone(), revision, state, now(), None, p.key.clone());
-                send_line(&mut s, session.update(update, elapsed_ms())?)?;
-                sent_state = Some(state);
-                if let Some(line) = session.name(config.name.clone()) {
+                for line in session.publish(config.name.clone(), Some(update), elapsed_ms())? {
                     send_line(&mut s, line)?;
                 }
+                sent_state = Some(state);
             }
             match reader.fill_buf() {
                 Ok([]) => return Ok(()),

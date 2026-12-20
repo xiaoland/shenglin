@@ -145,6 +145,9 @@ final class ProtocolTests: XCTestCase {
             XCTAssertThrowsError(try session.receive(line: #"{"kind":"proof","nonce":"\#(nonce)","signature":42}"#, now: 100, elapsedMillis: 0))
             XCTAssertEqual(try session.receive(line: proof, now: 100, elapsedMillis: 0), .reply(line: #"{"kind":"ready"}"#))
             XCTAssertEqual(try session.receive(line: #"{"kind":"ready"}"#, now: 100, elapsedMillis: 0), .connected(wifi: false))
+            XCTAssertEqual(try session.publish(name: "Mac", update: nil, elapsedMillis: 1).count, 1)
+            XCTAssertTrue(try session.publish(name: "Mac", update: nil, elapsedMillis: 2).isEmpty)
+            XCTAssertThrowsError(try session.publish(name: "Mac", update: nil, elapsedMillis: 20_000))
         }
     }
 

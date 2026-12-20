@@ -2,6 +2,7 @@ package local.shenglin.core
 
 import org.json.JSONObject
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.Assert.assertEquals
 import uniffi.shenglin_core.*
@@ -29,10 +30,14 @@ class WireTest {
                 val readyB = b.receive(proofA.line, 100, 0) as StateEvent.Reply
                 assertEquals(StateEvent.Connected(true), a.receive(readyB.line, 100, 0))
                 assertEquals(StateEvent.Connected(true), b.receive(readyA.line, 100, 0))
-                assertEquals(StateEvent.Update(update), b.receive(a.update(update, 0), 100, 0))
+                val lines = a.publish("Mac", update, 0)
+                assertEquals(StateEvent.Name("Mac"), b.receive(lines.first(), 100, 0))
+                assertEquals(StateEvent.Update(update), b.receive(lines.last(), 100, 0))
+                assertTrue(a.publish("Mac", null, 1).isEmpty())
                 assertEquals(StateAction.Wait(1), a.nextAction(4999))
                 assertEquals(StateAction.Renew(5000), a.nextAction(5000))
                 assertEquals(StateAction.Disconnect, a.nextAction(20000))
+                assertThrows(CoreException.Expired::class.java) { a.publish("Mac", update, 20000) }
                 assertThrows(CoreException.InvalidMessage::class.java) { b.receive(line, 120, 0) }
             }
         }

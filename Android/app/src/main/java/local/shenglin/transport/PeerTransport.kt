@@ -1120,7 +1120,6 @@ class PeerTransport(private val context: Context, private val listener: Listener
                 is StateEvent.Connected -> {
                     if (peer.pending && !activate(peer)) { retry(); return }
                     phase = LinkPhase.Online(socket, session, event.wifi)
-                    sendCurrentName()
                     peer.linkChanged()
                 }
                 is StateEvent.Name -> if (peer.name != event.name) {
@@ -1130,7 +1129,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
                 }
                 is StateEvent.Update -> {
                     val ack = acceptRemoteUpdate(peer, event.update, "lan")
-                    transmit { stateAck(ack) }
+                    transmit { listOf(stateAck(ack)) }
                 }
                 is StateEvent.Ack -> Unit
             }
@@ -1145,12 +1144,12 @@ class PeerTransport(private val context: Context, private val listener: Listener
             }
         }
 
-        fun sendCurrentState() = transmit { it.update(localUpdate(peer), SystemClock.elapsedRealtime()) }
-        fun sendCurrentName() = transmit { it.name(deviceName) }
+        fun sendCurrentState() = transmit { it.publish(deviceName, localUpdate(peer), SystemClock.elapsedRealtime()) }
+        fun sendCurrentName() = transmit { it.publish(deviceName, null, SystemClock.elapsedRealtime()) }
 
-        private fun transmit(frame: (StateSession) -> String?) {
+        private fun transmit(frames: (StateSession) -> List<String>) {
             val current = online ?: return
-            try { frame(current.session)?.let { send(current.socket, it) } }
+            try { frames(current.session).forEach { send(current.socket, it) } }
             catch (error: Exception) { logFailure("state-build", error); disconnect(current.socket) }
         }
 
