@@ -73,13 +73,18 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     @Published private(set) var enabled = UserDefaults.standard.object(forKey: "listeningEnabled") as? Bool ?? true
     @Published private(set) var networkScope = NetworkScope(rawValue: UserDefaults.standard.string(forKey: "networkScope") ?? "") ?? .wifi
     @Published private(set) var spaceMode = SpaceMode(rawValue: UserDefaults.standard.string(forKey: "spaceMode") ?? "") ?? .nearbyOrWiFi
-    private struct BLEProof { let key: Data; let evidence: PeerLinkProof }
-    private var bleProofs = [UUID: BLEProof]()
+    private struct BLESession {
+        let key: Data
+        let evidence: PeerLinkProof
+        var ack: Data?
+        var verifiedKey: Data? { evidence.verified ? key : nil }
+    }
+    private var bleSessions = [UUID: BLESession]()
     private var wifiVerified: Bool { pairedPeerDisplays.contains(where: \.lan) }
     @Published private(set) var wifiIssue: String?
     var spaceAllowed: Bool { !spaceGates.isEmpty }
     var spaceStatus: String {
-        let summary = L("Verified via Bluetooth: %@ · LAN: %@ · %@", bleProofs.count, wifiVerified ? L("Authenticated") : L("Unverified"), !enabled ? L("Paused") : L("Devices in range: %@", spaceGates.count))
+        let summary = L("Verified via Bluetooth: %@ · LAN: %@ · %@", pairedPeerDisplays.filter(\.ble).count, wifiVerified ? L("Authenticated") : L("Unverified"), !enabled ? L("Paused") : L("Devices in range: %@", spaceGates.count))
         return wifiIssue.map { L("%@ · LAN error: %@", summary, $0) } ?? summary
     }
     private var manager: CBPeripheralManager?
@@ -97,7 +102,6 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     private var advertisingPending = false
     private var subscribed = Set<UUID>()
     private var pairedPeers = [PairedPeer]()
-    private var lastAckByCentral = [UUID: Data]()
     private var readSnapshots = [UUID: [CBUUID: Data]]()
     private var pendingBLE: PairingStore.Pending?
     var pairingPendingActivation: Bool { pendingBLE != nil || !pendingWiFiPeers.isEmpty }
@@ -227,7 +231,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             pairRegistration = .absent
             advertisingPending = false
             subscribed.removeAll()
-            bleProofs.removeAll()
+            bleSessions.removeAll()
             readSnapshots.removeAll()
             refreshSpace()
             let change = peerLedger.stopResponding(at: Int64(Date().timeIntervalSince1970))
@@ -251,14 +255,17 @@ struct PairedPeerDisplay: Identifiable, Equatable {
 
     private func refreshSpace(reset: Bool = false) {
         let now = Int64(Date().timeIntervalSince1970)
-        for central in Array(bleProofs.keys) where bleProofs[central]?.evidence.verified != true {
-            bleProofs.removeValue(forKey: central)
+        // Keep the revision until the central leaves so a retransmission cannot reopen an expired lease.
+        for (id, session) in bleSessions where !session.evidence.verified {
+            readSnapshots[id] = nil
+            bleSessions[id]?.ack = nil
+            if !subscribed.contains(id) { bleSessions[id] = nil }
         }
         var next = [String: SpaceGate]()
         for peer in pairedPeers where enabled {
             let source = sourceID(for: peer.key)
             var gate = reset ? SpaceGate() : spaceGates[source] ?? SpaceGate()
-            let ble = bleProofs.values.contains { $0.key == peer.key }
+            let ble = bleSessions.values.contains { $0.verifiedKey == peer.key }
             if gate.allows(spaceMode, ble: ble, wifi: wifiPeers[source]?.inScope == true, at: now) { next[source] = gate }
         }
         let removed = spaceGates.keys.filter { next[$0] == nil }
@@ -278,7 +285,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     private func refreshDisplays() {
         let displays = pairedPeers.map { peer in
             let source = sourceID(for: peer.key)
-            let ble = bleProofs.values.contains { $0.key == peer.key }
+            let ble = bleSessions.values.contains { $0.verifiedKey == peer.key }
             let wifi = wifiPeers[source]?.verified == true
             let control = controlLinks[source]?.status ?? .unconfigured
             let direct = control.connected
@@ -303,13 +310,6 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         if displays != pairedPeerDisplays { pairedPeerDisplays = displays }
     }
 
-    private func recordBLEProof(from central: UUID, key: Data, update: PeerQuietUpdate) {
-        let evidence = bleProofs[central].flatMap { $0.key == key ? $0.evidence : nil } ?? PeerLinkProof()
-        guard evidence.accept(update, key: key, remoteOrigin: localRole(for: key).remote.rawValue) else { return }
-        bleProofs[central] = BLEProof(key: key, evidence: evidence)
-        refreshSpace()
-    }
-
     func removePeer(_ id: String) {
         guard let peer = pairedPeers.first(where: { sourceID(for: $0.key) == id }) else { return }
         do {
@@ -321,10 +321,9 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             controlLinks.removeValue(forKey: id)?.stop()
             wifiPeers.removeValue(forKey: id)?.stop()
             wifiIssues.removeValue(forKey: id)
-            for central in Array(bleProofs.keys) where bleProofs[central]?.key == peer.key {
-                bleProofs.removeValue(forKey: central)
+            for (central, session) in bleSessions where session.key == peer.key {
+                bleSessions.removeValue(forKey: central)
                 readSnapshots.removeValue(forKey: central)
-                lastAckByCentral.removeValue(forKey: central)
             }
             refreshSpace()
             peerRemovalError = nil
@@ -503,7 +502,8 @@ struct PairedPeerDisplay: Identifiable, Equatable {
                 controlRegistration = .absent
                 pairRegistration = .absent
             }
-            bleProofs.removeAll()
+            subscribed.removeAll()
+            bleSessions.removeAll()
             readSnapshots.removeAll()
             refreshSpace()
             if pairingDeadline != nil { endBluetoothPairing(reason: L("Bluetooth off. Pairing stopped.")) }
@@ -565,10 +565,10 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             let snapshot: Data
             switch request.characteristic.uuid {
             case Self.stateAckID:
-                snapshot = lastAckByCentral[central] ?? Data()
+                snapshot = bleSessions[central]?.ack ?? Data()
             case Self.peerStateID:
                 expirePeerRequests()
-                snapshot = bleProofs[central].flatMap { currentLocalState(key: $0.key) } ?? Data()
+                snapshot = bleSessions[central]?.verifiedKey.flatMap { currentLocalState(key: $0) } ?? Data()
             case Self.pairInfoID:
                 snapshot = PairingFrame(kind: .info, session: Data(),
                     name: deviceName, pairingMode: pairingMode && (pairingDeadline.map { $0 > Date() } ?? false)).wire
@@ -684,29 +684,41 @@ struct PairedPeerDisplay: Identifiable, Equatable {
                                    peripheral: CBPeripheralManager) {
         guard enabled else { peripheral.respond(to: request, withResult: .unlikelyError); return }
         let now = Int64(Date().timeIntervalSince1970)
-        let authenticatedKey: Data
-        if let pendingKey = pendingBLE?.key, update.valid(key: pendingKey, expectedOrigin: PeerRole.initiator.rawValue, now: now) {
+        let central = request.central.identifier
+        let previous = bleSessions[central]
+        func verify(_ key: Data, _ remote: PeerRole) -> BLESession? {
+            let evidence = previous.flatMap { $0.key == key ? $0.evidence : nil } ?? PeerLinkProof()
+            guard evidence.accept(update, key: key, remoteOrigin: remote.rawValue, now: now) else { return nil }
+            return BLESession(key: key, evidence: evidence)
+        }
+        let proof: BLESession
+        if let pendingKey = pendingBLE?.key, let pending = verify(pendingKey, .initiator) {
             do {
                 pairedPeers = try PairingStore.promotePending(pendingKey)
                 pendingBLE = nil
                 startWiFi()
                 pairingStatus = L("Paired. Device added.")
-                authenticatedKey = pendingKey
+                proof = pending
             } catch {
                 peripheral.respond(to: request, withResult: .unlikelyError)
                 pairingStatus = L("Could not activate new pairing: %@", error.localizedDescription)
                 return
             }
-        } else if let matched = pairedPeers.first(where: { update.valid(key: $0.key, expectedOrigin: $0.localRole.remote.rawValue, now: now) })?.key {
-            authenticatedKey = matched
+        } else if let matched = pairedPeers.lazy.compactMap({ verify($0.key, $0.localRole.remote) }).first {
+            proof = matched
         } else {
             peripheral.respond(to: request, withResult: .unlikelyError)
             return
         }
-        let central = request.central.identifier
-        recordBLEProof(from: central, key: authenticatedKey, update: update)
+        guard proof.evidence.verified else {
+            peripheral.respond(to: request, withResult: .unlikelyError)
+            return
+        }
+        bleSessions[central] = proof
+        refreshSpace()
+        let authenticatedKey = proof.key
         let (result, target) = processPeerUpdate(update, key: authenticatedKey, now: now)
-        lastAckByCentral[central] = PeerStateAck(origin: localRole(for: authenticatedKey).rawValue, revision: update.revision,
+        bleSessions[central]?.ack = PeerStateAck(origin: localRole(for: authenticatedKey).rawValue, revision: update.revision,
             quiet: update.quiet, result: result, targetMilli: target, key: authenticatedKey).wire
         peripheral.respond(to: request, withResult: .success)
         publishAck(to: central)
@@ -810,14 +822,14 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     private func publishLocalState() {
         guard let manager, let characteristic = peerStateCharacteristic else { return }
         for central in characteristic.subscribedCentrals ?? [] {
-            guard let key = bleProofs[central.identifier]?.key,
+            guard let key = bleSessions[central.identifier]?.verifiedKey,
                   let data = currentLocalState(key: key) else { continue }
             _ = manager.updateValue(data, for: characteristic, onSubscribedCentrals: [central])
         }
     }
 
     private func receivePeerAck(_ request: CBATTRequest, peripheral: CBPeripheralManager) {
-        guard let key = bleProofs[request.central.identifier]?.key,
+        guard let key = bleSessions[request.central.identifier]?.verifiedKey,
               let data = request.value, data.count <= 512,
               let ack = try? PeerStateAck(wire: data),
               ack.valid(key: key, expectedOrigin: localRole(for: key).remote.rawValue) else {
@@ -886,7 +898,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     }
 
     private func publishAck(to id: UUID) {
-        guard let manager, let stateAckCharacteristic, let data = lastAckByCentral[id],
+        guard let manager, let stateAckCharacteristic, let data = bleSessions[id]?.ack,
               let central = stateAckCharacteristic.subscribedCentrals?.first(where: { $0.identifier == id }) else { return }
         _ = manager.updateValue(data, for: stateAckCharacteristic, onSubscribedCentrals: [central])
     }
@@ -908,8 +920,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         guard characteristic.uuid == Self.stateAckID else { return }
         readSnapshots.removeValue(forKey: central.identifier)
         subscribed.remove(central.identifier)
-        lastAckByCentral.removeValue(forKey: central.identifier)
-        if bleProofs.removeValue(forKey: central.identifier) != nil {
+        if bleSessions.removeValue(forKey: central.identifier) != nil {
             refreshSpace()
         }
         if subscribed.isEmpty {

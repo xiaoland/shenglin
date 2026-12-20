@@ -29,20 +29,20 @@ class BlePeers(private val context: Context, private val listener: Listener) {
         fun issue(message: String)
     }
 
-    class Peer(id: String, key: ByteArray, platform: String, localRole: String) {
-        @JvmField val id = id
-        @JvmField val platform = platform
-        @JvmField val localRole = localRole
+    class Peer(val id: String, key: ByteArray, private val platform: String, private val localRole: String) {
         private val key = key.clone()
-
-        init {
-            require(key.size == 32 && (localRole == "initiator" || localRole == "responder")) { "Invalid pairing" }
-            BleProtocol.central(platform, localRole)
+        val central = BleProtocol.central(platform, localRole)
+        val remote = when (localRole) {
+            "initiator" -> "responder"
+            "responder" -> "initiator"
+            else -> throw IllegalArgumentException("Invalid pairing")
         }
 
+        init { require(key.size == 32) { "Invalid pairing" } }
+
         fun key(): ByteArray = key.clone()
-        fun remote() = if (localRole == "initiator") "responder" else "initiator"
-        fun same(other: Peer) = id == other.id && platform == other.platform && localRole == other.localRole && key.contentEquals(other.key)
+        fun same(other: Peer?) = other != null && id == other.id && platform == other.platform &&
+            localRole == other.localRole && key.contentEquals(other.key)
     }
 
     companion object {
@@ -87,8 +87,7 @@ class BlePeers(private val context: Context, private val listener: Listener) {
     fun setPeers(values: List<Peer>) {
         assertMain()
         val next = LinkedHashMap<String, Peer>().apply { values.forEach { put(it.id, it) } }
-        val changed = next.size != peers.size || next.values.any { !it.same(peers[it.id] ?: return@any true) }
-        if (!changed) return
+        if (next.size == peers.size && next.values.all { it.same(peers[it.id]) }) return
         peers.clear()
         peers.putAll(next)
         restart()
@@ -112,10 +111,7 @@ class BlePeers(private val context: Context, private val listener: Listener) {
         started = false
         main.removeCallbacks(tick)
         val closingEpoch = epoch
-        verified.toList().forEach {
-            verified.remove(it)
-            listener.verifiedChanged(it)
-        }
+        clearVerified()
         // Leave the last signed clear queued for ATT or the peer's one-second read poll.
         main.postDelayed({ if (!started && epoch == closingEpoch) stopRuntime() }, 1_500)
         if (receiverRegistered) {
@@ -161,8 +157,8 @@ class BlePeers(private val context: Context, private val listener: Listener) {
                 issue(context.getString(R.string.bluetooth_off))
                 return
             }
-            val needCentral = peers.values.any { BleProtocol.central(it.platform, it.localRole) }
-            val needPeripheral = peers.values.any { !BleProtocol.central(it.platform, it.localRole) }
+            val needCentral = peers.values.any { it.central }
+            val needPeripheral = peers.values.any { !it.central }
             if (needCentral) startScan()
             if (needPeripheral && manager != null) startServer(manager)
         } catch (error: SecurityException) {
@@ -194,10 +190,13 @@ class BlePeers(private val context: Context, private val listener: Listener) {
         } catch (_: SecurityException) {
         }
         server = null
-        verified.toList().forEach {
-            verified.remove(it)
-            listener.verifiedChanged(it)
-        }
+        clearVerified()
+    }
+
+    private fun clearVerified() {
+        val previous = verified.toList()
+        verified.clear()
+        previous.forEach(listener::verifiedChanged)
     }
 
     fun isVerified(id: String) = id in verified
@@ -205,8 +204,8 @@ class BlePeers(private val context: Context, private val listener: Listener) {
     private fun refreshProof(id: String) {
         val now = elapsed()
         val value = started && (
-            centrals.values.any { it.peer.id == id && it.proof.verified(now) } ||
-                peripherals.values.any { it.peer?.id == id && it.proof.verified(now) }
+            centrals.values.any { it.peer.id == id && it.proof.phase(now) is LinkPhase.Verified } ||
+                peripherals.values.any { it.peer?.id == id && it.proof.phase(now) is LinkPhase.Verified }
             )
         val changed = if (value) verified.add(id) else verified.remove(id)
         if (changed) {
@@ -221,17 +220,14 @@ class BlePeers(private val context: Context, private val listener: Listener) {
             val now = elapsed()
             retryAfter.entries.removeIf { it.value <= now }
             centrals.values.toList().forEach { central ->
-                if ((!central.everVerified && now - central.connectedAt >= 12_000) ||
-                    (central.everVerified && !central.proof.verified(now))
-                ) central.close() else if (central.ready) {
+                if (central.proof.phase(now) == LinkPhase.Expired) central.close()
+                else if (central.ready) {
                     central.read(STATE_ACK)
                     central.read(PEER_STATE)
                 }
             }
             peripherals.values.toList().forEach { peripheral ->
-                if ((!peripheral.everVerified && now - peripheral.connectedAt >= 15_000) ||
-                    (peripheral.everVerified && !peripheral.proof.verified(now))
-                ) disconnect(peripheral)
+                if (peripheral.proof.phase(now) == LinkPhase.Expired) disconnect(peripheral)
             }
             if (now - lastPublish >= 5_000) publish()
             peers.keys.toList().forEach(::refreshProof)
@@ -269,7 +265,7 @@ class BlePeers(private val context: Context, private val listener: Listener) {
             val address = device.address
             if (centrals.containsKey(address) || centrals.size >= peers.size) return
             for (peer in peers.values) {
-                if (!BleProtocol.central(peer.platform, peer.localRole) || retryAfter.getOrDefault(peer.id + address, 0L) > elapsed()) continue
+                if (!peer.central || retryAfter.getOrDefault(peer.id + address, 0L) > elapsed()) continue
                 if (centrals.values.any { it.peer.id == peer.id }) continue
                 Central(peer, device).also { centrals[address] = it; it.connect() }
                 return
@@ -293,9 +289,8 @@ class BlePeers(private val context: Context, private val listener: Listener) {
 
     private inner class Central(val peer: Peer, private val device: BluetoothDevice) {
         val address = device.address
-        val connectedAt = elapsed()
         val generation = epoch
-        val proof = LinkProof()
+        val proof = LinkProof(elapsed() + 12_000)
         private val queue = ArrayDeque<Operation>()
         private var gatt: BluetoothGatt? = null
         private var service: BluetoothGattService? = null
@@ -303,8 +298,6 @@ class BlePeers(private val context: Context, private val listener: Listener) {
         var ready = false
             private set
         var closed = false
-            private set
-        var everVerified = false
             private set
 
         @SuppressLint("MissingPermission")
@@ -479,14 +472,11 @@ class BlePeers(private val context: Context, private val listener: Listener) {
                 when (id) {
                     STATE_ACK -> {
                         val ack = decodeAck(decode(data))
-                        if (proof.accept(ack, peer.key(), peer.remote(), wall(), elapsed())) {
-                            everVerified = true
-                            refreshProof(peer.id)
-                        }
+                        if (proof.accept(ack, peer.key(), peer.remote, wall(), elapsed())) refreshProof(peer.id)
                     }
                     PEER_STATE -> {
                         val update = decodeUpdate(decode(data))
-                        if (!validUpdate(update, peer.key(), peer.remote(), wall())) return
+                        if (!validUpdate(update, peer.key(), peer.remote, wall())) return
                         val ack = listener.receiveUpdate(peer.id, update)
                         write(PEER_ACK, encode(encodeAck(ack)))
                     }
@@ -527,14 +517,12 @@ class BlePeers(private val context: Context, private val listener: Listener) {
     }
 
     private inner class Peripheral(val device: BluetoothDevice) {
-        val connectedAt = elapsed()
-        val proof = LinkProof()
+        val proof = LinkProof(elapsed() + 15_000)
         val prepared = BleProtocol.PreparedWrite()
         val snapshots = HashMap<UUID, ByteArray>()
         val subscriptions = HashSet<UUID>()
         var peer: Peer? = null
         var mtu = 23
-        var everVerified = false
         var ack: ByteArray? = null
         var outgoing: ByteArray? = null
     }
@@ -672,7 +660,7 @@ class BlePeers(private val context: Context, private val listener: Listener) {
     }
 
     private fun advertise(generation: Long) {
-        if (!started || generation != epoch || server == null || peers.values.none { !BleProtocol.central(it.platform, it.localRole) }) return
+        if (!started || generation != epoch || server == null || peers.values.none { !it.central }) return
         lateinit var callback: AdvertiseCallback
         callback = object : AdvertiseCallback() {
             override fun onStartSuccess(settings: AdvertiseSettings) {
@@ -703,7 +691,7 @@ class BlePeers(private val context: Context, private val listener: Listener) {
     /** A GATT disconnect is the reliable event at which to re-arm a possibly consumed connectable advertisement. */
     @SuppressLint("MissingPermission")
     private fun restartAdvertising(generation: Long) {
-        if (!started || generation != epoch || server == null || peers.values.none { !BleProtocol.central(it.platform, it.localRole) }) return
+        if (!started || generation != epoch || server == null || peers.values.none { !it.central }) return
         val activeAdvertiser = advertiser ?: return
         val previous = advertiseCallback
         if (previous != null) {
@@ -771,28 +759,25 @@ class BlePeers(private val context: Context, private val listener: Listener) {
             if (id == STATE_WRITE) {
                 if (!started) return BluetoothGatt.GATT_FAILURE
                 val update = decodeUpdate(decode(bytes))
-                var match = peripheral.peer
-                if (match == null) match = peers.values.firstOrNull {
-                    !BleProtocol.central(it.platform, it.localRole) && validUpdate(update, it.key(), it.remote(), wall())
-                }
-                if (match == null || !validUpdate(update, match.key(), match.remote(), wall())) {
+                val candidates = peripheral.peer?.let { listOf(it) } ?: peers.values
+                val now = wall()
+                val match = candidates.firstOrNull { !it.central && validUpdate(update, it.key(), it.remote, now) }
+                if (match == null) {
                     Log.w("ShenglinBLE", "state rejected: no matching active identity, origin=${update.origin}")
                     return BluetoothGatt.GATT_FAILURE
                 }
                 peripheral.peer = match
-                peripheral.ack = encode(encodeAck(listener.receiveUpdate(match.id, update)))
-                notifyValue(peripheral, ackCharacteristic, peripheral.ack!!)
+                val response = encode(encodeAck(listener.receiveUpdate(match.id, update)))
+                peripheral.ack = response
+                notifyValue(peripheral, ackCharacteristic, response)
                 publish(peripheral)
                 return BluetoothGatt.GATT_SUCCESS
             }
             if (id == PEER_ACK) {
                 val peer = peripheral.peer ?: return BluetoothGatt.GATT_FAILURE
                 val ack = decodeAck(decode(bytes))
-                if (!validAck(ack, peer.key(), peer.remote())) return BluetoothGatt.GATT_FAILURE
-                if (peripheral.proof.accept(ack, peer.key(), peer.remote(), wall(), elapsed())) {
-                    peripheral.everVerified = true
-                    refreshProof(peer.id)
-                }
+                if (!validAck(ack, peer.key(), peer.remote)) return BluetoothGatt.GATT_FAILURE
+                if (peripheral.proof.accept(ack, peer.key(), peer.remote, wall(), elapsed())) refreshProof(peer.id)
                 return BluetoothGatt.GATT_SUCCESS
             }
         } catch (error: Exception) {

@@ -171,19 +171,20 @@ public extension LedgerSnapshot {
 }
 
 /// Native transports retain connection ownership; Rust verifies signed evidence and its lease.
-public final class PeerLinkProof {
-    private let core = LinkProof()
-    public init() {}
+public typealias PeerLinkProof = LinkProof
+
+public extension LinkProof {
+    convenience init() { self.init(firstDeadlineMs: nil) }
     private var elapsed: Int64 { Int64(ProcessInfo.processInfo.systemUptime * 1000) }
-    public func sent(_ update: PeerQuietUpdate) { core.sent(update: update) }
-    public func clear() { core.clear() }
-    public var verified: Bool { core.verified(elapsedMillis: elapsed) }
-    public func accept(_ ack: PeerStateAck, key: Data, remoteOrigin: String) -> Bool {
-        core.accept(ack: ack, key: key, remoteOrigin: remoteOrigin,
-                    wallSeconds: Int64(Date().timeIntervalSince1970), elapsedMillis: elapsed)
+    var verified: Bool {
+        if case .verified = phase(elapsedMillis: elapsed) { return true }
+        return false
     }
-    public func accept(_ update: PeerQuietUpdate, key: Data, remoteOrigin: String) -> Bool {
-        core.acceptUpdate(update: update, key: key, remoteOrigin: remoteOrigin,
-                          wallSeconds: Int64(Date().timeIntervalSince1970), elapsedMillis: elapsed)
+    func accept(_ ack: PeerStateAck, key: Data, remoteOrigin: String) -> Bool {
+        accept(ack: ack, key: key, remoteOrigin: remoteOrigin,
+               wallSeconds: Int64(Date().timeIntervalSince1970), elapsedMillis: elapsed)
+    }
+    func accept(_ update: PeerQuietUpdate, key: Data, remoteOrigin: String, now: Int64) -> Bool {
+        acceptUpdate(update: update, key: key, remoteOrigin: remoteOrigin, wallSeconds: now, elapsedMillis: elapsed)
     }
 }

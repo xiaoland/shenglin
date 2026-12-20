@@ -11,7 +11,13 @@ handler += server[server.index('    private func refreshSpace('):server.index(' 
 handler += server[server.index('    func removePeer('):server.index('    func restoreNow()')]
 source = r'''import Foundation
 struct Peer { let key: Data }
-struct Proof { let key: Data; var evidence: Self { self }; let verified = true }
+struct Proof {
+ let key: Data
+ var evidence: Self { self }
+ var verified = true
+ var verifiedKey: Data? { verified ? key : nil }
+ var ack: Data?
+}
 struct SpaceGate {
  func allows(_ mode: Bool, ble: Bool, wifi: Bool, at: Int64) -> Bool { ble || wifi }
 }
@@ -52,9 +58,10 @@ final class Probe {
  var cleared = [String]()
  func clearRemoteDemand(_ id: String) { cleared.append(id) }
  var wifiVerified = true
- var bleProofs: [UUID: Proof] = [:]
+ var subscribed = Set<UUID>()
+ var bleSessions: [UUID: Proof] = [:]
+ func tick() { refreshSpace() }
  var readSnapshots: [UUID: Data] = [:]
- var lastAckByCentral: [UUID: Data] = [:]
  var spaceGates: [String: SpaceGate] = [:]
  var peerRemovalError: String?
  var refreshed = 0
@@ -73,26 +80,34 @@ probe.pairedPeers = [android, mac]
 probe.microphone.update(peers: probe.pairedPeers)
 probe.speaker.update(peers: probe.pairedPeers)
 probe.wifiPeers = [a:aLink, m:mLink]
-probe.bleProofs = [aCentral:Proof(key: android.key), mCentral:Proof(key:mac.key)]
+probe.bleSessions = [aCentral:Proof(key: android.key), mCentral:Proof(key:mac.key)]
 probe.readSnapshots = [aCentral:Data([1]),mCentral:Data([2])]
-probe.lastAckByCentral = probe.readSnapshots
 probe.spaceGates = [a:SpaceGate(),m:SpaceGate()]
 PairingStore.failure = true
 probe.removePeer(a)
 assert(probe.pairedCount == 2 && probe.pairedPeers.map(\.key) == [android.key,mac.key])
 assert(probe.microphone.keys == [android.key,mac.key] && probe.speaker.keys == [android.key,mac.key])
 assert(!aLink.stopped && !mLink.stopped && probe.refreshed == 0 && probe.peerLedger.removed.isEmpty)
-assert(probe.bleProofs.count == 2 && probe.peerRemovalError != nil)
+assert(probe.bleSessions.count == 2 && probe.peerRemovalError != nil)
 PairingStore.failure = false; PairingStore.remaining = [mac]
 probe.removePeer(a)
 assert(probe.pairedCount == 1 && probe.pairedPeers.map(\.key) == [mac.key] && probe.isPaired)
 assert(aLink.stopped && !mLink.stopped && probe.wifiPeers[m] === mLink)
 assert(probe.wifiPeers[a] == nil && probe.peerLedger.removed == [a])
-assert(probe.bleProofs[aCentral] == nil && probe.bleProofs[mCentral]?.key == mac.key)
+assert(probe.bleSessions[aCentral] == nil && probe.bleSessions[mCentral]?.key == mac.key)
 assert(probe.readSnapshots[aCentral] == nil && probe.readSnapshots[mCentral] != nil)
-assert(probe.lastAckByCentral[aCentral] == nil && probe.spaceGates[a] == nil && probe.spaceGates[m] != nil)
+assert(probe.spaceGates[a] == nil && probe.spaceGates[m] != nil)
 assert(probe.refreshed == 1 && probe.peerRemovalError == nil)
 assert(probe.speaker.keys == [mac.key] && probe.microphone.keys == [mac.key])
+probe.subscribed.insert(mCentral)
+probe.bleSessions[mCentral]?.ack = Data([2])
+probe.bleSessions[mCentral]?.verified = false
+probe.tick()
+assert(probe.bleSessions[mCentral] != nil && probe.bleSessions[mCentral]?.ack == nil)
+assert(probe.readSnapshots[mCentral] == nil && probe.bleSessions[mCentral]?.verifiedKey == nil)
+probe.subscribed.remove(mCentral)
+probe.tick()
+assert(probe.bleSessions.isEmpty)
 let control = Link()
 control.onStop = { probe.clearRemoteDemand(m) }
 probe.controlLinks = [m:control]

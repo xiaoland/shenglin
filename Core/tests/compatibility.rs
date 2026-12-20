@@ -218,7 +218,7 @@ fn legacy_names_and_network_proofs() {
 
 #[test]
 fn link_proof_needs_matching_fresh_signed_ack() {
-    let p = LinkProof::new();
+    let p = LinkProof::new(None);
     p.sent(sign_update(
         "initiator".into(),
         u64::MAX,
@@ -247,11 +247,11 @@ fn link_proof_needs_matching_fresh_signed_ack() {
     );
     assert!(p.accept(good.clone(), key(), "responder".into(), 101, 1000));
     assert!(!p.accept(good, key(), "responder".into(), 101, 1001));
-    assert!(!p.verified(999));
-    assert!(p.verified(20999));
-    assert!(!p.verified(21000));
+    assert_eq!(p.phase(999), LinkPhase::Expired);
+    assert_eq!(p.phase(20999), LinkPhase::Verified { remaining_ms: 1 });
+    assert_eq!(p.phase(21000), LinkPhase::Expired);
     p.clear();
-    assert!(!p.verified(2000));
+    assert_eq!(p.phase(2000), LinkPhase::Waiting);
 }
 
 #[test]
@@ -481,4 +481,46 @@ fn state_session_accepts_legacy_frames_only_after_mutual_proof() {
     assert_eq!(session.next_action(20_999), StateAction::Wait { millis: 1 });
     assert_eq!(session.next_action(21_000), StateAction::Disconnect);
     assert!(read(json!({"kind":"unknown"})).is_err());
+}
+
+#[test]
+fn repeated_ble_updates_do_not_extend_proximity() {
+    let p = LinkProof::new(None);
+    let accept = |revision, wall, elapsed| {
+        let update = sign_update("initiator".into(), revision, false, true, 125, None, key());
+        p.accept_update(update, key(), "initiator".into(), wall, elapsed)
+    };
+    assert!(accept(2, 100, 1000));
+    assert!(accept(2, 109, 10000));
+    assert!(accept(1, 119, 20000));
+    assert_eq!(p.phase(20999), LinkPhase::Verified { remaining_ms: 1 });
+    assert_eq!(p.phase(21000), LinkPhase::Expired);
+    assert!(accept(3, 121, 22000));
+    assert_eq!(
+        p.phase(22000),
+        LinkPhase::Verified {
+            remaining_ms: 20_000
+        }
+    );
+}
+
+#[test]
+fn first_ble_deadline_only_applies_before_authentication() {
+    for wait in [12_000, 15_000] {
+        let p = LinkProof::new(Some(1000 + wait));
+        assert_eq!(p.phase(999 + wait), LinkPhase::Waiting);
+        assert_eq!(p.phase(1000 + wait), LinkPhase::Expired);
+        let update = sign_update("initiator".into(), 1, false, true, 120, None, key());
+        p.sent(update);
+        assert_eq!(p.phase(1000 + wait), LinkPhase::Expired);
+        let ack = sign_ack("responder".into(), 1, false, "applied".into(), None, key());
+        assert!(p.accept(ack, key(), "responder".into(), 102, wait));
+        assert_eq!(
+            p.phase(1000 + wait),
+            LinkPhase::Verified {
+                remaining_ms: 19_000
+            }
+        );
+        assert_eq!(p.phase(20_000 + wait), LinkPhase::Expired);
+    }
 }

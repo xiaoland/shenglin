@@ -476,18 +476,22 @@ pub fn volume_restore(
 struct ProofState {
     pending: std::collections::VecDeque<PeerUpdate>,
     authenticated_at: Option<i64>,
+    received_revision: Option<u64>,
 }
+
+#[derive(Debug, PartialEq, uniffi::Enum)]
+pub enum LinkPhase {
+    Waiting,
+    Verified { remaining_ms: i64 },
+    Expired,
+}
+
 #[derive(Default, uniffi::Object)]
 pub struct LinkProof {
+    first_deadline_ms: Option<i64>,
     state: Mutex<ProofState>,
 }
 impl LinkProof {
-    fn remaining_ms(&self, now: i64) -> Option<i64> {
-        let at = self.state.lock().unwrap().authenticated_at?;
-        let age = now.checked_sub(at)?;
-        (0..20_000).contains(&age).then(|| 20_000 - age)
-    }
-
     fn confirm(&self, elapsed_millis: i64) {
         self.state.lock().unwrap().authenticated_at = Some(elapsed_millis);
     }
@@ -495,9 +499,27 @@ impl LinkProof {
 #[uniffi::export]
 impl LinkProof {
     #[uniffi::constructor]
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(first_deadline_ms: Option<i64>) -> Self {
+        Self {
+            first_deadline_ms,
+            ..Self::default()
+        }
     }
+
+    pub fn phase(&self, elapsed_millis: i64) -> LinkPhase {
+        let deadline = self.first_deadline_ms;
+        match self.state.lock().unwrap().authenticated_at {
+            Some(at) => match elapsed_millis.checked_sub(at) {
+                Some(age @ 0..20_000) => LinkPhase::Verified {
+                    remaining_ms: 20_000 - age,
+                },
+                _ => LinkPhase::Expired,
+            },
+            None if deadline.is_some_and(|end| elapsed_millis >= end) => LinkPhase::Expired,
+            None => LinkPhase::Waiting,
+        }
+    }
+
     pub fn sent(&self, update: PeerUpdate) {
         let mut s = self.state.lock().unwrap();
         if let Some(old) = s.pending.iter_mut().find(|v| v.revision == update.revision) {
@@ -540,14 +562,17 @@ impl LinkProof {
         wall_seconds: i64,
         elapsed_millis: i64,
     ) -> bool {
+        let revision = update.revision;
         if !valid_update(update, key, remote_origin, wall_seconds) {
             return false;
         }
-        self.confirm(elapsed_millis);
+        // ATT may retransmit a valid update. Reply, but renew proximity only on progress.
+        let mut state = self.state.lock().unwrap();
+        if state.received_revision.is_none_or(|last| revision > last) {
+            state.received_revision = Some(revision);
+            state.authenticated_at = Some(elapsed_millis);
+        }
         true
-    }
-    pub fn verified(&self, elapsed_millis: i64) -> bool {
-        self.remaining_ms(elapsed_millis).is_some()
     }
     pub fn clear(&self) {
         *self.state.lock().unwrap() = ProofState::default()

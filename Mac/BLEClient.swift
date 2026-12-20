@@ -6,20 +6,18 @@ import ShenglinCore
 
 enum BLEConnectionState {
     case message(String)
-    case awaitingAck
-    case ready
+    case connected(PeerLinkProof)
 
     var text: String {
         switch self {
         case .message(let text): text
-        case .awaitingAck: L("Connected. Confirming control.")
-        case .ready: L("Connected")
+        case .connected(let proof): proof.verified ? L("Connected") : L("Connected. Confirming control.")
         }
     }
 
     var isReady: Bool {
-        if case .ready = self { return true }
-        return false
+        guard case .connected(let proof) = self else { return false }
+        return proof.verified
     }
 }
 
@@ -38,7 +36,7 @@ final class BLEClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
     private let rediscoverPeripheral: Bool
     private let otherAuthenticatedPeripherals: () -> Set<UUID>
     private var attempt = 0
-    var authenticatedPeripheralID: UUID? { authenticated ? peripheral?.identifier : nil }
+    var authenticatedPeripheralID: UUID? { linkProof.verified ? peripheral?.identifier : nil }
     private var loggedDiscoveries = Set<UUID>()
     private let onStatus: (BLEConnectionState) -> Void
     private let onPeerAck: (PeerStateAck) -> Void
@@ -47,10 +45,10 @@ final class BLEClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
     private let onPeerName: (String) -> Void
     private var central: CBCentralManager!
     private var peripheral: CBPeripheral?
-    private var stateWriteCharacteristic: CBCharacteristic?
-    private var stateAckCharacteristic: CBCharacteristic?
-    private var peerStateCharacteristic: CBCharacteristic?
-    private var peerAckWriteCharacteristic: CBCharacteristic?
+    private struct Channels {
+        let write, ack, state, reply: CBCharacteristic
+    }
+    private var channels: Channels?
     private var pairInfoCharacteristic: CBCharacteristic?
     private var reportedName: String?
     private let linkProof = PeerLinkProof()
@@ -58,9 +56,7 @@ final class BLEClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
     private var peerTimer: Timer?
     private var peerReadAt: Date?
     private var pollTick = 0
-    private var retryCount = 0
     private var stopped = false
-    private var authenticated = false
     private var skippedPeripherals = [UUID: Date]()
     init(key: Data, targetPeripheralID: UUID? = nil, rediscoverPeripheral: Bool = false,
          otherAuthenticatedPeripherals: @escaping () -> Set<UUID> = { [] }, localRole: PeerRole = .initiator,
@@ -91,12 +87,20 @@ final class BLEClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
         fflush(stdout)
     }
 
-    func stop() {
-        stopped = true
+    private func resetLink() {
+        channels = nil
         pendingPeer = nil
         linkProof.clear()
         peerTimer?.invalidate()
+        peerTimer = nil
         peerReadAt = nil
+        pairInfoCharacteristic = nil
+        reportedName = nil
+    }
+
+    func stop() {
+        stopped = true
+        resetLink()
         central.stopScan()
         if let peripheral { central.cancelPeripheralConnection(peripheral) }
     }
@@ -107,8 +111,9 @@ final class BLEClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
             report("BLUETOOTH ready; scanning target=\(targetPeripheralID?.uuidString ?? "any")")
             onStatus(.message(L("Looking for paired devices")))
             scanForPeer()
-
         } else {
+            resetLink()
+            peripheral = nil
             report("BLUETOOTH unavailable state=\(manager.state.rawValue)")
             onStatus(.message(manager.state == .unauthorized ? L("Bluetooth permission denied on Mac") : L("Bluetooth unavailable on Mac")))
         }
@@ -137,7 +142,6 @@ final class BLEClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
               !otherAuthenticatedPeripherals().contains(found.identifier),
               targetPeripheralID == nil || found.identifier == targetPeripheralID || rediscoverPeripheral else { return }
         peripheral = found
-        authenticated = false
         attempt += 1
         let currentAttempt = attempt
         manager.stopScan()
@@ -146,7 +150,7 @@ final class BLEClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
         manager.connect(found)
         if rediscoverPeripheral {
             DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self, weak found] in
-                guard let self, let found, !self.stopped, self.peripheral === found, self.attempt == currentAttempt, !self.authenticated else { return }
+                guard let self, let found, !self.stopped, self.peripheral === found, self.attempt == currentAttempt, !self.linkProof.verified else { return }
                 self.central.cancelPeripheralConnection(found)
             }
         }
@@ -162,39 +166,25 @@ final class BLEClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
     }
 
     func centralManager(_ manager: CBCentralManager, didFailToConnect found: CBPeripheral, error: Error?) {
-        guard peripheral === found else { return }
-        guard !stopped else { return }
-        report("CONNECT FAILED \(String(describing: error))")
-        onStatus(.message(L("Connection failed. Retrying…")))
-        if rediscoverPeripheral || (targetPeripheralID == nil && !authenticated) { scanAfterRejecting(found) }
-        else { manager.connect(found) }
+        reconnect(found, message: L("Connection failed. Retrying…"))
     }
 
     func centralManager(_ manager: CBCentralManager, didDisconnectPeripheral found: CBPeripheral, error: Error?) {
-        guard peripheral === found else { return }
-        guard !stopped else { return }
-        report("DISCONNECTED; reconnecting")
-        onStatus(.message(L("Connection lost. Reconnecting…")))
-        stateWriteCharacteristic = nil
-        stateAckCharacteristic = nil
-        pendingPeer = nil
-        linkProof.clear()
-        peerTimer?.invalidate()
-        peerTimer = nil
-        peerReadAt = nil
-        peerStateCharacteristic = nil
-        peerAckWriteCharacteristic = nil
-        pairInfoCharacteristic = nil
-        reportedName = nil
-        if rediscoverPeripheral || (targetPeripheralID == nil && !authenticated) { scanAfterRejecting(found) }
-        else { manager.connect(found) }
+        reconnect(found, message: L("Connection lost. Reconnecting…"))
     }
 
-    private func scanAfterRejecting(_ found: CBPeripheral) {
-        // CoreBluetooth identifiers can change when an Android peripheral restarts. A saved
-        // identifier is a discovery hint; only the existing signed ACK authenticates its key.
-        if !authenticated { skippedPeripherals[found.identifier] = Date().addingTimeInterval(30) }
-        authenticated = false
+    private func reconnect(_ found: CBPeripheral, message: String) {
+        guard peripheral === found, !stopped else { return }
+        let verified = linkProof.verified
+        resetLink()
+        report(message)
+        onStatus(.message(message))
+        if !rediscoverPeripheral && (targetPeripheralID != nil || verified) {
+            central.connect(found)
+            return
+        }
+        // Android identifiers can rotate. Avoid blocking discovery on a rejected candidate.
+        if !verified { skippedPeripherals[found.identifier] = Date().addingTimeInterval(30) }
         peripheral = nil
         scanForPeer()
         DispatchQueue.main.asyncAfter(deadline: .now() + 31) { [weak self] in
@@ -205,8 +195,7 @@ final class BLEClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
     }
 
     func peripheral(_ found: CBPeripheral, didDiscoverServices error: Error?) {
-        guard peripheral === found else { return }
-        guard !stopped else { return }
+        guard peripheral === found, !stopped else { return }
         if let error { report("SERVICE ERROR \(error)"); onStatus(.message(L("Service discovery failed. Reconnecting…"))); central.cancelPeripheralConnection(found); return }
         for service in found.services ?? [] where service.uuid == serviceID {
             found.discoverCharacteristics([stateWriteID, stateAckID, peerStateID, peerAckWriteID], for: service)
@@ -217,140 +206,125 @@ final class BLEClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
     }
 
     func peripheral(_ found: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
-        guard peripheral === found else { return }
-        guard !stopped else { return }
+        guard peripheral === found, !stopped else { return }
         if service.uuid == pairServiceID {
             pairInfoCharacteristic = service.characteristics?.first(where: { $0.uuid == pairInfoID })
             if let pairInfoCharacteristic { found.readValue(for: pairInfoCharacteristic) }
             return
         }
-        if let error { report("CHARACTERISTIC ERROR \(error)"); onStatus(.message(L("Incomplete service. Reconnecting…"))); central.cancelPeripheralConnection(found); return }
-        stateWriteCharacteristic = service.characteristics?.first(where: { $0.uuid == stateWriteID })
-        stateAckCharacteristic = service.characteristics?.first(where: { $0.uuid == stateAckID })
-        peerStateCharacteristic = service.characteristics?.first(where: { $0.uuid == peerStateID })
-        peerAckWriteCharacteristic = service.characteristics?.first(where: { $0.uuid == peerAckWriteID })
-        guard let stateAckCharacteristic, stateWriteCharacteristic != nil,
-              peerStateCharacteristic != nil, peerAckWriteCharacteristic != nil else { report("SERVICE INCOMPLETE"); onStatus(.message(L("Incomplete service. Reconnecting…"))); central.cancelPeripheralConnection(found); return }
-        found.setNotifyValue(true, for: stateAckCharacteristic)
-        if let peerStateCharacteristic, peerAckWriteCharacteristic != nil {
-            found.setNotifyValue(true, for: peerStateCharacteristic)
+        func channel(_ id: CBUUID) -> CBCharacteristic? { service.characteristics?.first { $0.uuid == id } }
+        guard error == nil, let write = channel(stateWriteID), let ack = channel(stateAckID),
+              let state = channel(peerStateID), let reply = channel(peerAckWriteID) else {
+            report("SERVICE INCOMPLETE")
+            onStatus(.message(L("Incomplete service. Reconnecting…")))
+            central.cancelPeripheralConnection(found)
+            return
         }
+        channels = Channels(write: write, ack: ack, state: state, reply: reply)
+        found.setNotifyValue(true, for: ack)
+        found.setNotifyValue(true, for: state)
     }
 
     func peripheral(_ found: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
-        guard peripheral === found else { return }
-        guard !stopped else { return }
-        if characteristic.uuid == peerStateID {
+        guard peripheral === found, !stopped, let channels else { return }
+        if characteristic === channels.state {
             if error == nil, characteristic.isNotifying { readPeerState() }
             return
         }
-        guard characteristic.uuid == stateAckID else { return }
+        guard characteristic === channels.ack else { return }
         if let error { report("ACK SUBSCRIPTION FAILED \(error)"); onStatus(.message(L("Could not subscribe to acknowledgments. Reconnecting…"))); central.cancelPeripheralConnection(found); return }
         guard characteristic.isNotifying else { return }
         report("READY; reconciling current input state")
-        onStatus(.awaitingAck)
+        onStatus(.connected(linkProof))
         sendCurrentState()
-        if peerStateCharacteristic != nil && peerAckWriteCharacteristic != nil {
-            peerTimer?.invalidate()
-            pollTick = 0
-            peerTimer = Timer.scheduledTimer(withTimeInterval: 1,
-                                             repeats: true) { [weak self] _ in
-                guard let self, !self.stopped else { return }
-                self.readPeerState()
-                self.pollTick += 1
-                if self.pollTick >= Int(PeerTiming.renewalSeconds) {
-                    self.pollTick = 0
-                    // Even an idle signed update renews the iPad's BLE space proof.
-                    self.sendCurrentState()
-                    if let found = self.peripheral, let info = self.pairInfoCharacteristic {
-                        found.readValue(for: info)
-                    }
-                }
-            }
+        peerTimer?.invalidate()
+        pollTick = 0
+        peerTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            guard let self, !self.stopped else { return }
+            self.readPeerState()
+            self.pollTick += 1
+            guard self.pollTick >= Int(PeerTiming.renewalSeconds) else { return }
+            self.pollTick = 0
+            self.sendCurrentState()
+            if let info = self.pairInfoCharacteristic { self.peripheral?.readValue(for: info) }
         }
     }
 
     private func readPeerState() {
-        guard let found = peripheral, let peerState = peerStateCharacteristic,
+        guard let found = peripheral, let peerState = channels?.state,
               peerReadAt.map({ Date().timeIntervalSince($0) >= 3 }) ?? true else { return }
         peerReadAt = Date()
         found.readValue(for: peerState)
     }
 
     func sendCurrentState() {
-        guard !stopped, let found = peripheral, let stateWriteCharacteristic else { return }
+        guard !stopped, let found = peripheral, let write = channels?.write else { return }
         let update = localUpdate()
         pendingPeer = update
-        linkProof.sent(update)
-        retryCount = 0
-        found.writeValue(update.wire, for: stateWriteCharacteristic, type: .withResponse)
+        linkProof.sent(update: update)
+        found.writeValue(update.wire, for: write, type: .withResponse)
         report("PEER STATE rev=\(update.revision) quiet=\(update.quiet)")
         schedulePeerAckRead(revision: update.revision)
     }
 
-    private func schedulePeerAckRead(revision: UInt64) {
+    private func schedulePeerAckRead(revision: UInt64, retries: Int = 4) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
             guard let self, let pending = self.pendingPeer, pending.revision == revision,
-                  !self.stopped, let found = self.peripheral, let ack = self.stateAckCharacteristic else { return }
-            if self.retryCount >= 4 || pending.validUntil <= Int64(Date().timeIntervalSince1970) {
+                  !self.stopped, let found = self.peripheral, let ack = self.channels?.ack else { return }
+            if retries == 0 || pending.validUntil <= Int64(Date().timeIntervalSince1970) {
                 self.report("NO PEER ACK rev=\(revision)")
                 self.onStatus(.message(L("Status unconfirmed. Reconnecting…")))
                 self.pendingPeer = nil
                 self.central.cancelPeripheralConnection(found)
                 return
             }
-            self.retryCount += 1
             found.readValue(for: ack)
-            self.schedulePeerAckRead(revision: revision)
+            self.schedulePeerAckRead(revision: revision, retries: retries - 1)
         }
     }
 
     func peripheral(_ found: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
-        guard peripheral === found else { return }
-        guard !stopped else { return }
+        guard peripheral === found, !stopped else { return }
         if let error { report("GATT WRITE FAILED \(error)"); onStatus(.message(L("Send failed. Reconnecting…"))); central.cancelPeripheralConnection(found) }
         else { report("GATT write accepted; awaiting application ACK") }
     }
 
     func peripheral(_ found: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         guard peripheral === found, !stopped else { return }
-        if characteristic.uuid == pairInfoID {
+        if characteristic === pairInfoCharacteristic {
             if error == nil, let data = characteristic.value,
                let info = try? PairingFrame(wire: data),
                info.version == 3, info.kind == .info,
                let name = info.name?.trimmingCharacters(in: .whitespacesAndNewlines),
                !name.isEmpty, name.count <= 32 {
                 reportedName = name
-                if authenticated { onPeerName(name) }
+                if linkProof.verified { onPeerName(name) }
             }
             return
         }
-        if characteristic.uuid == peerStateID {
+        guard let channels else { return }
+        if characteristic === channels.state {
             peerReadAt = nil
-            guard !stopped, error == nil, let data = characteristic.value,
+            guard error == nil, let data = characteristic.value,
                   let update = try? PeerQuietUpdate(wire: data),
                   update.valid(key: key, expectedOrigin: localRole.remote.rawValue,
                                now: Int64(Date().timeIntervalSince1970)) else { return }
             let result = onPeerState(update)
-            guard let ackWrite = peerAckWriteCharacteristic else { return }
             let ack = PeerStateAck(origin: localRole.rawValue, revision: update.revision,
                                    quiet: update.quiet, result: result, key: key)
-            found.writeValue(ack.wire, for: ackWrite, type: .withResponse)
+            found.writeValue(ack.wire, for: channels.reply, type: .withResponse)
             return
         }
-        if characteristic.uuid == stateAckID, error == nil, let data = characteristic.value,
+        if characteristic === channels.ack, error == nil, let data = characteristic.value,
            let ack = try? PeerStateAck(wire: data),
            let pendingPeer, ack.revision == pendingPeer.revision,
            linkProof.accept(ack, key: key, remoteOrigin: localRole.remote.rawValue) {
             report("PEER ACK rev=\(ack.revision) result=\(ack.result)")
             self.pendingPeer = nil
-            authenticated = true
-            onStatus(.ready)
+            onStatus(.connected(linkProof))
             onAuthenticated(found.identifier)
             if let reportedName { onPeerName(reportedName) }
             onPeerAck(ack)
-            return
         }
-
     }
 }

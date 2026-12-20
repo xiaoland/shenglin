@@ -102,7 +102,7 @@ impl StateSession {
             medium,
             nonce: B64.encode(random_bytes(16)?),
             phase: Mutex::new(Phase::Challenge),
-            proof: LinkProof::new(),
+            proof: LinkProof::default(),
         })
     }
 
@@ -119,16 +119,16 @@ impl StateSession {
         let Phase::Connected { last_sent, .. } = &*phase else {
             return StateAction::Disconnect;
         };
-        let Some(remaining) = self.proof.remaining_ms(elapsed_millis) else {
+        let LinkPhase::Verified { remaining_ms } = self.proof.phase(elapsed_millis) else {
             return StateAction::Disconnect;
         };
         const PERIOD: i64 = 5_000;
         match last_sent.map(|at| at.saturating_add(PERIOD).saturating_sub(elapsed_millis)) {
             Some(due) if due > 0 => StateAction::Wait {
-                millis: due.min(remaining),
+                millis: due.min(remaining_ms),
             },
             _ => StateAction::Renew {
-                millis: PERIOD.min(remaining),
+                millis: PERIOD.min(remaining_ms),
             },
         }
     }

@@ -41,9 +41,8 @@ struct PeerQuietUpdate: Codable {
 final class Server {
  static let stateAckID = "ack", peerStateID = "state", pairInfoID = "info", pairResponseID = "pairResponse"
  static let pairWriteID = "pairWrite", peerAckWriteID = "peerAck", stateWriteID = "stateWrite"
- struct Proof { let key: Data }
- var bleProofs = [UUID: Proof]()
- var lastAckByCentral = [UUID: Data]()
+ struct Proof { let key: Data; var ack: Data?; var verifiedKey: Data? { key } }
+ var bleSessions = [UUID: Proof]()
  var readSnapshots = [UUID: [CBUUID: Data]]()
  var deviceName = "iPad"
  var pairingMode = false
@@ -58,7 +57,7 @@ final class Server {
  func receivePeerUpdate(_ update: PeerQuietUpdate, request: CBATTRequest, peripheral: CBPeripheralManager) { writes.append(request.value!); peripheral.respond(to: request, withResult: .success) }
 ''' + callbacks + r'''}
 let server = Server(), manager = CBPeripheralManager(), first = UUID(), second = UUID()
-server.bleProofs[first] = .init(key: Data([1])); server.bleProofs[second] = .init(key: Data([2]))
+server.bleSessions[first] = .init(key: Data([1])); server.bleSessions[second] = .init(key: Data([2]))
 let initial = CBATTRequest(first, Server.peerStateID)
 server.peripheralManager(manager, didReceiveRead: initial)
 let fragment = CBATTRequest(first, Server.peerStateID, 5)
