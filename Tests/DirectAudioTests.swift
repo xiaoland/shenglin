@@ -211,6 +211,7 @@ final class DirectAudioTests: XCTestCase {
             let request = try wire.readRequest()
             XCTAssertEqual(request.operation, .play)
             XCTAssertEqual(request.fields["volume"], "1")
+            XCTAssertNil(request.fields["codec"])
             try wire.respond(SpeakerProtocol.Ready(level: initial))
             for batch in 1...6 {
                 if batch == 4 { XCTAssertEqual(try SpeakerProtocol.volumeCommand(from: wire.next()), edited) }
@@ -227,6 +228,7 @@ final class DirectAudioTests: XCTestCase {
             try wire.request(.play, volume: true)
             let ready = try wire.response(SpeakerProtocol.Ready.self)
             XCTAssertTrue(ready.ready)
+            XCTAssertNil(ready.codec)
             XCTAssertEqual(ready.volume, initial.value)
             var hardware: SpeakerVolumeSync.Controls?
             let sync = SpeakerVolumeSync(initial: initial, read: { hardware }, write: { hardware = $0; return hardware })
@@ -262,13 +264,19 @@ final class DirectAudioTests: XCTestCase {
 
     func testDirectOpusConfirmsIdleOutputBeforeFillingTheMediaWindow() throws {
         try exchange(kind: .speaker) { wire in
+            let request = try wire.readRequest()
+            XCTAssertEqual(request.operation, .play)
+            XCTAssertEqual(request.fields["codec"], "opus")
+            try wire.respond(SpeakerProtocol.Ready(level: nil, opus: true))
             for _ in 0..<SpeakerProtocol.acknowledgementInterval { XCTAssertEqual(try wire.next().first, 5) }
             try wire.send(SpeakerProtocol.acknowledgement)
         } client: { peer in
             let wire = PeerAudioConnection(kind: .speaker)
             defer { wire.cancel() }
-            try wire.connect(peer: peer)
+            try wire.connect(peer: peer, waitingForWake: true)
             let encoder = try XCTUnwrap(SpeakerOpusEncoder())
+            try wire.request(.play, opus: true)
+            XCTAssertEqual(try wire.response(SpeakerProtocol.Ready.self).codec, "opus")
             let buffer = AudioPacketBuffer(packetBytes: SpeakerProtocol.packetBytes)
             var acknowledged = false
             XCTAssertThrowsError(try SpeakerProtocol.play(over: wire, packets: buffer,
