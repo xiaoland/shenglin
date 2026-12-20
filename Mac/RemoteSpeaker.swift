@@ -360,7 +360,7 @@ final class RemoteSpeaker {
 
 @available(macOS 14.2, *)
 final class SpeakerCapture {
-    let packets = AudioPacketBuffer(packetBytes: SpeakerProtocol.packetBytes, subject: L("System audio"))
+    let packets = AudioPacketBuffer(packetBytes: SpeakerProtocol.packetBytes, subject: L("System audio"), overflow: .dropOldest)
     private var tap: AudioObjectID = 0
     private var aggregate: AudioObjectID = 0
     private var io: AudioDeviceIOProcID?

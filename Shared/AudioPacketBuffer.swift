@@ -1,13 +1,17 @@
 import Foundation
 
-/// The tap never waits for the network; a receiver that falls behind must reconnect.
+/// The tap never waits for the network. Live playback can skip stale audio.
 public final class AudioPacketBuffer {
+    public enum Overflow { case fail, dropOldest }
+    private let overflow: Overflow
     private let packetBytes: Int
     private let subject: String
     private let condition = NSCondition()
     private var bytes = Data()
     private var failure: Error?
-    public init(packetBytes: Int = 960 * 4, subject: String = L("Microphone")) {
+    public init(packetBytes: Int = 960 * 4, subject: String = L("Microphone"), overflow: Overflow = .fail) {
+        precondition(packetBytes > 0)
+        self.overflow = overflow
         self.packetBytes = packetBytes
         self.subject = subject
     }
@@ -15,8 +19,21 @@ public final class AudioPacketBuffer {
     public func append(_ data: Data) {
         condition.lock(); defer { condition.unlock() }
         guard failure == nil else { return }
-        if bytes.count + data.count > packetBytes * 10 { failure = audioFailure(L("The receiving device did not read audio in time")) }
-        else { bytes.append(data) }
+        let excess = bytes.count + data.count - packetBytes * 10
+        if excess <= 0 {
+            bytes.append(data)
+        } else if overflow == .dropOldest {
+            // Discard whole packets even if a tap callback straddles a packet boundary.
+            let skip = ((excess - 1) / packetBytes + 1) * packetBytes
+            if skip >= bytes.count {
+                bytes = Data(data.dropFirst(skip - bytes.count))
+            } else {
+                bytes.removeFirst(skip)
+                bytes.append(data)
+            }
+        } else {
+            failure = audioFailure(L("The receiving device did not read audio in time"))
+        }
         condition.signal()
     }
     public func close(_ error: Error? = nil) {

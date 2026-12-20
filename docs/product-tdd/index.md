@@ -84,7 +84,7 @@ iPad 系统录音读数没有 owner，声邻自身采集期间本地保护输出
 
 iPad 直连探测可以在认证后附带临时端口 `invitePort` 和一次性标识 `inviteID` 和 `nextInviteID`。iPad 从当前连接取得 Mac 的数值地址，向该端口发起[系统后台下载](https://developer.apple.com/documentation/foundation/downloading-files-in-the-background)。每台 Mac 最多等待两份独立邀请，播放握手同时补充已用的邀请，减少系统调度新请求时的空档。Mac 在等待期间发出 HTTP 分块响应，用 JSON 前导空白避免传输空闲超时，选中输出时才完成邀请。HTTP 不传配对密钥、设备名或音频。邀请只能唤醒接收端，实际播放仍需重新认证并检查授权。停止接收或撤销授权会取消相关下载，系统终止进程后不恢复接收开关。后台传输可能被系统推迟，尤其是应用仍在后台时发起的下一次请求。
 
-接收端在 `_shenglin-spk._tcp` 发布 `serviceName(pairKey)-接收端配对角色`。扬声器 v1 复用麦克风 v1 的有界 JSON 行、会话密钥和加密记录格式，认证签名消息改为 `speaker-open|1` 和 `speaker-ready|1`。Mac 发送控制记录 `{"operation":"play"}`。接收端完成播放器初始化后回复 `{"ready":true}`，随后接收类型 2 的 48 kHz 立体声交错 Float32LE，每包 960 帧。接收端校验包长和有限样本，每接收并排入播放器四包后返回单字节记录 `0x03`。发送端最多允许三组未确认的包（240 ms），以免每 80 ms 停下来等待一次跨网往返。接收方也限制播放缓冲。
+接收端在 `_shenglin-spk._tcp` 发布 `serviceName(pairKey)-接收端配对角色`。扬声器 v1 复用麦克风 v1 的有界 JSON 行、会话密钥和加密记录格式，认证签名消息改为 `speaker-open|1` 和 `speaker-ready|1`。Mac 发送控制记录 `{"operation":"play"}`。接收端完成播放器初始化后回复 `{"ready":true}`，随后接收类型 2 的 48 kHz 立体声交错 Float32LE，每包 960 帧。接收端校验包长和有限样本，每接收并排入播放器四包后返回单字节记录 `0x03`。发送端最多允许三组未确认的包（240 ms），以免每 80 ms 停下来等待一次跨网往返。Mac 的扬声器采集缓冲最多保留 200 ms，短时积压时按整包丢弃最旧的音频。网络确认超时仍断开。接收方也限制播放缓冲。
 
 iPad 在已认证的扬声器探测响应中用 `volume: true` 表示支持系统媒体音量同步。Mac 驱动通过 `NASV` 接收带名称和音量能力的设备列表，仅给支持的设备注册输出音量和静音控件，音频流本身不再施加增益。旧驱动仍使用 `NASS` 设备列表。
 

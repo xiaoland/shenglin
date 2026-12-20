@@ -34,6 +34,24 @@ final class AudioPacketBufferTests: XCTestCase {
         XCTAssertThrowsError(try SpeakerProtocol.pcm(from: input))
     }
 
+    func testSpeakerOverrunSkipsOldPacketsAndKeepsPartialFramesAligned() throws {
+        let samples = AudioPacketBuffer(packetBytes: 4, overflow: .dropOldest)
+        samples.append(Data(0..<40))
+        samples.append(Data([40]))
+        XCTAssertEqual(try samples.next(), Data(4..<8))
+        samples.append(Data(41..<44))
+        for offset in stride(from: 8, to: 44, by: 4) {
+            XCTAssertEqual(try samples.next(), Data(UInt8(offset)..<UInt8(offset + 4)))
+        }
+        XCTAssertNil(try samples.read(until: .distantPast))
+        samples.append(Data(0..<3))
+        samples.append(Data(3..<80))
+        XCTAssertEqual(try samples.next(), Data(40..<44))
+        samples.close()
+        samples.append(Data(0..<80))
+        XCTAssertThrowsError(try samples.next())
+    }
+
     func testSlowReceiverCannotAccumulateUnboundedAudio() {
         let samples = AudioPacketBuffer()
         samples.append(Data(count: 960 * 4 * 10))
