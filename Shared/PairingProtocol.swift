@@ -27,6 +27,7 @@ public enum PeerName {
 
 public enum PeerPlatform: String, Codable, Sendable {
     case mac, ipad, android, windows
+    public var providesAudio: Bool { self != .mac }
     public var displayName: String { switch self { case .mac: "Mac"; case .ipad: "iPad"; case .android: "Android"; case .windows: "Windows" } }
 }
 
@@ -56,6 +57,14 @@ public struct PairedPeer: Codable, Sendable {
     public var audioAddress: DirectAudioAddress?
     /// Learned only after a paired iPad answered the encrypted control channel.
     public var discoveredRoute: DeviceRoute?
+    // Decode legacy optional grants only at the relationship boundary.
+    var sharedAudio: Set<AudioKind> {
+        var granted = Set<AudioKind>()
+        if microphoneShared == true { granted.insert(.microphone) }
+        if platform == .mac && speakerShared == true { granted.insert(.speaker) }
+        return granted
+    }
+
     public var effectiveAudioAddress: DirectAudioAddress? {
         audioAddress ?? discoveredRoute?.audioAddress
     }

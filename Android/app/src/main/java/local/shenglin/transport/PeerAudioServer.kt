@@ -24,6 +24,11 @@ import java.util.concurrent.TimeUnit
 internal data class AudioPeer(val id: String, val name: String, val key: ByteArray, val role: String, val directAudioPort: Int?)
 
 internal typealias AudioKind = uniffi.shenglin_core.AudioKind
+internal fun audioKinds(platform: String) = if (platform == "mac") AudioKind.entries else listOf(AudioKind.MICROPHONE)
+internal val AudioKind.grantKey get() = when (this) {
+    AudioKind.MICROPHONE -> "microphoneShared"
+    AudioKind.SPEAKER -> "speakerShared"
+}
 private val AudioKind.serviceType get() = if (this == AudioKind.MICROPHONE) "_shenglin-mic._tcp." else "_shenglin-spk._tcp."
 internal val AudioKind.label get() = if (this == AudioKind.MICROPHONE) R.string.microphone else R.string.speaker
 

@@ -73,7 +73,7 @@ enum DirectStatus: Equatable {
     // grant on receipt because the user can revoke it while a frame is in flight.
     private func outgoing() -> CoordinationFrame {
         let active = enabled()
-        let sharesAudio = peer.platform == .mac && (peer.microphoneShared == true || peer.speakerShared == true)
+        let sharesAudio = peer.platform == .mac && !peer.sharedAudio.isEmpty
         return CoordinationFrame(acceptsRequests: active && receiving,
                                  request: active && status.peerAccepts ? request() : nil,
                                  audioPort: sharesAudio ? peer.directAudioPort : nil)

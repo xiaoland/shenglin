@@ -106,7 +106,7 @@ import UIKit
     }
 
     func update(peers: [PairedPeer]) {
-        let allowed = peers.filter { kind == .microphone ? $0.microphoneShared == true : $0.platform == .mac && $0.speakerShared == true }
+        let allowed = peers.filter { $0.sharedAudio.contains(kind) }
         self.peers = Dictionary(uniqueKeysWithValues: allowed.map { (MicrophoneProtocol.peerID($0), $0) })
         reconcile()
     }

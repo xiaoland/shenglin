@@ -208,7 +208,7 @@ private struct PeerRow: View {
                                   isOn: Binding(get: { peer.acceptsRemote }, set: { model.setRemoteDucking($0, for: peer.id) }))
                     }
                     HStack {
-                        if peer.supportsAudio {
+                        if peer.platform.providesAudio {
                             NativeButton(peer.platform == .ipad ? L("Manual Address…") : L("Direct Audio…")) { editingAudio = true }
                                 .sheet(isPresented: $editingAudio) { AudioAddressSheet(model: model, peer: peer) }
                             NativeButton(L("Mount Microphone…")) { showingMicrophone = true }

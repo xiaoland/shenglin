@@ -14,7 +14,7 @@ import Foundation
 func L(_ text: String, _ args: CVarArg...) -> String { text }
 enum ExclusionStore { static let url = URL(fileURLWithPath: CommandLine.arguments[1]).appendingPathComponent("exclude") }
 struct PairedPeer { let name = "Phone" }
-enum PairingStore { static func peers() throws -> [PairedPeer] { [PairedPeer()] } }
+enum PairingStore { static func audioPeers() throws -> [PairedPeer] { [PairedPeer()] } }
 enum MicrophoneProtocol {
     static func peerID(_ peer: PairedPeer) -> String { "Shenglin-0123456789abcdef" }
     static func failure(_ s: String) -> Error { NSError(domain: s, code: 1) }

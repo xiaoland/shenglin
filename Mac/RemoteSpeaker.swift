@@ -93,12 +93,8 @@ private struct SpeakerControls {
 
     private func refreshPeers() {
         let previous = paired
-        paired = Dictionary(((try? PairingStore.peers()) ?? []).compactMap { peer -> (String, PairedPeer)? in
-            switch peer.platform {
-            case .android, .ipad, .windows:
-                return (PeerAudioKind.speaker.instanceName(for: peer, role: peer.localRole.remote), peer)
-            default: return nil
-            }
+        paired = Dictionary(((try? PairingStore.audioPeers()) ?? []).map { peer in
+            (PeerAudioKind.speaker.instanceName(for: peer, role: peer.localRole.remote), peer)
         }, uniquingKeysWith: { first, _ in first })
         let receivers = Set(paired.compactMap { id, peer in
             peer.platform == .ipad && peer.effectiveAudioAddress != nil ? id : nil

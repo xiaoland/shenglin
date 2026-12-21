@@ -296,10 +296,7 @@ fn microphone_session(
             }
             if checked.elapsed() >= Duration::from_millis(250) {
                 let c = store.load()?;
-                if !endpoint
-                    .authorized(&c, p, AudioKind::Microphone)
-                    .is_some_and(|v| v.sources.contains(id))
-                {
+                if !endpoint.allows_source(&c, p, id) {
                     return Ok(false);
                 }
                 checked = Instant::now();
@@ -390,6 +387,11 @@ impl AudioEndpoint {
         // Store::load has already assigned validated, non-overlapping port pairs.
         peer.direct_audio_port
             .map(|port| Self::Direct(port + u16::from(kind == AudioKind::Speaker)))
+    }
+
+    fn allows_source(self, config: &Config, peer: &Peer, id: &str) -> bool {
+        self.authorized(config, peer, AudioKind::Microphone)
+            .is_some_and(|p| p.sources.iter().any(|s| s == id))
     }
 
     // Recheck grants and port ownership after a handshake and during capture.
@@ -510,6 +512,18 @@ mod tests {
         config.speaker_enabled = true;
         assert!(speaker.authorized(&config, &peer, Speaker).is_some());
         assert!(mic.authorized(&config, &peer, Speaker).is_none());
+        config.enabled = false;
+        config.peers[0].sources.push("other".into());
+        for path in [lan, mic] {
+            assert!(path.allows_source(&config, &peer, "mic"));
+            assert!(path.allows_source(&config, &peer, "other"));
+        }
+        config.peers[0].sources.remove(0);
+        for path in [lan, mic] {
+            assert!(!path.allows_source(&config, &peer, "mic"));
+            assert!(path.allows_source(&config, &peer, "other"));
+        }
+        assert!(speaker.authorized(&config, &peer, Speaker).is_some());
         config.peers[0].direct_audio_port = Some(42472);
         assert!(mic.authorized(&config, &peer, Microphone).is_none());
         assert!(speaker.authorized(&config, &peer, Speaker).is_none());

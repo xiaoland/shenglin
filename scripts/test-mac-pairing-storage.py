@@ -27,7 +27,8 @@ store = store[:start] + """
 
 probe = r'''
 func audioFailure(_ message: String) -> Error { PairingError.invalidMessage }
-enum PeerAudioKind { case microphone, speaker }
+enum AudioKind { case microphone, speaker }
+typealias PeerAudioKind = AudioKind
 enum PairingError: Error { case invalidMessage, expired }
 enum TestError: Error { case write }
 func check(_ result: Bool, _ message: String) { precondition(result, message) }
@@ -63,6 +64,7 @@ do {
     try PairingStore.change(.remoteDucking(true), for: wifi.key)
     preconditionFailure("Android cannot be granted direct coordination")
 } catch PairingError.invalidMessage {}
+try check(PairingStore.audioPeers().map(\.key) == [wifi.key], "confirmed Android provides audio")
 let renamed = try PairingStore.change(.name("  Renamed  "), for: wifi.key)
 check(renamed.name == "Renamed", "live state must use the persisted display name")
 try check(PairingStore.peers().first?.audioAddress == address, "renaming must preserve the audio address")
@@ -146,7 +148,7 @@ check(revoked.directControlPort == paired.directControlPort && revoked.remoteDuc
       revoked.directAudioPort == paired.directAudioPort && revoked.speakerShared == true,
       "failed writes and unrelated revocation preserve other grants")
 let remaining = try PairingStore.removePeer(wifi.key)
-check(remaining.count == 1 && remaining[0].speakerShared == true, "unrelated grants must survive removal")
+check(remaining.count == 1 && remaining[0].sharedAudio == [.speaker], "unrelated grants must survive removal")
 print("iPad 配对存储通过：旧记录、逐设备授权和单设备撤销。")
 '''
     for platform, checks in [("macOS", probe), ("iOS", probe.split("let other =")[0] + ipad)]:

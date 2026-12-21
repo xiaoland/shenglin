@@ -94,16 +94,16 @@ private struct MainView: View {
                         DisclosureGroup {
                             LabeledContent(L("Connection"), value: peer.link)
                             LabeledContent(L("Automatic volume reduction"), value: server.enabled ? peer.space : L("Paused"))
-                            if peer.canSendToSpeaker {
+                            if peer.isMac {
                                 DeviceSwitch(L("Let this Mac lower volume here remotely"), value: Binding(
                                     get: { peer.remoteDucking },
                                     set: { server.change(.remoteDucking($0), for: peer.id) }))
                             }
                             DeviceSwitch(L("Allow microphone access"), value: Binding(
-                                get: { peer.microphoneShared }, set: { server.change(.share(.microphone, $0), for: peer.id) }))
-                            if peer.canSendToSpeaker {
+                                get: { peer.sharedAudio.contains(.microphone) }, set: { server.change(.share(.microphone, $0), for: peer.id) }))
+                            if peer.isMac {
                                 DeviceSwitch(L("Allow audio playback"), value: Binding(
-                                    get: { peer.speakerShared }, set: { server.change(.share(.speaker, $0), for: peer.id) }))
+                                    get: { peer.sharedAudio.contains(.speaker) }, set: { server.change(.share(.speaker, $0), for: peer.id) }))
                                 Text(L("Microphone and speaker permissions apply on all reachable networks."))
                                     .font(.footnote).foregroundStyle(.secondary)
                                 if let port = peer.directControlPort {

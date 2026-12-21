@@ -45,6 +45,12 @@ public enum PairingStore {
         return peers
     }
 
+    #if os(macOS)
+    public static func audioPeers() throws -> [PairedPeer] {
+        try peers().filter { $0.platform.providesAudio }
+    }
+    #endif
+
     private static func add(_ peer: PairedPeer) throws -> PairedPeer {
         var saved = try peers()
         if let existing = saved.first(where: { $0.key == peer.key }) { return existing }
@@ -178,7 +184,7 @@ public enum PairingStore {
             guard peer.platform == .ipad else { throw PairingError.invalidMessage }
             peer.discoveredRoute = route
         case .address(let address):
-            guard peer.platform != .mac else { throw PairingError.invalidMessage }
+            guard peer.platform.providesAudio else { throw PairingError.invalidMessage }
             peer.audioAddress = address
         #else
         case .share(.microphone, let enabled):

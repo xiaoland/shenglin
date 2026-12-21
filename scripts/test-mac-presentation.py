@@ -163,8 +163,11 @@ assert(android.platform.displayName == "Android")
 assert(android.status.contains("waiting for Bluetooth proximity verification"))
 let nearbyAndroid = PeerDisplay(id: "android", name: "手机", platform: .android, kind: .direct(requiresBLE: false),
                                 bluetooth: true, lan: true, spaceAllowed: true, pending: false)
-assert(nearbyAndroid.connected && nearbyAndroid.link == "Android · Bluetooth and LAN verified")
-assert(nearbyAndroid.status.contains("Coordination allowed"))
+assert(nearbyAndroid.connected && nearbyAndroid.status == "手机 · Bluetooth and LAN verified · Coordination allowed")
+let legacy = PeerDisplay(id: "pad", name: "Pad", platform: .ipad, kind: .pad(fallback: "Connecting", target: nil),
+                         bluetooth: true, lan: true, spaceAllowed: true, pending: true)
+assert(legacy.paired && legacy.status == "Pad · Bluetooth verified · Coordination allowed")
+assert(!peer("new", connected: false, allowed: false, pending: true).paired)
 let state = Presentation()
 assert(state.coordinationStatus == "Local Coordination is on")
 state.localDuckingEnabled = false

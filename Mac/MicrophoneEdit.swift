@@ -6,7 +6,7 @@ import ShenglinCore
 
 extension MicrophoneStore {
     static func peer(_ id: String) throws -> PairedPeer {
-        guard let peer = try PairingStore.peers().first(where: { MicrophoneProtocol.peerID($0) == id }) else {
+        guard let peer = try PairingStore.audioPeers().first(where: { MicrophoneProtocol.peerID($0) == id }) else {
             throw MicrophoneProtocol.failure(L("Paired device not found"))
         }
         return peer

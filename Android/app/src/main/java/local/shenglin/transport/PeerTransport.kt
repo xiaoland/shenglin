@@ -85,8 +85,8 @@ class PeerTransport(private val context: Context, private val listener: Listener
     data class Peer(
         val id: String, val name: String, val platform: String,
         val lanConnected: Boolean = false, val bleConnected: Boolean = false,
-        val spaceEligible: Boolean = false, val microphoneShared: Boolean = false,
-        val pending: Boolean = false, val speakerShared: Boolean = false,
+        val spaceEligible: Boolean = false, val shared: Set<AudioKind> = emptySet(),
+        val pending: Boolean = false,
         val directAudioPort: Int? = null,
     )
 
@@ -367,7 +367,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
         val now = nowSeconds()
         return peers.values.map { record ->
             Peer(record.id, record.name, record.platform, record.online != null, record.ble, record.allows(now),
-                AudioKind.MICROPHONE in record.shared, record.pending, AudioKind.SPEAKER in record.shared, record.directAudioPort)
+                record.shared, record.pending, record.directAudioPort)
         }.sortedBy { it.name.lowercase(Locale.ROOT) }
     }
 
@@ -378,7 +378,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
     internal fun setShared(id: String, kind: AudioKind, shared: Boolean) {
         check(Looper.myLooper() == Looper.getMainLooper())
         val peer = checkNotNull(peers[id]) { context.getString(R.string.no_longer_paired) }
-        check(!peer.pending && (kind == AudioKind.MICROPHONE || peer.platform == "mac")) {
+        check(!peer.pending && kind in audioKinds(peer.platform)) {
             context.getString(if (kind == AudioKind.SPEAKER) R.string.finish_mac_pairing else R.string.finish_pairing)
         }
         val previous = peer.shared
@@ -870,11 +870,8 @@ class PeerTransport(private val context: Context, private val listener: Listener
             val peer = PeerRecord(key, item.getString("name"), platform, role).apply {
                 pendingExpiresAtMillis = expiresAt.takeIf { pending }
                 if (!pending) {
-                    if (item.optBoolean("microphoneShared")) shared += AudioKind.MICROPHONE
-                    if (platform == "mac") {
-                        if (item.optBoolean("speakerShared")) shared += AudioKind.SPEAKER
-                        directAudioPort = item.optInt("directAudioPort").takeIf { it in 42470..49150 && it % 2 == 0 }
-                    }
+                    shared = audioKinds(platform).filterTo(mutableSetOf()) { item.optBoolean(it.grantKey) }
+                    if (platform == "mac") directAudioPort = item.optInt("directAudioPort").takeIf { it in 42470..49150 && it % 2 == 0 }
                 }
             }
             if (peer.id != item.getString("id")) throw JSONException(context.getString(R.string.invalid_id))
@@ -895,8 +892,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
                 .put("id", peer.id).put("name", peer.name).put("platform", peer.platform)
                 .put("role", peer.localRole).put("key", Base64.getEncoder().encodeToString(peer.key))
                 .put("pending", peer.pending).put("pendingExpiresAtMillis", peer.pendingExpiresAtMillis ?: 0L)
-                .put("microphoneShared", AudioKind.MICROPHONE in peer.shared)
-                .put("speakerShared", AudioKind.SPEAKER in peer.shared)
+                .apply { for (kind in AudioKind.entries) put(kind.grantKey, kind in peer.shared) }
                 .put("directAudioPort", peer.directAudioPort))
         }
         root.put("peers", array)

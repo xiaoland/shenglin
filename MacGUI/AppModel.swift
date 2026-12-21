@@ -20,22 +20,18 @@ struct PeerDisplay: Identifiable, Equatable {
     let spaceAllowed: Bool
     let pending: Bool
 
-    var isPad: Bool {
+    var legacyPad: Bool {
         if case .pad = kind { return true }
         return false
     }
+    var paired: Bool { !pending || legacyPad }
     var connected: Bool { bluetooth || lan || direct }
     private var transport: String {
-        if case .pad(let fallback, _) = kind {
-            return bluetooth ? L("Bluetooth verified") : lan ? L("LAN verified") : fallback
-        }
-        if bluetooth && lan { return L("Bluetooth and LAN verified") }
+        if bluetooth && lan && !legacyPad { return L("Bluetooth and LAN verified") }
         if bluetooth { return L("Bluetooth verified") }
-        return lan ? L("LAN verified") : L("Disconnected")
-    }
-    var link: String {
-        if case .pad = kind { return transport }
-        return "\(platform.displayName) · \(transport)"
+        if lan { return L("LAN verified") }
+        if case .pad(let fallback, _) = kind { return fallback }
+        return L("Disconnected")
     }
     var status: String {
         if case .direct(let requiresBLE) = kind {
@@ -44,19 +40,17 @@ struct PeerDisplay: Identifiable, Equatable {
         }
         return "\(name) · \(transport) · \(spaceAllowed ? (connected ? L("Coordination allowed") : L("Reconnection grace period")) : L("Waiting for proximity requirements"))"
     }
-    var supportsAudio: Bool { platform != .mac }
     var control: DirectStatus = .unconfigured
     var acceptsRemote = false
     var direct: Bool { control.connected }
 
     var route: String {
         if pending { return L("Verifying pairing") }
-        if direct && !bluetooth && !lan { return L("Direct") }
-        if !connected {
-            if control == .offline { return platform == .ipad ? L("Open Shenglin on iPad") : L("Retrying direct connection") }
-            return platform == .ipad ? L("Looking for paired devices") : L("Disconnected")
-        }
-        return bluetooth ? L("Bluetooth") : L("LAN")
+        if bluetooth { return L("Bluetooth") }
+        if lan { return L("LAN") }
+        if direct { return L("Direct") }
+        if control == .offline { return platform == .ipad ? L("Open Shenglin on iPad") : L("Retrying direct connection") }
+        return platform == .ipad ? L("Looking for paired devices") : L("Disconnected")
     }
 
     func activity(enabled: Bool) -> String {
@@ -169,7 +163,7 @@ struct PeerDisplay: Identifiable, Equatable {
     private var started = false
 
     var localMacName: String { PeerName.display(Host.current().localizedName, fallback: "Mac") }
-    var paired: Bool { peerDisplays.contains { !$0.pending || $0.isPad } }
+    var paired: Bool { peerDisplays.contains(where: \.paired) }
     var pairingPendingActivation: Bool { peerDisplays.contains(where: \.pending) }
     var connection: String {
         let statuses = peerDisplays.map { $0.direct ? "\($0.name) · \($0.route) · \($0.activity(enabled: enabled))" : $0.status }
@@ -198,7 +192,7 @@ struct PeerDisplay: Identifiable, Equatable {
         settingsError ?? (input?.activeMicrophones == nil ? L("Core Audio input query failed") : microphoneAgentError)
     }
     var spaceStatus: String {
-        let total = peerDisplays.filter { !$0.pending || $0.isPad }.count
+        let total = peerDisplays.filter(\.paired).count
         return L("Devices meeting proximity requirements: %@ / %@", peerDisplays.filter(\.spaceAllowed).count, total)
     }
 
@@ -210,8 +204,8 @@ struct PeerDisplay: Identifiable, Equatable {
     }
 
     private func recordConnection(_ event: String) {
-        let pads = peerDisplays.filter(\.isPad)
-        let direct = peerDisplays.filter { !$0.isPad }
+        let pads = peerDisplays.filter(\.legacyPad)
+        let direct = peerDisplays.filter { !$0.legacyPad }
         connectionLog.notice("event=\(event, privacy: .public) pid=\(getpid()) app=\(Bundle.main.bundleURL.path, privacy: .public) padPaired=\(pads.count) padAllowed=\(pads.filter(\.spaceAllowed).count) macPaired=\(direct.filter { !$0.pending }.count) macVerified=\(direct.filter(\.lan).count) macAllowed=\(direct.filter(\.spaceAllowed).count)")
     }
 
@@ -1158,7 +1152,7 @@ struct PeerDisplay: Identifiable, Equatable {
                 updateOutputQuiet()
                 return .init(browser: BrowserReply(gain: localOutput.browserGain, leaseSeconds: 5, message: browserStatus))
             case .peers:
-                return .init(microphonePeers: try PairingStore.peers().map {
+                return .init(microphonePeers: try PairingStore.audioPeers().map {
                     ControlMicrophonePeer(id: MicrophoneProtocol.peerID($0), name: $0.name, platform: $0.platform)
                 })
             case .mounts:

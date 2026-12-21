@@ -1,8 +1,25 @@
 import Foundation
-import ShenglinCore
+@testable import ShenglinCore
 import XCTest
 
 final class PairingTests: XCTestCase {
+    func testAudioCapabilitiesAreIndependentOfConnectivityAndGrantStorage() throws {
+        for platform in [PeerPlatform.ipad, .android, .windows, .mac] {
+            var peer = try PairedPeer(key: Data(repeating: 7, count: 32), name: "peer", platform: platform, localRole: .responder)
+            XCTAssertEqual(platform.providesAudio, platform != .mac)
+            peer.remoteDucking = true
+            peer.directAudioPort = 42470
+            XCTAssertTrue(peer.sharedAudio.isEmpty)
+            peer.microphoneShared = true
+            peer.speakerShared = true
+            XCTAssertTrue(peer.sharedAudio.contains(.microphone))
+            XCTAssertEqual(peer.sharedAudio.contains(.speaker), platform == .mac)
+            peer.microphoneShared = false
+            XCTAssertEqual(peer.sharedAudio, platform == .mac ? [.speaker] : [])
+            XCTAssertEqual(peer.remoteDucking, true)
+        }
+    }
+
     func testPairingFrameAndHandshakeErrorsUsePairingMessages() {
         for invalid in [Data([0xff]), Data("{}".utf8)] {
             XCTAssertThrowsError(try PairingFrame(wire: invalid)) {
@@ -39,6 +56,7 @@ final class PairingTests: XCTestCase {
         let oldRecord = Data(#"{"key":"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=","name":"iPad","platform":"ipad","localRole":"responder"}"#.utf8)
         var peer = try JSONDecoder().decode(PairedPeer.self, from: oldRecord)
         XCTAssertNil(peer.microphoneShared)
+        XCTAssertEqual(peer.sharedAudio, [])
         XCTAssertNil(peer.speakerShared)
         XCTAssertNil(peer.audioAddress)
         XCTAssertNil(peer.directAudioPort)
@@ -48,6 +66,7 @@ final class PairingTests: XCTestCase {
         let restored = try JSONDecoder().decode(PairedPeer.self, from: JSONEncoder().encode(peer))
         XCTAssertEqual(restored.audioAddress, peer.audioAddress)
         XCTAssertEqual(restored.microphoneShared, true)
+        XCTAssertEqual(restored.sharedAudio, [.microphone])
         XCTAssertEqual(restored.speakerShared, false)
         XCTAssertEqual(restored.key, peer.key)
     }

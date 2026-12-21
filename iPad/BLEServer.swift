@@ -11,9 +11,8 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     let lan: Bool
     var connected: Bool { ble || lan || direct }
     let allowsCoordination: Bool
-    let microphoneShared: Bool
-    let speakerShared: Bool
-    let canSendToSpeaker: Bool
+    let sharedAudio: Set<PeerAudioKind>
+    let isMac: Bool
     let directAudioPort: UInt16?
     var directControlPort: UInt16?
     var remoteDucking = false
@@ -291,9 +290,8 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             return PairedPeerDisplay(id: device.id, name: peer.name,
                 link: "\(peer.platform.displayName) · \(route)", space: activity,
                 ble: ble, lan: wifi, allowsCoordination: nearby || (enabled && direct && (receives || control.peerAccepts)),
-                microphoneShared: peer.microphoneShared == true, speakerShared: peer.speakerShared == true,
-                canSendToSpeaker: peer.platform == .mac, directAudioPort: peer.directAudioPort,
-                directControlPort: peer.directControlPort, remoteDucking: peer.remoteDucking == true, direct: direct && !ble && !wifi)
+                sharedAudio: peer.sharedAudio, isMac: peer.platform == .mac, directAudioPort: peer.directAudioPort,
+                directControlPort: peer.directControlPort, remoteDucking: receives, direct: direct && !ble && !wifi)
         }
         if displays != pairedPeerDisplays { pairedPeerDisplays = displays }
     }

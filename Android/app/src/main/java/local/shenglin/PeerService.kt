@@ -85,7 +85,7 @@ class PeerService : Service() {
         writer.println("speakerEnabled=${snapshot.speakerEnabled}")
         writer.println("transport=${transport?.diagnostics() ?: "unavailable"}")
         snapshot.peers.forEachIndexed { index, peer ->
-            writer.println("peer[$index] platform=${peer.platform} lan=${peer.lanConnected} ble=${peer.bleConnected} spaceEligible=${peer.spaceEligible} microphoneShared=${peer.microphoneShared}")
+            writer.println("peer[$index] platform=${peer.platform} lan=${peer.lanConnected} ble=${peer.bleConnected} spaceEligible=${peer.spaceEligible} microphoneShared=${AudioKind.MICROPHONE in peer.shared}")
         }
     }
     // A foreground service survives activity recreation. Swap only its translated
@@ -281,9 +281,8 @@ class PeerService : Service() {
     fun beginPairing() { requireTransport().beginPairing(); publish() }
     fun cancelPairing() { transport?.cancelPairing(); publish() }
     fun pair(id: String, code: String) { requireTransport().pair(id, code); publish() }
-    fun setMicrophoneShared(id: String, shared: Boolean) { transport?.setShared(id, AudioKind.MICROPHONE, shared) }
+    fun setShared(id: String, kind: AudioKind, shared: Boolean) { transport?.setShared(id, kind, shared) }
     fun forget(id: String) { checkNotNull(transport) { getString(R.string.connection_not_ready) }.forget(id) }
-    fun setSpeakerShared(id: String, shared: Boolean) { transport?.setShared(id, AudioKind.SPEAKER, shared) }
     fun refreshBluetooth() { transport?.refreshBluetooth(); publish() }
     private fun requireTransport(): PeerTransport {
         check(enabled || microphoneEnabled || speakerEnabled) { getString(R.string.enable_features) }

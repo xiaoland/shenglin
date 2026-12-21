@@ -19,7 +19,7 @@ final class RemoteMicrophoneCapture {
                 lock.lock(); connection = stream; let cancelled = stopped; lock.unlock()
                 if cancelled { stream.cancel(); return }
                 do {
-                    guard let peer = try PairingStore.peers().first(where: { MicrophoneProtocol.peerID($0) == source.peerID }) else {
+                    guard let peer = try PairingStore.audioPeers().first(where: { MicrophoneProtocol.peerID($0) == source.peerID }) else {
                         throw MicrophoneProtocol.failure(L("Device unpaired. Remove the remote microphone."))
                     }
                     try stream.connect(peer: peer)
@@ -31,7 +31,7 @@ final class RemoteMicrophoneCapture {
                     while true {
                         let pcm = try PeerAudioKind.microphone.pcm(from: stream.next())
                         if Date().timeIntervalSince(lastAuthorization) > 1 {
-                            guard try PairingStore.peers().contains(where: { $0.key == peer.key && $0.effectiveAudioAddress == peer.effectiveAudioAddress }) else { throw MicrophoneProtocol.failure(L("Pairing or audio address changed")) }
+                            guard try PairingStore.audioPeers().contains(where: { $0.key == peer.key && $0.effectiveAudioAddress == peer.effectiveAudioAddress }) else { throw MicrophoneProtocol.failure(L("Pairing or audio address changed")) }
                             lastAuthorization = Date()
                         }
                         try receive(pcm)

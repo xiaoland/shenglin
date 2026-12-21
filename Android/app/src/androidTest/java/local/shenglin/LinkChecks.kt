@@ -80,10 +80,10 @@ internal fun Instrumentation.checkLinks() {
             val id = a.peers().single().id
             events.clear()
             a.setShared(id, AudioKind.MICROPHONE, true)
-            check(a.peers().single().microphoneShared)
+            check(AudioKind.MICROPHONE in a.peers().single().shared)
             a.setShared(id, AudioKind.MICROPHONE, true)
             a.setShared(id, AudioKind.MICROPHONE, false)
-            check(!a.peers().single().microphoneShared && events == listOf("audio", "audio"))
+            check(AudioKind.MICROPHONE !in a.peers().single().shared && events == listOf("audio", "audio"))
             a.setLocalRecording(true)
         }
         await("demand") { JSONObject(b.diagnostics()).getInt("activeLeaseCount") == 1 }

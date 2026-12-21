@@ -82,12 +82,12 @@ object AudioRuntimeChecks {
             }
             Client(direct, key).use { mic ->
                 mic.stream(); mic.packets(12)
-                test.runOnMainSync { service!!.setMicrophoneShared(id, false) }
+                test.runOnMainSync { service!!.setShared(id, AudioKind.MICROPHONE, false) }
                 await { !state().microphoneCapturing }
                 check(runCatching { mic.packets(50) }.exceptionOrNull() is java.io.IOException)
             }
             checkClosed(direct)
-            test.runOnMainSync { service!!.setMicrophoneShared(id, true) }
+            test.runOnMainSync { service!!.setShared(id, AudioKind.MICROPHONE, true) }
             result.putString("direct", "麦克风直连、无采集探测及撤销功能授权通过，继续检查局域网。")
             val nsd = context.getSystemService(NsdManager::class.java)
             val endpoint = resolve(nsd, "${serviceName(key)}-responder")
@@ -114,10 +114,10 @@ object AudioRuntimeChecks {
             test.runOnMainSync { service!!.pause() }
             check(state().microphoneEnabled && !state().enabled)
             client.packets(20)
-            test.runOnMainSync { service!!.setMicrophoneShared(id, false) }
+            test.runOnMainSync { service!!.setShared(id, AudioKind.MICROPHONE, false) }
             await { !state().microphoneCapturing }
             client.close(); client = null
-            test.runOnMainSync { service!!.setMicrophoneShared(id, true) }
+            test.runOnMainSync { service!!.setShared(id, AudioKind.MICROPHONE, true) }
             val restored = resolve(nsd, "${serviceName(key)}-responder")
             client = Client(restored, key).also { it.stream(); it.packets(20) }
             test.runOnMainSync { service!!.stopMicrophone() }
@@ -159,12 +159,12 @@ object AudioRuntimeChecks {
             client.startPlayback()
             client.playPackets(12)
             await { mediaPlayers() > baseline }
-            test.runOnMainSync { service.setSpeakerShared(id, false) }
+            test.runOnMainSync { service.setShared(id, AudioKind.SPEAKER, false) }
             await { mediaPlayers() == baseline }
             check(runCatching { client.playPackets(4) }.exceptionOrNull() is java.io.IOException)
         }
         checkClosed(direct)
-        test.runOnMainSync { service.setSpeakerShared(id, true) }
+        test.runOnMainSync { service.setShared(id, AudioKind.SPEAKER, true) }
         result.putString("direct", "扬声器直连、无播放探测及撤销功能授权通过，继续检查局域网。")
         val nsd = context.getSystemService(NsdManager::class.java)
         val name = "${serviceName(key)}-responder"
@@ -178,11 +178,11 @@ object AudioRuntimeChecks {
                 busy.request(JSONObject().put("operation", "play"))
                 check(busy.json().getString("error") == context.getString(R.string.speaker_busy))
             }
-            test.runOnMainSync { service.setSpeakerShared(id, false) }
+            test.runOnMainSync { service.setShared(id, AudioKind.SPEAKER, false) }
             await { mediaPlayers() == baseline && service.state.value.speakerStatus == context.getString(R.string.authorize_mac) }
             check(runCatching { client.playPackets(4) }.exceptionOrNull() is java.io.IOException)
         }
-        test.runOnMainSync { service.setSpeakerShared(id, true) }
+        test.runOnMainSync { service.setShared(id, AudioKind.SPEAKER, true) }
         endpoint = resolve(nsd, name, "_shenglin-spk._tcp.")
         Client(endpoint, key, "speaker").use { client ->
             client.startPlayback()
