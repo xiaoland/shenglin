@@ -602,7 +602,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         let now = Int64(Date().timeIntervalSince1970)
         observeManualTakeover(at: now)
         let change = peerLedger.expire(at: now)
-        let result = coordinateOutput(at: now, manualAtEnd: change == .ended(manual: true))
+        let result = coordinateOutput(at: now, change: change)
         if result != .alreadyQuiet && result != .alreadyRestored {
             lastAction = PeerResult.message(result.rawValue, device: deviceName)
         }
@@ -627,16 +627,17 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         if volume?.setSpeakerVolume(value) == true { peerLedger.takeOver(at: now) }
     }
 
-    private func coordinateOutput(at now: Int64, manualAtEnd: Bool = false) -> VolumeResult {
+    private func coordinateOutput(at now: Int64, change: QuietTransition = .unchanged) -> VolumeResult {
         guard let volume else { return .unsupported }
-        let demand = enabled && peerLedger.activeCount(at: now) > 0
-        guard demand else { return volume.release(manual: manualAtEnd) }
-        let manual = peerLedger.manualTakeover
-        if manual { return volume.release(manual: true) }
+        switch enabled ? peerLedger.demand(at: now) : .idle {
+        case .idle: return volume.release(manual: change == .ended(manual: true))
+        case .manual: return volume.release(manual: true)
+        case .automatic: if change == .started { _ = volume.release(manual: false) }
+        }
 
         let recording = microphone.running ? true : sampleRecording()
         let result: VolumeResult
-        if remoteDuckingAllowed(hasDemand: demand, localRecording: recording, manual: manual) {
+        if recording == false {
             result = volume.lower(to: Float(UserDefaults.standard.double(forKey: "targetVolume")))
         } else {
             result = volume.pauseForLocalInput()
@@ -709,13 +710,13 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         let (refusal, change) = device.receive(update, via: path, enabled: enabled, at: now, ledger: peerLedger)
         let result: String
         if let refusal {
-            if case let .ended(manual) = change.transition { _ = coordinateOutput(at: now, manualAtEnd: manual) }
+            if case .ended = change.transition { _ = coordinateOutput(at: now, change: change.transition) }
             result = refusal.rawValue
         } else {
             if change.accepted, let target = update.targetMilli {
                 UserDefaults.standard.set(Double(target) / 1000, forKey: "targetVolume")
             }
-            result = coordinateOutput(at: now, manualAtEnd: change.transition == .ended(manual: true)).rawValue
+            result = coordinateOutput(at: now, change: change.transition).rawValue
         }
         lastAction = PeerResult.message(result, device: deviceName)
         let target = Float(UserDefaults.standard.double(forKey: "targetVolume"))
@@ -903,7 +904,7 @@ extension BLEServer {
     private func releaseDemand(_ source: String) {
         let now = Int64(Date().timeIntervalSince1970)
         let change = peerLedger.stopResponding(to: source, at: now)
-        if case let .ended(manual) = change { _ = coordinateOutput(at: now, manualAtEnd: manual) }
+        if case .ended = change { _ = coordinateOutput(at: now, change: change) }
     }
 
     private func configureDirect(_ device: DeviceSession) {

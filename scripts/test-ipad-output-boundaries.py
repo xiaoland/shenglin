@@ -56,8 +56,9 @@ source = r'''import Foundation
  }
  func end(at now: Int64) -> String {
    let change = peerLedger.stopResponding(at: now)
-   return coordinateOutput(at: now, manualAtEnd: change == .ended(manual: true)).rawValue
+   return coordinateOutput(at: now, change: change).rawValue
  }
+ func after(_ change: RustQuietChange, at now: Int64) -> String { coordinateOutput(at: now, change: change.transition).rawValue }
  func tick(_ now: Int64) -> String { observeManualTakeover(at: now); return coordinateOutput(at: now).rawValue }
  func direct(_ now: Int64) -> String { coordinateOutput(at: now).rawValue }
  func speaker(_ value: Float, at now: Int64) { setSpeakerVolume(value, at: now) }
@@ -98,6 +99,19 @@ source = r'''import Foundation
    pad.speaker(0.125, at: 108)
    level.finishRamp()
    assert(level.value == 0.125 && !level.isRestoring && !level.hasSnapshot)
+
+   for manual in [false, true] {
+     let next = Receiver(), v = next.volume!
+     v.value = 0.1
+     next.request(revision: 1, at: 100)
+     assert(next.tick(100) == "alreadyBelowTarget")
+     v.value = 0.7
+     if manual { _ = next.tick(101); assert(next.peerLedger.manualTakeover) }
+     let update = PeerQuietUpdate(origin: "mac", revision: 2, quiet: true, validUntil: 141, key: next.key)
+     let change = next.peerLedger.accept(update, from: "source", expectedOrigin: "mac", key: next.key, at: 121)
+     assert(next.after(change, at: 121) == "applied")
+     assert(!next.peerLedger.manualTakeover && v.original == 0.7)
+   }
 
    let a = Receiver(), va = a.volume!
    a.request(revision: 1, at: 100)

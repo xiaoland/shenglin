@@ -47,6 +47,43 @@ fn old_swift_wire_vectors() {
     assert!(valid_ack(old, key, "responder".into()));
 }
 #[test]
+fn lease_continuity_is_independent_of_timer_order() {
+    for overlap in [false, true] {
+        for source in ["a", "b"] {
+            for timer_first in [false, true] {
+                let ledger = DemandLedger::new();
+                let receive = |source: &str, revision, now| {
+                    let update =
+                        sign_update("a".into(), revision, true, true, now + 20, None, key());
+                    ledger.accept(update, source.into(), "a".into(), key(), now, true)
+                };
+                assert!(receive("a", 1, 100).accepted);
+                ledger.take_over(101);
+                if overlap {
+                    assert!(receive("b", 1, 110).accepted);
+                }
+                assert_eq!(ledger.active_count(121), u32::from(overlap));
+                if timer_first {
+                    ledger.expire(121);
+                }
+                let next = receive(source, 2, 121);
+                assert!(next.accepted);
+                ledger.expire(121);
+                assert_eq!(ledger.snapshot().manual_takeover, overlap);
+                assert_eq!(
+                    next.transition,
+                    if overlap {
+                        QuietTransition::Updated
+                    } else {
+                        QuietTransition::Started
+                    }
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn ledger_unknown_manual_unsigned_and_restore() {
     let l = DemandLedger::new();
     let u = |r, q, k, until| sign_update("a".into(), r, q, k, until, None, key());

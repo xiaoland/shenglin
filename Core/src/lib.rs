@@ -300,6 +300,12 @@ pub struct LedgerSnapshot {
     pub manual_takeover: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum QuietDemand {
+    Idle,
+    Automatic,
+    Manual,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum QuietTransition {
     Unchanged,
     Updated,
@@ -320,25 +326,24 @@ impl LedgerSnapshot {
             .count() as u32
     }
     fn change(&mut self, now: i64, edit: impl FnOnce(&mut Self) -> bool) -> RustQuietChange {
-        let before = self
-            .records
-            .values()
-            .filter(|r| r.valid_until.is_some())
-            .count() as u32;
+        // A single edit may cross an idle interval before the expiry timer runs.
+        let mut live = 0;
+        let mut expired = false;
         for r in self.records.values_mut() {
-            if r.valid_until.is_some_and(|v| v <= now) {
-                r.valid_until = None;
-            }
+            expired |= r.valid_until.take_if(|end| *end <= now).is_some();
+            live += u32::from(r.valid_until.is_some());
         }
         let accepted = edit(self);
         let count = self.count(now);
-        // An accepted revision always changes the snapshot. Other edits can only clear leases.
-        let transition = match (before, count) {
-            (0, 1..) => QuietTransition::Started,
-            (1.., 0) => QuietTransition::Ended {
+        let transition = match (live, count) {
+            (0, 1..) => {
+                self.manual_takeover = false;
+                QuietTransition::Started
+            }
+            (_, 0) if live > 0 || expired => QuietTransition::Ended {
                 manual: std::mem::take(&mut self.manual_takeover),
             },
-            _ if accepted || before != count => QuietTransition::Updated,
+            _ if accepted || expired || live != count => QuietTransition::Updated,
             _ => QuietTransition::Unchanged,
         };
         RustQuietChange {
@@ -375,6 +380,14 @@ impl DemandLedger {
     }
     pub fn active_count(&self, now: i64) -> u32 {
         self.state.lock().unwrap().count(now)
+    }
+    pub fn demand(&self, now: i64) -> QuietDemand {
+        let state = self.state.lock().unwrap();
+        match (state.count(now), state.manual_takeover) {
+            (0, _) => QuietDemand::Idle,
+            (_, true) => QuietDemand::Manual,
+            _ => QuietDemand::Automatic,
+        }
     }
     pub fn take_over(&self, now: i64) {
         let mut s = self.state.lock().unwrap();
@@ -428,14 +441,6 @@ impl DemandLedger {
             true
         })
     }
-}
-#[uniffi::export]
-pub fn remote_ducking_allowed(
-    has_demand: bool,
-    local_recording: Option<bool>,
-    manual: bool,
-) -> bool {
-    has_demand && local_recording == Some(false) && !manual
 }
 #[uniffi::export]
 pub fn quiet_target(local: Option<f32>, remote: Option<f32>) -> Option<f32> {

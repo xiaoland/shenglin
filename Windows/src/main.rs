@@ -6,11 +6,12 @@ mod peer;
 mod store;
 mod wire;
 use anyhow::{bail, ensure, Result};
+use audio::OutputRound;
 use peer::AudioEndpoint;
 use peer::Live;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use shenglin_core::{AudioKind, DemandLedger, LedgerSnapshot, PeerUpdate};
+use shenglin_core::{AudioKind, DemandLedger, LedgerSnapshot, PeerUpdate, QuietTransition};
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
@@ -156,11 +157,7 @@ fn run() -> Result<()> {
             if command == "serve" {
                 serve(store, network, bind)?;
             } else {
-                let network = network.ok_or_else(|| {
-                    anyhow::anyhow!(
-                        tr!(choose_network)
-                    )
-                })?;
+                let network = network.ok_or_else(|| anyhow::anyhow!(tr!(choose_network)))?;
                 wire::with_daemon(network.ip, |daemon| {
                     if command == "discover" {
                         let candidates = wire::discover(daemon, wire::PAIR_SERVICE, None, 5)?;
@@ -374,17 +371,23 @@ fn serve(
                 });
             }
             let mut replies = vec![];
+            let mut started = false;
             while let Ok((key, update, wifi, reply)) = rx.try_recv() {
-                if apply_update(&ledger, &config, key, update, wifi, wire::now()) {
+                if let Some(change) = apply_update(&ledger, &config, key, update, wifi, wire::now())
+                {
+                    started |= change == QuietTransition::Started;
                     replies.push(reply);
                 } else {
                     let _ = reply.send("paused".into());
                 }
             }
-            ledger.expire(wire::now());
-            let demand =
-                config.enabled && (ledger.active_count(wire::now()) > 0 || !pids.is_empty());
-            let applied = volume.apply(demand, known, pids, config.gain);
+            let remote = ledger.expire(wire::now()).active_count;
+            let round = match (config.enabled, pids.is_empty(), remote, started) {
+                (false, ..) | (_, true, 0, _) => OutputRound::Idle,
+                (_, true, _, true) => OutputRound::Started,
+                _ => OutputRound::Active,
+            };
+            let applied = volume.apply(round, known, pids, config.gain);
             let response = applied.as_ref().copied().unwrap_or("unavailable");
             for reply in replies {
                 let _ = reply.send(response.to_string());
@@ -398,10 +401,7 @@ fn serve(
                 saved_ledger = snapshot;
             }
             if last_status.elapsed() >= Duration::from_secs(1) {
-                ensure!(
-                    network::selected(bind)? == net,
-                    tr!(network_changed)
-                );
+                ensure!(network::selected(bind)? == net, tr!(network_changed));
                 // Release the session lock before touching disk. Only the ledger is needed for recovery.
                 let status = {
                     let l = live.lock().unwrap();
@@ -428,7 +428,7 @@ fn serve(
         }
         Ok(())
     })();
-    let restored = volume.apply(false, true, &HashSet::new(), 1.0);
+    let restored = volume.apply(OutputRound::Idle, true, &HashSet::new(), 1.0);
     for (flag, _) in workers.values() {
         flag.store(true, Ordering::Relaxed);
     }
@@ -493,16 +493,13 @@ fn apply_update(
     update: PeerUpdate,
     wifi: bool,
     now: i64,
-) -> bool {
-    let Some(peer) = config
+) -> Option<QuietTransition> {
+    let peer = config
         .peers
         .iter()
-        .find(|p| p.key == key && p.pending_until.is_none())
-    else {
-        return false;
-    };
+        .find(|p| p.key == key && p.pending_until.is_none())?;
     let responding = config.allows_coordination(wifi);
-    ledger.accept(
+    let change = ledger.accept(
         update,
         peer.id(),
         peer.remote_role().into(),
@@ -510,7 +507,7 @@ fn apply_update(
         now,
         responding,
     );
-    responding
+    responding.then_some(change.transition)
 }
 
 #[cfg(test)]
@@ -594,7 +591,7 @@ mod tests {
                 None,
                 p.key.clone(),
             );
-            apply_update(&ledger, config, p.key.clone(), update, wifi, 100)
+            apply_update(&ledger, config, p.key.clone(), update, wifi, 100).is_some()
         };
         assert!(!deliver(&c, true, 1));
         assert!(ledger.snapshot().records.is_empty());

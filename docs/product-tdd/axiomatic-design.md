@@ -35,7 +35,7 @@
 | N | 在 Mac 选择获准的远端输出，持续播放。切走即停，连接失败时尊重用户后来选择的设备 | [扬声器发现合并、路由与回退](../../Mac/RemoteSpeaker.swift)、[立体声播放与分组回执](../../Shared/PeerAudioConnection.swift) |
 | O | 识别本机有效录音、未知状态及需保护的应用和网页。排除录音来源仍保留输出保护，自身供音不产生新请求 | [输入快照](../../Mac/InputActivity.swift)、[逐文档角色与音轨](../../Mac/BrowserAdapter.swift)、移动端自身采集识别与 Windows 进程过滤 |
 | P | 只把本机需求逐对发送，持续时续期，未知时停止续期，不转发收到的安静请求 | [会话续期与失联判定](../../Core/src/state.rs)及各端本机状态发布和套接字管理，常规续期 5 秒，租约最长 20 秒 |
-| Q | 一轮内只决定一次目标和让权。Mac 请求重叠取较小增益，手调后整轮保持用户选择 | [OutputRound 与本机、远端请求合并](../../Mac/ApplicationOutput.swift)、[移动端本机输入保护](../../iPad/BLEServer.swift)和各端接管标志 |
+| Q | 一轮内只决定一次目标和让权。Mac 请求重叠取较小增益，手调后整轮保持用户选择 | [ApplicationOutput.Round 与本机、远端请求合并](../../Mac/ApplicationOutput.swift)、[移动端本机输入保护](../../iPad/BLEServer.swift)和各端接管标志 |
 | R | 在本机按保护范围执行或解除调音。原生输出不可用时保留用户音量，能区分失败与已恢复 | [Mac Process Tap](../../Mac/ApplicationOutput.swift)、[Windows WASAPI 会话](../../Windows/src/audio.rs)、移动端媒体音量上限与恢复执行 |
 | S | 仅对显式加入的背景网页施加增益，通话页与未参与页保持原声，断线或控制租约到期释放 | [扩展的逐文档控制与 5 秒租约](../../BrowserExtension/entrypoints/background.js)、离屏播放 |
 | T | 显示连接、授权、录放、执行结果和错误，允许查看与导出本机证据。读取状态或状态文件写失败不能改变业务决定 | [界面与回执展示](../../MacGUI/AppModel.swift)、[本机滚动取证与导出](../../Mac/AudioForensics.swift)、Android 通知及 Windows 状态快照 |

@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import local.shenglin.transport.PeerTransport
 import local.shenglin.transport.AudioKind
+import uniffi.shenglin_core.QuietDemand
 import local.shenglin.speaker.SpeakerSharing
 
 data class ServiceUiState(
@@ -48,8 +49,7 @@ class PeerService : Service() {
     private var status: () -> String = { getString(R.string.connect_when_enabled) }
         set(value) { field = value; statusIsError = false }
     private var volumeStatus = UiMessage(R.string.volume_unchanged)
-    private var demand = false
-    private var inheritedManual = false
+    private val demand get() = transport?.demand ?: QuietDemand.IDLE
     private var enabled = false
     private var microphoneEnabled = false
     private var speakerEnabled = false
@@ -77,7 +77,8 @@ class PeerService : Service() {
         // the process: avoid repeated dumps during lock-screen tests. Never include
         // pairing codes, keys or user device names here.
         val snapshot = state.value
-        writer.println("enabled=${snapshot.enabled} recording=${snapshot.recording} demand=$demand manual=$inheritedManual")
+        val current = demand
+        writer.println("enabled=${snapshot.enabled} recording=${snapshot.recording} demand=${current != QuietDemand.IDLE} manual=${current == QuietDemand.MANUAL}")
         writer.println("volumeResult=${if (::volume.isInitialized) volume.result() else "uninitialized"} volumeStatus=${snapshot.volumeStatus}")
         writer.println("tickCount=$tickCount maxTickGapMs=$maxTickGapMs tickAgeMs=${if (lastTickElapsed == 0L) -1 else SystemClock.elapsedRealtime() - lastTickElapsed}")
         writer.println("microphoneEnabled=${snapshot.microphoneEnabled} microphoneCapturing=${snapshot.microphoneCapturing} microphoneStatus=${snapshot.microphoneStatus}")
@@ -107,7 +108,7 @@ class PeerService : Service() {
         }
         val audio = getSystemService(AudioManager::class.java)
         volume = VolumeController(this, audio)
-        volumeStatus = volume.recover()
+        volumeStatus = volume.restoreNow()
         microphone = MicrophoneSharing(this, ::publish) { observer.sample() }
         speaker = SpeakerSharing(this, ::publish)
         observer = RecordingObserver(audio, handler, { microphone.ownSession }) { value ->
@@ -117,8 +118,8 @@ class PeerService : Service() {
         }
         try {
             transport = PeerTransport(this, object : PeerTransport.Listener {
-                override fun onDemand(quiet: Boolean, manualTakeover: Boolean): String {
-                    demand = quiet; inheritedManual = manualTakeover; reconcile()
+                override fun onDemand(started: Boolean): String {
+                    reconcile(started)
                     return if (enabled) volume.result() else "paused"
                 }
                 override fun onStatus(message: String, isError: Boolean) {
@@ -130,7 +131,7 @@ class PeerService : Service() {
                 override fun onAudioChanged() = refreshAudio()
             }, SecureStore(this))
             transport?.apply {
-                if (volume.isManual()) inheritedManual = takeOver()
+                if (volume.preservedSelection) takeOver()
                 setDeviceName(preferences.getString("name", Build.MODEL)!!)
                 setSpaceMode(preferences.getString("space", "nearbyOrWiFi")!!)
                 setNetworkScope(preferences.getString("networkScope", "wifi")!!)
@@ -212,7 +213,7 @@ class PeerService : Service() {
         if (!startupFailed) status = { getString(R.string.auto_paused) }
         preferences.edit().putBoolean("enabled", false).apply()
         transport?.setEnabled(false)
-        demand = false; updateLifetime(); reconcile()
+        updateLifetime(); reconcile()
     }
     fun stopMicrophone() {
         microphoneEnabled = false
@@ -235,10 +236,11 @@ class PeerService : Service() {
             stopForeground(STOP_FOREGROUND_REMOVE); foreground = false; notificationText = ""; stopSelf()
         }
     }
-    private fun reconcile() {
+    private fun reconcile(started: Boolean = false) {
         if (!::volume.isInitialized) return
-        volumeStatus = volume.update(enabled && demand, if (microphone.capturing) true else recording, preferences.getInt("target", 20), inheritedManual)
-        if (volume.isManual() && !inheritedManual) inheritedManual = transport?.takeOver() == true
+        val current = demand
+        volumeStatus = volume.update(current, if (microphone.capturing) true else recording, preferences.getInt("target", 20), started)
+        if (current == QuietDemand.AUTOMATIC && volume.preservedSelection) transport?.takeOver()
         publish()
     }
     private fun refreshAudio() {
@@ -264,7 +266,7 @@ class PeerService : Service() {
     }
     fun restoreNow() {
         volumeStatus = volume.restoreNow()
-        inheritedManual = transport?.takeOver() == true
+        transport?.takeOver()
         publish()
     }
     fun setTarget(percent: Int) { preferences.edit().putInt("target", percent.coerceIn(0, 50)).apply(); reconcile() }

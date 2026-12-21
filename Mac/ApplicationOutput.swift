@@ -19,7 +19,7 @@ func isBrowser(_ identities: Set<String>) -> Bool {
         || identities.contains { $0.contains("/Safari.app/") || $0.contains("/Helium.app/") }
 }
 
-struct OutputRoute {
+struct OutputRoute: Equatable {
     static let remoteSpeakerPrefix = "local.shenglin.remote-speaker."
     let id: AudioObjectID
     let uid: String
@@ -177,74 +177,69 @@ private final class NativeOutputRelay {
     }
 }
 
-/// Resolve the round once, before the native relay and browser apply their own output rules.
-struct OutputRound {
-    enum NativeAction {
-        case restore, routed, preserve, unavailable(String)
-        case adjust(OutputRoute, Float)
-    }
-
-    private var baseline: OutputRoute?
-    private(set) var manual = false
-    private(set) var target: Float?
-    var browserGain: Float { manual ? 1 : target ?? 1 }
-
-    mutating func decide(local: Float?, remote: Float?, manualOverride: Bool,
-                         readRoute: () throws -> OutputRoute = OutputRoute.current) -> NativeAction {
-        guard let gain = VolumePolicy.quietTarget(local: local, remote: remote) else {
-            self = OutputRound()
-            return .restore
-        }
-        target = gain
-        if remote != nil && manualOverride { manual = true }
-        let route: OutputRoute
-        do { route = try readRoute() }
-        catch { return .unavailable(error.localizedDescription) }
-        if route.isRemoteSpeaker { return .routed }
-        if let baseline {
-            if route.uid != baseline.uid { manual = true }
-            if let volume = route.volume, let initial = baseline.volume, abs(volume - initial) > 0.005 {
-                manual = true
-            }
-        } else { baseline = route }
-        return manual ? .preserve : .adjust(route, gain)
-    }
-}
-
 @MainActor final class ApplicationOutput {
+    enum Round: Equatable {
+        case idle, automatic(Float, OutputRoute?), manual
+    }
+
     private var relay: AnyObject?
     private var selected = Set<OutputProcess>()
-    private var gain: Float?
     private var failed = false
+    private(set) var round = Round.idle
     private(set) var status = L("App volume unchanged")
+    var browserGain: Float {
+        if case .automatic(let gain, _) = round { return gain }
+        return 1
+    }
 
-    func update(_ action: OutputRound.NativeAction, protected: Set<String>, inputKnown: Bool) -> String {
-        let route: OutputRoute, requested: Float
-        switch action {
-        case .restore:
-            let hadRelay = relay != nil
-            relay = nil; selected = []; gain = nil; failed = false
-            status = L("App volume unchanged")
-            return hadRelay ? "restored" : "alreadyRestored"
-        case .routed:
-            relay = nil; selected = []; gain = nil
-            status = L("App volume adjustments paused while streaming to a remote speaker")
-            return "outputRouted"
-        case .preserve:
-            relay = nil; status = L("Kept your volume or output selection for this session")
-            return "preservedManual"
-        case .unavailable(let message):
-            relay = nil; selected = []; failed = true; status = message
-            return "outputUnsupported"
-        case .adjust(let output, let target):
-            route = output; requested = target
+    private func stop(_ result: String, _ message: String) -> String {
+        relay = nil
+        selected.removeAll()
+        status = message
+        return result
+    }
+
+    func update(local: Float?, remote: Float?, manualOverride: Bool, remoteStarted: Bool,
+                protected: Set<String>, inputKnown: Bool,
+                readRoute: () throws -> OutputRoute = OutputRoute.current) -> String {
+        guard let requested = VolumePolicy.quietTarget(local: local, remote: remote) else {
+            round = .idle
+            failed = false
+            return stop(relay == nil ? "alreadyRestored" : "restored", L("App volume unchanged"))
+        }
+        // A local recording can bridge a gap between remote requests.
+        if remoteStarted && local == nil {
+            round = .idle
+            failed = false
+        }
+        let previousGain = browserGain
+        if manualOverride { round = .manual }
+        switch round {
+        case .idle: round = .automatic(requested, nil)
+        case .automatic(_, let baseline): round = .automatic(requested, baseline)
+        case .manual: break
         }
         do {
-            guard inputKnown else { relay = nil; selected = []; status = L("Input state unknown. App volume unchanged."); return "unknown" }
-            guard #available(macOS 14.2, *) else { status = L("App volume control requires macOS 14.2 or later"); return "outputUnsupported" }
+            let route = try readRoute()
+            if route.isRemoteSpeaker {
+                return stop("outputRouted", L("App volume adjustments paused while streaming to a remote speaker"))
+            }
+            if case .automatic(_, let baseline) = round {
+                if let baseline {
+                    if route.uid != baseline.uid { round = .manual }
+                    if let volume = route.volume, let initial = baseline.volume, abs(volume - initial) > 0.005 {
+                        round = .manual
+                    }
+                } else { round = .automatic(requested, route) }
+            }
+            if round == .manual {
+                return stop("preservedManual", L("Kept your volume or output selection for this session"))
+            }
+            guard inputKnown else { return stop("unknown", L("Input state unknown. App volume unchanged.")) }
+            guard #available(macOS 14.2, *) else { return stop("outputUnsupported", L("App volume control requires macOS 14.2 or later")) }
             if let relay = relay as? NativeOutputRelay, !relay.healthy {
-                failed = true; self.relay = nil
-                status = L("App playback interrupted. Native app volume restored for this session.")
+                failed = true
+                return stop("outputUnsupported", L("App playback interrupted. Native app volume restored for this session."))
             }
             guard !failed else { return "outputUnsupported" }
             // The GUI and the audio agent run the same executable, even before status is written.
@@ -255,9 +250,9 @@ struct OutputRound {
                                         browser: isBrowser($0.identities), requested: requested) < 1
             }
             let next = Set(processes)
-            if next != selected || gain != requested {
+            if next != selected || previousGain != requested {
                 relay = nil
-                selected = next; gain = requested
+                selected = next
                 if !processes.isEmpty { relay = try NativeOutputRelay(processes: processes, route: route, gain: requested) }
             }
             let names = Set(processes.compactMap { process in
@@ -269,9 +264,8 @@ struct OutputRound {
             status = processes.isEmpty ? L("Input apps unchanged. No other native apps to turn down.") : L("Lowered volume: %@", names.joined(separator: ", "))
             return processes.isEmpty ? "alreadyQuiet" : "selectiveApplied"
         } catch {
-            relay = nil; selected = []; failed = true
-            status = error.localizedDescription
-            return "outputUnsupported"
+            failed = true
+            return stop("outputUnsupported", error.localizedDescription)
         }
     }
 }

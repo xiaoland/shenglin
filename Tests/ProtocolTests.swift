@@ -74,12 +74,16 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(VolumePolicy.outputGain(identities: ["bundle:music"], protected: [], browser: false, requested: .nan), 1)
     }
 
-    func testIPadRemoteDuckingYieldsToLocalInputUnknownAndManualTakeover() {
-        XCTAssertTrue(remoteDuckingAllowed(hasDemand: true, localRecording: false, manual: false))
-        XCTAssertFalse(remoteDuckingAllowed(hasDemand: true, localRecording: true, manual: false))
-        XCTAssertFalse(remoteDuckingAllowed(hasDemand: true, localRecording: nil, manual: false))
-        XCTAssertFalse(remoteDuckingAllowed(hasDemand: true, localRecording: false, manual: true))
-        XCTAssertFalse(remoteDuckingAllowed(hasDemand: false, localRecording: false, manual: false))
+    func testManualDemandExpiresEvenBeforeTimerRuns() {
+        let ledger = PeerDemandLedger()
+        let key = Data(repeating: 7, count: 32)
+        let request = PeerQuietUpdate(origin: "mac", revision: 1, quiet: true, validUntil: 120, key: key)
+        XCTAssertEqual(ledger.demand(at: 100), .idle)
+        XCTAssertTrue(ledger.accept(request, from: "a", expectedOrigin: "mac", key: key, at: 100).accepted)
+        XCTAssertEqual(ledger.demand(at: 100), .automatic)
+        ledger.takeOver(at: 101)
+        XCTAssertEqual(ledger.demand(at: 119), .manual)
+        XCTAssertEqual(ledger.demand(at: 120), .idle)
     }
 
     func testLocalAndRemoteQuietDemandKeepsTheLowerOutputTarget() {
@@ -246,9 +250,12 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(next.accept(update(5, true, 145), from: "a", expectedOrigin: PeerRole.initiator.rawValue, key: key, at: 134).transition, .unchanged)
         XCTAssertEqual(next.accept(update(5, true, 145), from: "a", expectedOrigin: PeerRole.responder.rawValue, key: Data(repeating: 8, count: 32), at: 134).transition, .unchanged)
         XCTAssertEqual(next.accept(update(5, true, 145), from: "a", expectedOrigin: PeerRole.responder.rawValue, key: key, at: 134).transition, .started)
+        next.takeOver(at: 144)
+        XCTAssertEqual(next.demand(at: 145), .idle)
         let renewalAfterTimerDelay = next.accept(update(6, true, 160), from: "a", expectedOrigin: PeerRole.responder.rawValue, key: key, at: 146)
         XCTAssertTrue(renewalAfterTimerDelay.accepted)
-        XCTAssertEqual(renewalAfterTimerDelay.transition, .updated)
+        XCTAssertEqual(renewalAfterTimerDelay.transition, .started)
+        XCTAssertEqual(next.demand(at: 146), .automatic)
         XCTAssertEqual(renewalAfterTimerDelay.activeCount, 1)
         XCTAssertEqual(next.expire(at: 160), .ended(manual: false))
         let ack = PeerStateAck(origin: PeerRole.initiator.rawValue, revision: 5, quiet: true, result: "applied", key: key)

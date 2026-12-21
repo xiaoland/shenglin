@@ -24,7 +24,7 @@ internal fun Instrumentation.checkLinks() {
             override fun onStatus(message: String, isError: Boolean) { events.add("$name $message") }
             override fun onPeersChanged() = Unit
             override fun onAudioChanged() { events.add("audio") }
-            override fun onDemand(quiet: Boolean, manualTakeover: Boolean) = "applied"
+            override fun onDemand(started: Boolean) = "applied"
         }
         return PeerTransport(targetContext, listener, SecureStore(isolated)).apply {
             setDeviceName(name)

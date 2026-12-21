@@ -43,10 +43,7 @@ pub fn capture(id: &str, mut consume: impl FnMut(Vec<u8>) -> Result<bool>) -> Re
     initialize_mta().ok()?;
     let enumerator = DeviceEnumerator::new()?;
     let dev = enumerator.get_device(id)?;
-    ensure!(
-        dev.get_direction() == Direction::Capture,
-        tr!(not_input)
-    );
+    ensure!(dev.get_direction() == Direction::Capture, tr!(not_input));
     let mut client = dev.get_iaudioclient()?;
     let format = WaveFormat::new(32, 32, &SampleType::Float, 48000, 1, None);
     client.initialize_client(
@@ -265,6 +262,12 @@ struct Saved {
     // Earlier service builds require this field when reading the recovery file.
     active: bool,
 }
+#[derive(Clone, Copy, PartialEq)]
+pub enum OutputRound {
+    Idle,
+    Started,
+    Active,
+}
 pub struct Volume {
     store: Store,
     saved: Saved,
@@ -316,22 +319,24 @@ impl Volume {
     }
     pub fn apply(
         &mut self,
-        demand: bool,
+        round: OutputRound,
         known: bool,
         protected: &HashSet<u32>,
         gain: f32,
     ) -> Result<&'static str> {
+        let demand = round != OutputRound::Idle;
+        // A failed enumeration must not carry a previous manual decision into a new round.
+        self.saved.active &= round == OutputRound::Active;
+        self.saved.manual &= self.saved.active;
         let sessions = outputs()?;
         for s in &sessions {
             if let Some(old) = self.saved.values.get(&s.id) {
                 let current = unsafe { s.volume.GetMasterVolume()? };
                 if !old.owns(current) {
-                    self.saved.manual = true;
+                    self.saved.values.remove(&s.id);
+                    self.saved.manual |= self.saved.active;
                 }
             }
-        }
-        if !demand {
-            self.saved.manual = false;
         }
         let allow = demand && known && !self.saved.manual;
         // Save restoration ownership before changing system volume, including crash recovery.

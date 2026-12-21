@@ -76,7 +76,7 @@ internal fun NsdManager.advertise(
 /** Wi-Fi/Ethernet LAN pairing and authenticated peer state transport. Public methods are main-thread safe. */
 class PeerTransport(private val context: Context, private val listener: Listener, private val secureStore: SecureStore) {
     interface Listener {
-        fun onDemand(quiet: Boolean, manualTakeover: Boolean): String
+        fun onDemand(started: Boolean): String
         fun onStatus(message: String, isError: Boolean)
         fun onPeersChanged()
         fun onAudioChanged()
@@ -136,7 +136,8 @@ class PeerTransport(private val context: Context, private val listener: Listener
     private var networkScope = "wifi"
     private var deviceName = "Android"
     private var localRevision = 0uL
-    private var lastDemand: Pair<Boolean, Boolean>? = null
+    private var lastDemand: QuietDemand? = null
+    val demand get() = if (enabled) ledger.demand(nowSeconds()) else QuietDemand.IDLE
 
     private data class InboundUpdate(
         val path: String, val revision: Long, val known: Boolean, val quiet: Boolean,
@@ -243,11 +244,10 @@ class PeerTransport(private val context: Context, private val listener: Listener
     }
 
     // Volume has already changed. Calling onDemand here would re-enter the same write.
-    fun takeOver(): Boolean {
+    fun takeOver() {
         check(Looper.myLooper() == Looper.getMainLooper())
         ledger.takeOver(nowSeconds())
         persist()
-        return ledger.snapshot().manualTakeover
     }
     fun refreshBluetooth() = runMain { syncBlePeers(); if (started) blePeers.start() }
 
@@ -815,7 +815,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
             path, update.revision.toLong(), update.known, update.quiet, change?.accepted == true, allowed, reason,
             System.currentTimeMillis(), SystemClock.elapsedRealtime(),
         )
-        val volume = change?.let { dispatchDemand(force = true) }
+        val volume = change?.let { dispatchDemand(it.transition) }
         val result = if (allowed && volume != null) volume else reason
         return signAck(peer.localRole, update.revision, update.quiet, result, null, peer.key)
     }
@@ -839,13 +839,11 @@ class PeerTransport(private val context: Context, private val listener: Listener
         blePeers.setPeers(active)
     }
 
-    private fun dispatchDemand(force: Boolean = false): String? {
-        val quiet = enabled && ledger.activeCount(nowSeconds()) > 0u
-        val manual = ledger.snapshot().manualTakeover
-        val demand = quiet to manual
-        if (!force && demand == lastDemand) return null
-        lastDemand = demand
-        return listener.onDemand(quiet, manual)
+    private fun dispatchDemand(change: QuietTransition? = null): String? {
+        val current = demand
+        if (change == null && current == lastDemand) return null
+        lastDemand = current
+        return listener.onDemand(change == QuietTransition.Started)
     }
 
     private fun publishPeers() = listener.onPeersChanged()

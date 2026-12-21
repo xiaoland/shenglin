@@ -5,6 +5,7 @@ import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
+import uniffi.shenglin_core.QuietDemand
 
 /** Owns only a matching volume/route snapshot. External changes relinquish the demand round. */
 class VolumeController(private val port: Port) {
@@ -20,9 +21,8 @@ class VolumeController(private val port: Port) {
     data class Snapshot(val original: Int, val applied: Int, val route: String?)
     private var baselineRoute: String? = null
     private var baselineVolume = 0
-    private var round = false
-    private var manual = false
     private var result = "alreadyRestored"
+    val preservedSelection get() = result == "preservedManualOrRoute"
     fun result() = result
     private fun outcome(code: String, message: UiMessage): UiMessage { result = code; return message }
 
@@ -52,18 +52,23 @@ class VolumeController(private val port: Port) {
         }
     })
     private fun baseline() { baselineRoute = port.route(); baselineVolume = port.current() }
-    private fun changed() = baselineRoute != null && (baselineRoute != port.route() || baselineVolume != port.current())
-    fun isManual() = manual
-    fun recover(): UiMessage = restore().also { if (result == "preservedManualOrRoute") manual = true }
-    @JvmOverloads fun update(demand: Boolean, recording: Boolean?, targetPercent: Int, inheritedManual: Boolean = false): UiMessage {
+    @JvmOverloads fun update(demand: QuietDemand, recording: Boolean?, targetPercent: Int, started: Boolean = false): UiMessage {
         try {
-            if (inheritedManual) { manual = true; round = true; return preserveAfterRestore() }
-            if (!demand) { val message = restore(); round = false; manual = false; baselineRoute = null; return message }
+            when (demand) {
+                QuietDemand.IDLE -> return restoreNow()
+                QuietDemand.MANUAL -> return preserveAfterRestore()
+                QuietDemand.AUTOMATIC -> Unit
+            }
             if (port.fixed()) return outcome("outputUnsupported", UiMessage(R.string.fixed_volume))
             if (port.route() == null) return outcome("outputUnsupported", UiMessage(R.string.unknown_route))
-            if (!round) { round = true; baseline() }
-            if (changed()) { manual = true; clear(); baseline() }
-            if (manual) return preserveAfterRestore()
+            if (started || baselineRoute == null) {
+                val saved = port.load()
+                if (saved != null && (saved.route != port.route() || saved.applied != port.current())) clear()
+                baseline()
+            } else if (baselineRoute != port.route() || baselineVolume != port.current()) {
+                clear()
+                return outcome("preservedManualOrRoute", UiMessage(R.string.kept_selection))
+            }
             if (recording != false) {
                 val message = restore(); baseline()
                 return if (result == "restoreFailed" || result == "outputUnsupported") message else outcome(
@@ -82,15 +87,13 @@ class VolumeController(private val port: Port) {
         } catch (error: RuntimeException) { return outcome("setFailed", UiMessage(R.string.adjustment_failed, listOf(error.javaClass.simpleName))) }
     }
     private fun preserveAfterRestore(): UiMessage {
-        val message = restore()
+        val message = restoreNow()
         return if (result == "restoreFailed" || result == "outputUnsupported") message
         else outcome("preservedManualOrRoute", UiMessage(R.string.kept_selection))
     }
     fun restoreNow(): UiMessage {
-        val message = restore()
-        if (round) manual = true
-        try { baseline() } catch (_: RuntimeException) { return outcome("readFailed", UiMessage(R.string.read_failed)) }
-        return message
+        baselineRoute = null
+        return restore()
     }
     private fun clear() = port.save(null)
     private fun restore(): UiMessage {

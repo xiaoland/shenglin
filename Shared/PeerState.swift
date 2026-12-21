@@ -139,25 +139,25 @@ final class PeerDemandLedger {
     private static let key = "peerDemandLedgerV3"
     private let defaults: UserDefaults?
     private let core = DemandLedger()
-    private(set) var snapshot: LedgerSnapshot
+    var snapshot: LedgerSnapshot { core.snapshot() }
     var manualTakeover: Bool { snapshot.manualTakeover }
 
     init(_ defaults: UserDefaults? = nil) {
         self.defaults = defaults
-        snapshot = defaults?.data(forKey: Self.key)
-            .flatMap { try? JSONDecoder().decode(LedgerSnapshot.self, from: $0) } ?? core.snapshot()
-        core.loadSnapshot(snapshot: snapshot)
+        if let data = defaults?.data(forKey: Self.key), let saved = try? JSONDecoder().decode(LedgerSnapshot.self, from: data) {
+            core.loadSnapshot(snapshot: saved)
+        }
     }
 
     func activeCount(at now: Int64) -> UInt32 { core.activeCount(now: now) }
+    func demand(at now: Int64) -> QuietDemand { core.demand(now: now) }
 
     private func save() {
-        snapshot = core.snapshot()
         if let defaults, let data = try? JSONEncoder().encode(snapshot) { defaults.set(data, forKey: Self.key) }
     }
 
     func takeOver(at now: Int64) {
-        guard !manualTakeover, activeCount(at: now) > 0 else { return }
+        guard demand(at: now) == .automatic else { return }
         core.takeOver(now: now)
         save()
     }

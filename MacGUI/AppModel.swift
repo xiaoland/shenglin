@@ -163,7 +163,6 @@ struct PeerDisplay: Identifiable, Equatable {
     private var shortcutMonitor: Any?
     private let localOutput = ApplicationOutput()
     private let browser = BrowserAdapter()
-    private var outputRound = OutputRound()
     private var observedInputDemand: LocalActivity?
     private let peerLedger = PeerDemandLedger(MacPreferences.defaults)
     private var timer: Timer?
@@ -488,7 +487,7 @@ struct PeerDisplay: Identifiable, Equatable {
         }
         switch change.transition {
         case .started, .ended:
-            let result = updateOutputQuiet()
+            let result = updateOutputQuiet(remoteStarted: change.transition == .started)
             lastAction = PeerResult.message(result, device: localMacName)
             return result
         case .updated, .unchanged:
@@ -555,22 +554,19 @@ struct PeerDisplay: Identifiable, Equatable {
         }
     }
 
-    @discardableResult private func updateOutputQuiet() -> String {
+    @discardableResult private func updateOutputQuiet(remoteStarted: Bool = false) -> String {
         let now = Int64(Date().timeIntervalSince1970)
         let local: Float? = enabled && !quitting && localDuckingEnabled && localInputActive
             ? Float(localDuckingTarget) : nil
-        let remote: Float? = enabled && !quitting && peerLedger.activeCount(at: now) > 0
-            ? Float(macTarget) : nil
-        let wasIdle = outputRound.target == nil
-        let wasManual = outputRound.manual
-        let action = outputRound.decide(local: local, remote: remote, manualOverride: peerLedger.manualTakeover)
-        if outputRound.manual {
-            if remote != nil && !peerLedger.manualTakeover {
-                peerLedger.takeOver(at: now)
-            }
-            if !wasManual { lastAction = L("Stopped lowering apps for this session. Keeping your volume setting.") }
+        let demand = enabled && !quitting ? peerLedger.demand(at: now) : .idle
+        let remote = demand == .idle ? nil : Float(macTarget)
+        let previous = localOutput.round
+        let result = localOutput.update(local: local, remote: remote, manualOverride: demand == .manual,
+            remoteStarted: remoteStarted, protected: input?.protectedIdentities ?? [], inputKnown: input?.outputKnown == true)
+        if localOutput.round == .manual {
+            if demand == .automatic { peerLedger.takeOver(at: now) }
+            if previous != .manual { lastAction = L("Stopped lowering apps for this session. Keeping your volume setting.") }
         }
-        let result = localOutput.update(action, protected: input?.protectedIdentities ?? [], inputKnown: input?.outputKnown == true)
         let nextStatus = localOutput.status
         if outputStatus != nextStatus { outputStatus = nextStatus }
         let nextNotice: String?
@@ -588,7 +584,7 @@ struct PeerDisplay: Identifiable, Equatable {
         if protectedOutputStatus != nextProtected { protectedOutputStatus = nextProtected }
         let nextBrowser = browser.summary
         if browserStatus != nextBrowser { browserStatus = nextBrowser }
-        if wasIdle && outputRound.target != nil { lastAction = PeerResult.message(result, device: localMacName) }
+        if previous == .idle && localOutput.round != .idle { lastAction = PeerResult.message(result, device: localMacName) }
         return result
     }
 
@@ -1160,7 +1156,7 @@ struct PeerDisplay: Identifiable, Equatable {
                 try browser.accept(snapshot)
                 publishInputDemandIfChanged()
                 updateOutputQuiet()
-                return .init(browser: BrowserReply(gain: outputRound.browserGain, leaseSeconds: 5, message: browserStatus))
+                return .init(browser: BrowserReply(gain: localOutput.browserGain, leaseSeconds: 5, message: browserStatus))
             case .peers:
                 return .init(microphonePeers: try PairingStore.peers().map {
                     ControlMicrophonePeer(id: MicrophoneProtocol.peerID($0), name: $0.name, platform: $0.platform)

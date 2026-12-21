@@ -1,5 +1,7 @@
 package local.shenglin;
 
+import static uniffi.shenglin_core.QuietDemand.*;
+
 import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Context;
@@ -83,9 +85,9 @@ public final class RuntimeChecks extends Instrumentation {
             int originalVolume = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
             VolumeController volume = new VolumeController(context, audio);
             try {
-                volume.update(true, false, 0);
+                volume.update(AUTOMATIC, false, 0);
                 require(audio.getStreamVolume(AudioManager.STREAM_MUSIC) == 0, "actual media volume reduction: " + volume.result());
-            } finally { volume.update(false, false, 0); }
+            } finally { volume.update(IDLE, false, 0); }
             require(audio.getStreamVolume(AudioManager.STREAM_MUSIC) == originalVolume, "actual media volume recovery");
             Activity activity = startActivitySync(new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             runOnMainSync(() -> context.startForegroundService(new Intent(context, PeerService.class)));
