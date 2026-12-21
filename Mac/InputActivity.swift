@@ -74,28 +74,16 @@ struct InputSnapshot: Equatable {
 /// Feeds only this driver's input-only devices. Process identity and audio coordination
 /// belong to InputSnapshot in the GUI.
 final class MicrophoneCapture {
-    private struct Group: Hashable {
-        let sourceUID: String?
-        let sampleRate: Int
-        let channels: Int
-        let remoteSource: RemoteMicrophoneSource?
-        init(_ device: DedicatedMicrophone) {
-            sourceUID = device.sourceUID
-            sampleRate = device.outputSampleRate
-            channels = device.outputChannels
-            remoteSource = device.remoteSource
-        }
-    }
-    private var captures = [Group: VirtualMicrophone]()
+    private var captures = [VirtualMicrophone.Input: VirtualMicrophone]()
     private(set) var error: String?
 
     init() { VirtualMicrophone.observeHALRestart() }
 
     var captureDiagnostics: CaptureDiagnostics {
         let values = captures.values.map { $0.diagnostics() }
-        return CaptureDiagnostics(sourceSampleRate: values.count == 1 ? values[0].sourceSampleRate : nil,
-            sourceChannels: values.count == 1 ? values[0].sourceChannels : nil,
-            directFormat: values.count == 1 && values[0].directFormat,
+        let single = values.count == 1 ? values.first : nil
+        return CaptureDiagnostics(sourceSampleRate: single?.sourceSampleRate,
+            sourceChannels: single?.sourceChannels, directFormat: single?.directFormat == true,
             tappedFrames: values.reduce(0) { $0 + $1.tappedFrames },
             busyDroppedFrames: values.reduce(0) { $0 + $1.busyDroppedFrames },
             conversionDroppedFrames: values.reduce(0) { $0 + $1.conversionDroppedFrames },
@@ -112,22 +100,22 @@ final class MicrophoneCapture {
             let muted = settings.muted
             selectors = microphones.map(\.selector)
             let ids = try VirtualMicrophone.prepare(microphones, muted: muted)
-            let groups = Dictionary(grouping: microphones, by: Group.init)
+            let groups = Dictionary(grouping: microphones, by: VirtualMicrophone.Input.init)
             for key in Array(captures.keys) where groups[key] == nil { captures.removeValue(forKey: key)?.suspend() }
             var problems = [String]()
             for (key, devices) in groups {
-                let capture = captures[key] ?? VirtualMicrophone(sourceUID: key.sourceUID,
-                    sampleRate: key.sampleRate, channels: key.channels, remoteSource: key.remoteSource)
+                let capture = captures[key] ?? VirtualMicrophone(key)
                 captures[key] = capture
                 do {
-                    let activeDevices = try devices.compactMap { device -> AudioObjectID? in
+                    let outputs = try devices.compactMap { device -> VirtualMicrophone.Destination? in
                         guard let id = ids[device.selector], !muted.contains(device.selector) else { return nil }
                         guard let running = audioProperty(id, kAudioDevicePropertyDeviceIsRunningSomewhere) else {
                             throw MicrophoneProtocol.failure(L("Could not determine whether %@ is in use", device.deviceName))
                         }
-                        return running != 0 ? id : nil
+                        guard running != 0 else { return nil }
+                        return .init(selector: device.selector, gain: device.inputGain, device: id)
                     }
-                    try capture.update(activeDevices: activeDevices, group: devices, ids: ids)
+                    try capture.update(outputs, history: devices.map(\.selector))
                     if let error = capture.remoteError {
                         problems.append("\(devices.map(\.name).joined(separator: ", ")): \(error)")
                     }

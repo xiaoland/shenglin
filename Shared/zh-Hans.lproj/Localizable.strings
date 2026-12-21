@@ -533,7 +533,6 @@
 "Remote Speaker requires macOS 14.2 or later" = "远程扬声器需要 macOS 14.2 或更新版本";
 "Remote Speaker" = "远程扬声器";
 "Remote device: %@" = "远端：%@";
-"Remote microphone mapping changed" = "远端麦克风映射已变化";
 "Remote microphone not found" = "远端麦克风不存在";
 "Remote microphone removed" = "远端麦克风已移除";
 "Remote playback buffer full" = "远端播放缓冲已满";

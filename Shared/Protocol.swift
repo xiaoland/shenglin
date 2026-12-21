@@ -214,10 +214,18 @@ public struct MicrophoneStore: Codable, Equatable {
 public enum MicrophoneGain {
     public static let values: [Float] = [1, 2, 4, 8]
 
-    /// 增益应用于已验证的有限 Float32 样本；峰值限制在麦克风 PCM 的满幅范围内。
-    public static func apply(_ samples: [Float], gain: Float) -> [Float] {
-        precondition(values.contains(gain))
-        return samples.map { min(1, max(-1, $0 * gain)) }
+    /// 只接收已验证的有限 Float32 样本。原始音频可以同时投递到其他目标。
+    public static func apply(_ pcm: Data, gain: Float) -> Data {
+        precondition(values.contains(gain) && pcm.count.isMultiple(of: MemoryLayout<Float>.size))
+        if gain == 1 { return pcm }
+        var output = pcm
+        output.withUnsafeMutableBytes { bytes in
+            for offset in stride(from: 0, to: bytes.count, by: MemoryLayout<Float>.size) {
+                let sample = bytes.loadUnaligned(fromByteOffset: offset, as: Float.self)
+                bytes.storeBytes(of: min(1, max(-1, sample * gain)), toByteOffset: offset, as: Float.self)
+            }
+        }
+        return output
     }
 }
 

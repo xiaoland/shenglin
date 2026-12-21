@@ -38,14 +38,33 @@ final class VirtualMicrophone {
     private var sourceSampleRate: Double?
     private var sourceChannels: Int?
     private var directFormat = false
-    private var destinations = [AudioObjectID]()
-    private var destinationSelectors = [AudioObjectID: String]()
-    private var destinationGains = [String: Float]()
-    private static var configured: [DedicatedMicrophone]?
+    struct Destination {
+        let selector: String
+        let gain: Float
+        let device: AudioObjectID
+    }
+    // Every local sibling keeps source history. Only active, unmuted devices receive HAL writes.
+    private var history = [String]()
+    private var destinations = [Destination]()
+    private struct PublishedDevice: Encodable, Equatable {
+        let bundle, name: String
+        let sampleRate, channels: Int
+    }
+    private static var configured: [PublishedDevice]?
     private static var configuredPlugin: AudioObjectID?
     private static var appliedMute = [AudioObjectID: Bool]()
-    private let sourceUID: String?
-    private let remoteSource: RemoteMicrophoneSource?
+    enum Input: Hashable {
+        case systemDefault(rate: Int, channels: Int)
+        case physical(String, rate: Int, channels: Int)
+        case remote(RemoteMicrophoneSource)
+
+        init(_ device: DedicatedMicrophone) {
+            if let remote = device.remoteSource { self = .remote(remote) }
+            else if let uid = device.sourceUID { self = .physical(uid, rate: device.outputSampleRate, channels: device.outputChannels) }
+            else { self = .systemDefault(rate: device.outputSampleRate, channels: device.outputChannels) }
+        }
+    }
+    private let input: Input
     private var remoteCapture: RemoteMicrophoneCapture?
     private var generation = 0
     var remoteError: String? { remoteCapture?.error }
@@ -53,12 +72,16 @@ final class VirtualMicrophone {
     private let outputChannels: Int
     private let counters = UnsafeMutablePointer<Int64>.allocate(capacity: 6)
 
-    init(sourceUID: String? = nil, sampleRate: Int = 48000, channels: Int = 2,
-         remoteSource: RemoteMicrophoneSource? = nil) {
-        self.sourceUID = sourceUID
-        self.remoteSource = remoteSource
-        outputSampleRate = sampleRate
-        outputChannels = channels
+    init(_ input: Input) {
+        self.input = input
+        switch input {
+        case .systemDefault(let rate, let channels), .physical(_, let rate, let channels):
+            outputSampleRate = rate
+            outputChannels = channels
+        case .remote:
+            outputSampleRate = 48000
+            outputChannels = 1
+        }
         counters.initialize(repeating: 0, count: 6)
     }
     deinit { remoteCapture?.stop(); releaseInput(); counters.deinitialize(count: 6); counters.deallocate() }
@@ -121,13 +144,13 @@ final class VirtualMicrophone {
             })
         }
         var ids = resolveIDs()
-        if configured != devices || configuredPlugin != plugin || ids.count != devices.count {
-            let data = try PropertyListSerialization.data(fromPropertyList: devices.map {
-                ["bundle": $0.bundle, "name": $0.name,
-                 "sampleRate": $0.outputSampleRate, "channels": $0.outputChannels] as [String: Any]
-            }, format: .binary, options: 0)
-            try Self.check(Self.setProperty(plugin, Self.deviceList, data: data as CFData), L("Could not update the dedicated microphone list"))
-            configured = devices
+        let specs = devices.map {
+            PublishedDevice(bundle: $0.bundle, name: $0.name, sampleRate: $0.outputSampleRate, channels: $0.outputChannels)
+        }
+        if configured != specs || configuredPlugin != plugin || ids.count != specs.count {
+            let data = try PropertyListEncoder().encode(specs)
+            try Self.check(setAudioData(plugin, Self.deviceList, data: data as CFData), L("Could not update the dedicated microphone list"))
+            configured = specs
             configuredPlugin = plugin
             appliedMute.removeAll()
             ids = resolveIDs()
@@ -143,14 +166,13 @@ final class VirtualMicrophone {
             guard appliedMute[id] != isMuted else { continue }
             var value: UInt32 = isMuted ? 1 : 0
             let data = withUnsafeBytes(of: &value) { Data($0) }
-            try Self.check(Self.setProperty(id, Self.deviceMute, data: data as CFData), L("Could not mute %@", device.deviceName))
+            try Self.check(setAudioData(id, Self.deviceMute, data: data as CFData), L("Could not mute %@", device.deviceName))
             appliedMute[id] = isMuted
         }
         return ids
     }
 
-    func update(activeDevices: [AudioObjectID], group: [DedicatedMicrophone],
-                ids: [String: AudioObjectID]) throws {
+    func update(_ outputs: [Destination], history: [String]) throws {
         statusLock.lock()
         let failure = pushFailure
         pushFailure = nil
@@ -159,67 +181,60 @@ final class VirtualMicrophone {
             suspend()
             try Self.check(failure, L("Could not route the physical microphone to the dedicated device"))
         }
-        if activeDevices.isEmpty {
+        queue.sync {
+            destinations = outputs
+            self.history = history
+        }
+        guard !outputs.isEmpty else {
             guard running else { return }
             let now = ProcessInfo.processInfo.systemUptime
             let first = inactiveSince ?? now
             inactiveSince = first
-            if now - first < 1 { return }
-            suspend()
-        } else {
-            inactiveSince = nil
-            queue.sync {
-                destinations = activeDevices
-                destinationGains = Dictionary(uniqueKeysWithValues: group.map { ($0.selector, $0.inputGain) })
-                destinationSelectors = Dictionary(uniqueKeysWithValues: group.compactMap { device in
-                    ids[device.selector].map { ($0, device.selector) }
-                })
+            if now - first >= 1 { suspend() }
+            return
+        }
+        inactiveSince = nil
+        switch input {
+        case .remote(let source):
+            guard !running else { return }
+            try Self.check(primeDestinations(), L("Could not prime remote microphone"))
+            let epoch = queue.sync { generation += 1; return generation }
+            remoteCapture = RemoteMicrophoneCapture(source: source) { [weak self] pcm in
+                try self?.receiveRemotePCM(pcm, epoch: epoch)
             }
-            if let remoteSource {
-                if !running {
-                    try Self.check(primeDestinations(), L("Could not prime remote microphone"))
-                    let epoch = queue.sync { generation += 1; return generation }
-                    remoteCapture = RemoteMicrophoneCapture(source: remoteSource) { [weak self] pcm in
-                        try self?.receiveRemotePCM(pcm, epoch: epoch)
-                    }
-                    running = true
-                    sourceSampleRate = 48000; sourceChannels = 1; directFormat = true
-                    for selector in queue.sync(execute: { Array(destinationSelectors.values) }) {
-                        AudioForensics.shared.event(selector, "capture-started", ["remotePeer": remoteSource.peerID,
-                            "remoteInput": remoteSource.sourceID, "sourceSampleRate": 48000, "sourceChannels": 1])
-                    }
-                }
-            } else {
-                let currentDevice = try physicalInputDevice()
-                if running && (!isCapturing || sourceDeviceID != currentDevice) { stop() }
-                if !running { try start(device: currentDevice) }
+            running = true
+            sourceSampleRate = 48000; sourceChannels = 1; directFormat = true
+            for selector in history {
+                AudioForensics.shared.event(selector, "capture-started", ["remotePeer": source.peerID,
+                    "remoteInput": source.sourceID, "sourceSampleRate": 48000, "sourceChannels": 1])
             }
+        case .systemDefault, .physical:
+            let device = try physicalInputDevice()
+            if running && (!isCapturing || sourceDeviceID != device) { stop() }
+            if !running { try start(device: device) }
         }
     }
 
     private func receiveRemotePCM(_ pcm: Data, epoch: Int) throws {
-        try self.queue.sync {
-            guard self.generation == epoch else { return }
-            let samples = pcm.withUnsafeBytes { bytes in
-                stride(from: 0, to: bytes.count, by: 4).map { bytes.loadUnaligned(fromByteOffset: $0, as: Float.self) }
-            }
+        try queue.sync {
+            guard generation == epoch, !destinations.isEmpty else { return }
+            let frames = Int64(pcm.count / MemoryLayout<Float>.size)
             let hostTime = mach_absolute_time()
-            self.add(Int64(pcm.count / 4), to: Counter.tapped)
-            for destination in self.destinations {
-                guard let selector = self.destinationSelectors[destination],
-                      let gain = self.destinationGains[selector] else {
-                    throw MicrophoneProtocol.failure(L("Remote microphone mapping changed"))
-                }
-                let output = gain == 1 ? samples : MicrophoneGain.apply(samples, gain: gain)
-                AudioForensics.shared.recordSource(selector, sampleRate: self.outputSampleRate,
-                    channels: self.outputChannels, hostTime: hostTime, sampleTime: -1, samples: output)
-                let data = gain == 1 ? pcm : output.withUnsafeBytes { Data($0) }
-                let status = Self.setProperty(destination, Self.audioPush, data: data as CFData)
-                if status != noErr { self.add(Int64(pcm.count / 4), to: Counter.pushFailed) }
+            add(frames, to: Counter.tapped)
+            for output in destinations {
+                let data = MicrophoneGain.apply(pcm, gain: output.gain)
+                record(data, for: output.selector, hostTime: hostTime, sampleTime: -1)
+                let status = setAudioData(output.device, Self.audioPush, data: data as CFData)
+                if status != noErr { add(frames, to: Counter.pushFailed) }
                 try Self.check(status, L("Could not write to remote microphone"))
             }
-            self.add(Int64(pcm.count / 4), to: Counter.pushed)
+            add(frames, to: Counter.pushed)
         }
+    }
+
+    private func record(_ pcm: Data, for selector: String, hostTime: UInt64, sampleTime: Int64) {
+        AudioForensics.shared.recordSource(selector, sampleRate: outputSampleRate, channels: outputChannels,
+                                           hostTime: hostTime, sampleTime: sampleTime, pcm: pcm)
     }
 
     func suspend() {
@@ -228,7 +243,7 @@ final class VirtualMicrophone {
     }
 
     private func physicalInputDevice() throws -> AudioObjectID {
-        if let sourceUID {
+        if case .physical(let sourceUID, _, _) = input {
             guard let selected = Self.deviceID(uid: sourceUID), !isNearbyDevice(selected) else {
                 throw NSError(domain: "Shenglin", code: 5,
                     userInfo: [NSLocalizedDescriptionKey: L("Physical microphone unavailable: %@", sourceUID)])
@@ -338,8 +353,10 @@ final class VirtualMicrophone {
             sourceSampleRate = source.sampleRate
             sourceChannels = Int(source.channelCount)
             directFormat = direct
-            for selector in queue.sync(execute: { Array(destinationSelectors.values) }) {
-                AudioForensics.shared.event(selector, "capture-started", ["sourceUID": sourceUID ?? "system-default",
+            let uid: String
+            if case .physical(let id, _, _) = input { uid = id } else { uid = "system-default" }
+            for selector in history {
+                AudioForensics.shared.event(selector, "capture-started", ["sourceUID": uid,
                     "sourceSampleRate": source.sampleRate, "sourceChannels": source.channelCount,
                     "outputSampleRate": outputSampleRate, "outputChannels": outputChannels])
             }
@@ -398,7 +415,7 @@ final class VirtualMicrophone {
         remoteCapture?.stop()
         remoteCapture = nil
         queue.sync { generation += 1 }
-        for selector in queue.sync(execute: { Array(destinationSelectors.values) }) {
+        for selector in history {
             AudioForensics.shared.event(selector, "capture-stopped")
         }
         releaseInput()
@@ -416,7 +433,7 @@ final class VirtualMicrophone {
         return queue.sync {
             for destination in destinations {
                 for _ in 0..<2 {
-                    let status = Self.setProperty(destination, Self.audioPush, data: silence)
+                    let status = setAudioData(destination.device, Self.audioPush, data: silence)
                     if status != noErr { return status }
                 }
             }
@@ -426,30 +443,28 @@ final class VirtualMicrophone {
 
     // AUHAL reuses its planar Float32 buffer as soon as the callback returns.
     // Copy only the valid frames into storage owned by the asynchronous push.
-    private func interleavedSamples(from buffer: AVAudioPCMBuffer) -> [Float]? {
+    private func interleavedPCM(from buffer: AVAudioPCMBuffer) -> Data? {
         let frames = Int(buffer.frameLength)
         guard frames > 0, let channels = buffer.floatChannelData else { return nil }
         let mono = buffer.audioBufferList.pointee.mNumberBuffers == 1
         let left = channels[0]
-        if mono && outputChannels == 1 {
-            return Array(UnsafeBufferPointer(start: left, count: frames))
-        }
+        let size = frames * outputChannels * MemoryLayout<Float>.size
+        if mono && outputChannels == 1 { return Data(bytes: left, count: size) }
         let right = channels[mono ? 0 : 1]
-        if outputChannels == 1 {
-            var samples = [Float](repeating: 0, count: frames)
-            for frame in 0..<frames {
-                samples[frame] = (left[frame] + right[frame]) * 0.5
+        var pcm = Data(count: size)
+        pcm.withUnsafeMutableBytes { bytes in
+            if outputChannels == 1 {
+                for frame in 0..<frames {
+                    bytes.storeBytes(of: (left[frame] + right[frame]) * 0.5, toByteOffset: frame * 4, as: Float.self)
+                }
+            } else {
+                for frame in 0..<frames {
+                    bytes.storeBytes(of: left[frame], toByteOffset: frame * 8, as: Float.self)
+                    bytes.storeBytes(of: right[frame], toByteOffset: frame * 8 + 4, as: Float.self)
+                }
             }
-            return samples
         }
-        return Array(unsafeUninitializedCapacity: frames * 2) { samples, count in
-            let stereo = samples.baseAddress!
-            for frame in 0..<frames {
-                stereo[frame * 2] = left[frame]
-                stereo[frame * 2 + 1] = right[frame]
-            }
-            count = samples.count
-        }
+        return pcm
     }
 
     private func forward(_ input: AVAudioPCMBuffer, when: AVAudioTime,
@@ -462,69 +477,51 @@ final class VirtualMicrophone {
             add(sourceFrames, to: Counter.busy)
             return
         }
-        var converted: AVAudioPCMBuffer?
-        if let converter {
+        func converted() -> AVAudioPCMBuffer? {
+            guard let converter else { return input }
             let capacity = AVAudioFrameCount((Double(input.frameLength) * Double(outputSampleRate) /
                 input.format.sampleRate).rounded(.up) + 64)
-            guard let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else {
-                add(sourceFrames, to: Counter.conversion)
-                add(-sourceFrames, to: Counter.queued)
-                return
-            }
+            guard let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return nil }
             var supplied = false
-            var conversionError: NSError?
-            let result = converter.convert(to: output, error: &conversionError) { _, status in
+            let result = converter.convert(to: output, error: nil) { _, status in
                 if supplied { status.pointee = .noDataNow; return nil }
                 supplied = true
                 status.pointee = .haveData
                 return input
             }
-            if result == .error { converted = nil }
-            else { converted = output }
+            return result == .error ? nil : output
         }
-        let output = converter == nil ? input : converted
-        guard let output, let samples = interleavedSamples(from: output) else {
+        guard let output = converted(), let pcm = interleavedPCM(from: output) else {
             add(sourceFrames, to: Counter.conversion)
             add(-sourceFrames, to: Counter.queued)
             return
         }
-        let frames = samples.count / outputChannels
+        let frames = Int(output.frameLength)
         queue.async { [weak self] in
             defer { self?.add(-sourceFrames, to: Counter.queued) }
             guard let self else { return }
             let hostTime = when.isHostTimeValid ? when.hostTime : mach_absolute_time()
             let sampleTime = when.isSampleTimeValid ? when.sampleTime : -1
-            for selector in self.destinationSelectors.values {
-                AudioForensics.shared.recordSource(selector, sampleRate: self.outputSampleRate,
-                    channels: self.outputChannels, hostTime: hostTime, sampleTime: sampleTime,
-                    samples: samples)
+            for selector in self.history {
+                self.record(pcm, for: selector, hostTime: hostTime, sampleTime: sampleTime)
             }
-            samples.withUnsafeBytes { bytes in
-                guard let base = bytes.baseAddress else { return }
-                var frame = 0
-                while frame < frames {
-                    let count = min(2048, frames - frame)
-                    let pointer = base.advanced(by: frame * self.outputChannels * MemoryLayout<Float>.size)
-                        .assumingMemoryBound(to: UInt8.self)
-                    if let data = CFDataCreate(kCFAllocatorDefault, pointer,
-                                               count * self.outputChannels * MemoryLayout<Float>.size) {
-                        for destination in self.destinations {
-                            let status = Self.setProperty(destination, Self.audioPush, data: data)
-                            if status != noErr {
-                                self.add(Int64(frames - frame), to: Counter.pushFailed)
-                                self.statusLock.lock()
-                                self.pushFailure = status
-                                self.statusLock.unlock()
-                                return
-                            }
-                        }
+            guard !self.destinations.isEmpty else { return }
+            let strideBytes = self.outputChannels * MemoryLayout<Float>.size
+            for frame in stride(from: 0, to: frames, by: 2048) {
+                let end = min(frame + 2048, frames)
+                let data = pcm[(frame * strideBytes)..<(end * strideBytes)] as CFData
+                for output in self.destinations {
+                    let status = setAudioData(output.device, Self.audioPush, data: data)
+                    if status != noErr {
+                        self.add(Int64(frames - frame), to: Counter.pushFailed)
+                        self.statusLock.lock()
+                        self.pushFailure = status
+                        self.statusLock.unlock()
+                        return
                     }
-                    frame += count
-                }
-                if !self.destinations.isEmpty {
-                    self.add(Int64(frames), to: Counter.pushed)
                 }
             }
+            self.add(Int64(frames), to: Counter.pushed)
         }
     }
 
@@ -532,15 +529,6 @@ final class VirtualMicrophone {
         guard status == noErr else {
             throw NSError(domain: NSOSStatusErrorDomain, code: Int(status),
                           userInfo: [NSLocalizedDescriptionKey: "\(message) (\(status))"])
-        }
-    }
-
-    private static func setProperty(_ deviceID: AudioObjectID, _ selector: AudioObjectPropertySelector, data: CFData) -> OSStatus {
-        var address = audioAddress(selector)
-        var value = data
-        return withUnsafePointer(to: &value) { pointer in
-            AudioObjectSetPropertyData(deviceID, &address, 0, nil,
-                                       UInt32(MemoryLayout<CFData>.size), pointer)
         }
     }
 }

@@ -57,8 +57,10 @@ final class ProtocolTests: XCTestCase {
         local.gain = 8
         XCTAssertThrowsError(try MicrophoneStore.validate([local]))
         let signal: [Float] = [-0.25, -0.125, -0.01, 0, 0.01, 0.125, 0.25]
-        XCTAssertEqual(MicrophoneGain.apply(signal, gain: 1), signal)
-        XCTAssertEqual(MicrophoneGain.apply(signal, gain: 8), [-1, -1, -0.08, 0, 0.08, 1, 1])
+        let pcm = signal.withUnsafeBytes { Data($0) }
+        let clipped: [Float] = [-1, -1, -0.08, 0, 0.08, 1, 1]
+        XCTAssertEqual(MicrophoneGain.apply(pcm, gain: 1), pcm)
+        XCTAssertEqual(MicrophoneGain.apply(pcm, gain: 8), clipped.withUnsafeBytes { Data($0) })
     }
 
     func testConcurrentInputApplicationsKeepTheirOwnOutputWhileBackgroundUsesOneGain() {

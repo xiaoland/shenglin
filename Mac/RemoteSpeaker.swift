@@ -16,10 +16,7 @@ private struct SpeakerControls {
 
     func read() -> SpeakerVolumeSync.Controls? {
         guard let route, let scalar = route.volume, let level = SpeakerLevel(scalar) else { return nil }
-        var mute = audioAddress(kAudioDevicePropertyMute, scope: kAudioObjectPropertyScopeOutput)
-        var value: UInt32 = 0
-        var size = UInt32(MemoryLayout.size(ofValue: value))
-        guard AudioObjectGetPropertyData(route.id, &mute, 0, nil, &size, &value) == noErr else { return nil }
+        guard let value = audioProperty(route.id, kAudioDevicePropertyMute, scope: kAudioObjectPropertyScopeOutput) else { return nil }
         return .init(level: level, muted: value != 0)
     }
 
@@ -199,12 +196,8 @@ private struct SpeakerControls {
             do {
                 let encoder = PropertyListEncoder()
                 let data = try volumeDriver ? encoder.encode(specs) : encoder.encode(specs.mapValues(\.name))
-                var value = data as CFData
-                var address = audioAddress(volumeDriver ? Self.volumeList : Self.list)
-                let result = withUnsafePointer(to: &value) {
-                    AudioObjectSetPropertyData(driver, &address, 0, nil, UInt32(MemoryLayout<CFData>.size), $0)
-                }
-                try audioCheck(result, L("Update system sound outputs"))
+                let selector = volumeDriver ? Self.volumeList : Self.list
+                try audioCheck(setAudioData(driver, selector, data: data as CFData), L("Update system sound outputs"))
                 if let failure = lastFailure, published[failure.id] == nil, specs[failure.id] != nil {
                     lastFailure = nil
                 }

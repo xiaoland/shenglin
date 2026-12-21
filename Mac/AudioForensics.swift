@@ -168,14 +168,13 @@ final class AudioForensics {
     }
 
     func recordSource(_ selector: String, sampleRate: Int, channels: Int,
-                      hostTime: UInt64, sampleTime: Int64, samples: [Float]) {
+                      hostTime: UInt64, sampleTime: Int64, pcm: Data) {
         guard sourceSlots.wait(timeout: .now()) == .success else {
             dropLock.lock()
             pendingSourceDrops[selector, default: 0] += 1
             dropLock.unlock()
             return
         }
-        let bytes = samples.withUnsafeBytes { Data($0) }
         queue.async {
             defer { self.sourceSlots.signal() }
             self.dropLock.lock()
@@ -199,9 +198,9 @@ final class AudioForensics {
             Self.append(UInt32(0), to: &batch)
             Self.append(UInt32(sampleRate), to: &batch)
             Self.append(UInt32(channels), to: &batch)
-            Self.append(UInt32(samples.count / channels), to: &batch)
+            Self.append(UInt32(pcm.count / MemoryLayout<Float>.size / channels), to: &batch)
             Self.append(UInt32(0), to: &batch)
-            batch.append(bytes)
+            batch.append(pcm)
             self.write(batch, selector: selector, stream: "upstream")
         }
     }

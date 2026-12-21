@@ -135,7 +135,7 @@ func newestRecording() throws -> URL {
         .filter { $0.pathExtension == "bin" && (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }
         .max { $0.lastPathComponent < $1.lastPathComponent }!
 }
-recorder.recordSource("test", sampleRate: 48_000, channels: 1, hostTime: 1, sampleTime: 0, samples: [0])
+recorder.recordSource("test", sampleRate: 48_000, channels: 1, hostTime: 1, sampleTime: 0, pcm: Data(count: 4))
 _ = recorder.location
 precondition(abs(recorder.status(for: "test").coverageSeconds - (Int(Date().timeIntervalSince1970) - (now - 5) * 60)) <= 1,
              "successful audio writes must immediately restore coverage")
@@ -143,20 +143,20 @@ let firstRecordedMinute = Int(try newestRecording().lastPathComponent.split(sepa
 Thread.sleep(forTimeInterval: 5.1)
 precondition(recorder.status(for: "test").coverageSeconds == 0,
              "cached coverage must expire when recording pauses")
-recorder.recordSource("test", sampleRate: 48_000, channels: 1, hostTime: 2, sampleTime: 1, samples: [0])
+recorder.recordSource("test", sampleRate: 48_000, channels: 1, hostTime: 2, sampleTime: 1, pcm: Data(count: 4))
 _ = recorder.location
 try external("/bin/rm", [newest.path])
 until("retention reconciliation must forget externally deleted audio") {
     abs(recorder.status(for: "test").coverageSeconds - (Int(Date().timeIntervalSince1970) - firstRecordedMinute * 60)) <= 1
 }
-recorder.recordSource("test", sampleRate: 48_000, channels: 1, hostTime: 3, sampleTime: 2, samples: [0])
+recorder.recordSource("test", sampleRate: 48_000, channels: 1, hostTime: 3, sampleTime: 2, pcm: Data(count: 4))
 _ = recorder.location
 let openSegment = try newestRecording()
 try external("/bin/rm", [openSegment.path])
 until("coverage must forget a deleted segment even when its handle was open") {
     recorder.status(for: "test").coverageSeconds == 0
 }
-recorder.recordSource("test", sampleRate: 48_000, channels: 1, hostTime: 4, sampleTime: 3, samples: [0])
+recorder.recordSource("test", sampleRate: 48_000, channels: 1, hostTime: 4, sampleTime: 3, pcm: Data(count: 4))
 _ = recorder.location
 precondition(try! FileManager.default.contentsOfDirectory(at: rolling, includingPropertiesForKeys: [.isRegularFileKey])
     .contains { $0.pathExtension == "bin" && (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }, "the next write must be visible on disk")
@@ -190,7 +190,7 @@ try FileManager.default.moveItem(at: selected, to: disconnected)
 recorder.setLocation(alias)
 _ = recorder.location
 recorder.event("test", "after-disconnect")
-recorder.recordSource("test", sampleRate: 48_000, channels: 1, hostTime: 3, sampleTime: 2, samples: [0])
+recorder.recordSource("test", sampleRate: 48_000, channels: 1, hostTime: 3, sampleTime: 2, pcm: Data(count: 4))
 _ = recorder.location
 precondition(!FileManager.default.fileExists(atPath: selected.path),
              "disconnected storage must not be recreated on another volume")

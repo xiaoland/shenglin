@@ -9,8 +9,18 @@ func audioAddress(_ selector: AudioObjectPropertySelector,
     AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
 }
 
-func audioProperty(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector) -> UInt32? {
+func setAudioData(_ deviceID: AudioObjectID, _ selector: AudioObjectPropertySelector, data: CFData) -> OSStatus {
     var address = audioAddress(selector)
+    var value = data
+    return withUnsafePointer(to: &value) { pointer in
+        AudioObjectSetPropertyData(deviceID, &address, 0, nil,
+                                   UInt32(MemoryLayout<CFData>.size), pointer)
+    }
+}
+
+func audioProperty(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector,
+                   scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> UInt32? {
+    var address = audioAddress(selector, scope: scope)
     var result: UInt32 = 0
     var size = UInt32(MemoryLayout<UInt32>.size)
     return AudioObjectGetPropertyData(object, &address, 0, nil, &size, &result) == noErr ? result : nil

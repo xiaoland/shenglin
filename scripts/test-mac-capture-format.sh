@@ -13,8 +13,8 @@ import CoreAudio
 import Foundation
 
 enum MicrophoneProtocol { static func failure(_ message: String) -> NSError { NSError(domain: "test", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) } }
-enum MicrophoneGain { static func apply(_ samples: [Float], gain: Float) -> [Float] { samples } }
-struct RemoteMicrophoneSource { let peerID: String; let sourceID: String }
+enum MicrophoneGain { static func apply(_ pcm: Data, gain: Float) -> Data { pcm } }
+struct RemoteMicrophoneSource: Hashable { let peerID: String; let sourceID: String }
 final class RemoteMicrophoneCapture {
     var error: String? { nil }
     init(source: RemoteMicrophoneSource, receive: @escaping (Data) throws -> Void) {
@@ -30,7 +30,9 @@ struct DedicatedMicrophone: Equatable {
     let selector: String
     let outputSampleRate: Int
     let outputChannels: Int
-    var inputGain: Float { 1 }
+    var sourceUID: String? { nil }
+    var remoteSource: RemoteMicrophoneSource? { nil }
+    var inputGain: Float = 1
     var deviceName: String { name }
 }
 enum DedicatedInputPolicy {
@@ -45,7 +47,10 @@ final class AudioForensics {
     private(set) var lastSamples = [Float]()
     func event(_ selector: String, _ event: String, _ values: [String: Any] = [:]) {}
     func recordSource(_ selector: String, sampleRate: Int, channels: Int, hostTime: UInt64,
-                      sampleTime: Int64, samples: [Float]) {
+                      sampleTime: Int64, pcm: Data) {
+        let samples = pcm.withUnsafeBytes { bytes in
+            stride(from: 0, to: bytes.count, by: 4).map { bytes.loadUnaligned(fromByteOffset: $0, as: Float.self) }
+        }
         lock.lock()
         frames[selector, default: 0] += Int64(samples.count / channels)
         if selector == "layout" { lastSamples = samples }
@@ -71,9 +76,9 @@ extension VirtualMicrophone {
             let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 512)!
             buffer.frameLength = 3
             for outputs in [1, 2] {
-                let capture = VirtualMicrophone(channels: outputs)
+                let capture = VirtualMicrophone(.systemDefault(rate: 48000, channels: outputs))
                 capture.pendingFrameLimit = 512
-                capture.destinationSelectors = [0: "layout"]
+                capture.history = ["layout"]
                 let before = AudioForensics.shared.frameCount("layout")
                 let channels = buffer.floatChannelData!
                 for c in 0..<inputs {
@@ -101,9 +106,9 @@ extension VirtualMicrophone {
     }
 
     static func verifyQueueBudget() {
-        let capture = VirtualMicrophone(sampleRate: 48000, channels: 1)
+        let capture = VirtualMicrophone(.systemDefault(rate: 48000, channels: 1))
         capture.pendingFrameLimit = 14400
-        capture.destinationSelectors = [0: "queue-budget"]
+        capture.history = ["queue-budget"]
         let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48000,
                                    channels: 1, interleaved: false)!
         let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 512)!
@@ -142,12 +147,12 @@ extension VirtualMicrophone {
 
     static func verifyCaptureFormat(uids: [String]) throws {
         let primary = uids[0]
-        let captures = [VirtualMicrophone(sourceUID: primary, sampleRate: 48000, channels: 1),
-                        VirtualMicrophone(sourceUID: primary, sampleRate: 44100, channels: 2)] +
-            uids.dropFirst().map { VirtualMicrophone(sourceUID: $0, sampleRate: 48000, channels: 1) }
+        let captures = [VirtualMicrophone(.physical(primary, rate: 48000, channels: 1)),
+                        VirtualMicrophone(.physical(primary, rate: 44100, channels: 2))] +
+            uids.dropFirst().map { VirtualMicrophone(.physical($0, rate: 48000, channels: 1)) }
         defer { for capture in captures { capture.suspend() } }
         for (index, capture) in captures.enumerated() {
-            capture.destinationSelectors = [0: "test-\(index)"]
+            capture.history = ["test-\(index)"]
             do {
                 try capture.start(device: AudioObjectID.max)
                 fatalError("无效设备不得启动成功")
@@ -159,7 +164,7 @@ extension VirtualMicrophone {
         }
         // Fail after format, callback, and buffer setup, then reuse that same instance below.
         let failedCapture = captures[0]
-        failedCapture.destinations = [AudioObjectID.max]
+        failedCapture.destinations = [.init(selector: "test-0", gain: 1, device: AudioObjectID.max)]
         do {
             try failedCapture.start(device: deviceID(uid: primary)!)
             fatalError("无效目的设备不得启动成功")
@@ -171,8 +176,8 @@ extension VirtualMicrophone {
         failedCapture.destinations = []
         for round in 1...2 {
             for capture in captures {
-                guard let device = deviceID(uid: capture.sourceUID!) else {
-                    fatalError("物理麦克风不存在：\(capture.sourceUID!)")
+                guard case .physical(let uid, _, _) = capture.input, let device = deviceID(uid: uid) else {
+                    fatalError("物理麦克风不存在")
                 }
                 precondition(!capture.isNearbyDevice(device), "测试必须使用物理麦克风")
                 try capture.start(device: device)
