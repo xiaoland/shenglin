@@ -443,28 +443,24 @@ final class VirtualMicrophone {
 
     // AUHAL reuses its planar Float32 buffer as soon as the callback returns.
     // Copy only the valid frames into storage owned by the asynchronous push.
-    private func interleavedPCM(from buffer: AVAudioPCMBuffer) -> Data? {
+    private func interleavedSamples(from buffer: AVAudioPCMBuffer) -> [Float]? {
         let frames = Int(buffer.frameLength)
         guard frames > 0, let channels = buffer.floatChannelData else { return nil }
         let mono = buffer.audioBufferList.pointee.mNumberBuffers == 1
         let left = channels[0]
-        let size = frames * outputChannels * MemoryLayout<Float>.size
-        if mono && outputChannels == 1 { return Data(bytes: left, count: size) }
-        let right = channels[mono ? 0 : 1]
-        var pcm = Data(count: size)
-        pcm.withUnsafeMutableBytes { bytes in
-            if outputChannels == 1 {
-                for frame in 0..<frames {
-                    bytes.storeBytes(of: (left[frame] + right[frame]) * 0.5, toByteOffset: frame * 4, as: Float.self)
-                }
-            } else {
-                for frame in 0..<frames {
-                    bytes.storeBytes(of: left[frame], toByteOffset: frame * 8, as: Float.self)
-                    bytes.storeBytes(of: right[frame], toByteOffset: frame * 8 + 4, as: Float.self)
-                }
-            }
+        if outputChannels == 1 {
+            if mono { return Array(UnsafeBufferPointer(start: left, count: frames)) }
+            let right = channels[1]
+            return (0..<frames).map { (left[$0] + right[$0]) * 0.5 }
         }
-        return pcm
+        let right = channels[mono ? 0 : 1]
+        return Array(unsafeUninitializedCapacity: frames * 2) { stereo, count in
+            for frame in 0..<frames {
+                stereo[frame * 2] = left[frame]
+                stereo[frame * 2 + 1] = right[frame]
+            }
+            count = stereo.count
+        }
     }
 
     private func forward(_ input: AVAudioPCMBuffer, when: AVAudioTime,
@@ -491,7 +487,7 @@ final class VirtualMicrophone {
             }
             return result == .error ? nil : output
         }
-        guard let output = converted(), let pcm = interleavedPCM(from: output) else {
+        guard let output = converted(), let samples = interleavedSamples(from: output) else {
             add(sourceFrames, to: Counter.conversion)
             add(-sourceFrames, to: Counter.queued)
             return
@@ -500,6 +496,8 @@ final class VirtualMicrophone {
         queue.async { [weak self] in
             defer { self?.add(-sourceFrames, to: Counter.queued) }
             guard let self else { return }
+            // Bridge once for all sinks, away from the real-time input callback.
+            let pcm = samples.withUnsafeBytes { Data($0) }
             let hostTime = when.isHostTimeValid ? when.hostTime : mach_absolute_time()
             let sampleTime = when.isSampleTimeValid ? when.sampleTime : -1
             for selector in self.history {
