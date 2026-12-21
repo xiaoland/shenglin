@@ -7,38 +7,67 @@ public final class AudioPacketBuffer {
     private let packetBytes: Int
     private let subject: String
     private let condition = NSCondition()
-    private var bytes = Data()
+    // Data.removeFirst advances a slice without reclaiming its prefix. Keep
+    // storage fixed for the entire stream, including partial tap callbacks.
+    private var storage: Data
+    private var head = 0
+    private var count = 0
     private var failure: Error?
+
     public init(packetBytes: Int = 960 * 4, subject: String = L("Microphone"), overflow: Overflow = .fail) {
         precondition(packetBytes > 0)
         self.overflow = overflow
         self.packetBytes = packetBytes
         self.subject = subject
+        storage = Data(count: packetBytes * 10)
     }
 
     public func append(_ data: Data) {
+        data.withUnsafeBytes { append(contentsOf: $0) }
+    }
+
+    public func append(contentsOf input: UnsafeRawBufferPointer) {
+        guard let source = input.baseAddress, !input.isEmpty else { return }
         condition.lock(); defer { condition.unlock() }
         guard failure == nil else { return }
-        let excess = bytes.count + data.count - packetBytes * 10
-        if excess <= 0 {
-            bytes.append(data)
-        } else if overflow == .dropOldest {
-            // Discard whole packets even if a tap callback straddles a packet boundary.
-            let skip = ((excess - 1) / packetBytes + 1) * packetBytes
-            if skip >= bytes.count {
-                bytes = Data(data.dropFirst(skip - bytes.count))
-            } else {
-                bytes.removeFirst(skip)
-                bytes.append(data)
+        let capacity = storage.count
+        let excess = count + input.count - capacity
+        var offset = 0
+        if excess > 0 {
+            guard overflow == .dropOldest else {
+                failure = audioFailure(L("The receiving device did not read audio in time"))
+                condition.signal()
+                return
             }
-        } else {
-            failure = audioFailure(L("The receiving device did not read audio in time"))
+            // Skip only complete packets, even when the skipped range spans
+            // the queue and the beginning of a large incoming callback.
+            let skip = ((excess - 1) / packetBytes + 1) * packetBytes
+            offset = max(0, skip - count)
+            head = (head + skip) % capacity
+            count = max(0, count - skip)
         }
-        condition.signal()
+        let tail = (head + count) % capacity
+        let length = input.count - offset
+        let first = min(length, capacity - tail)
+        storage.withUnsafeMutableBytes { bytes in
+            let target = bytes.baseAddress!
+            target.advanced(by: tail).copyMemory(from: source.advanced(by: offset), byteCount: first)
+            if first < length {
+                target.copyMemory(from: source.advanced(by: offset + first), byteCount: length - first)
+            }
+        }
+        count += length
+        if count >= packetBytes { condition.signal() }
     }
+
     public func close(_ error: Error? = nil) {
-        condition.lock(); failure = error ?? audioFailure(L("%@ capture stopped", subject)); bytes.removeAll(); condition.broadcast(); condition.unlock()
+        condition.lock()
+        failure = error ?? audioFailure(L("%@ capture stopped", subject))
+        count = 0
+        condition.broadcast()
+        condition.unlock()
     }
+
     func next() throws -> Data {
         guard let packet = try read(until: Date().addingTimeInterval(2)) else {
             throw audioFailure(L("%@ did not return audio", subject))
@@ -47,13 +76,19 @@ public final class AudioPacketBuffer {
     }
 
     public func read(until deadline: Date) throws -> Data? {
+        var result = Data(count: packetBytes)
         condition.lock(); defer { condition.unlock() }
-        while bytes.count < packetBytes && failure == nil {
+        while count < packetBytes && failure == nil {
             if !condition.wait(until: deadline) { break }
         }
         if let failure { throw failure }
-        guard bytes.count >= packetBytes else { return nil }
-        let result = Data(bytes.prefix(packetBytes)); bytes.removeFirst(packetBytes)
+        guard count >= packetBytes else { return nil }
+        // Capacity and head are packet aligned, so reads never straddle the end.
+        _ = result.withUnsafeMutableBytes { (output: UnsafeMutableRawBufferPointer) in
+            storage.copyBytes(to: output, from: head..<(head + packetBytes))
+        }
+        head = (head + packetBytes) % storage.count
+        count -= packetBytes
         return result
     }
 }

@@ -94,6 +94,46 @@ final class AudioPacketBufferTests: XCTestCase {
         XCTAssertThrowsError(try samples.next())
     }
 
+    func testContinuousTapWrapsWithoutChangingPacketsOrReusingReturnedData() throws {
+        let packetSize = SpeakerProtocol.packetBytes
+        let samples = AudioPacketBuffer(packetBytes: packetSize, overflow: .dropOldest)
+        var retained = Data()
+        let pattern = Data((0..<251).map(UInt8.init))
+        let stream = Data((0..<64).flatMap { _ in pattern })
+        var written = 0, read = 0
+        for i in 0..<2_000 {
+            // 512-frame callbacks do not line up with 960-frame packets.
+            let length = (i.isMultiple(of: 7) ? 511 : 512) * 8
+            let offset = written % pattern.count
+            stream.withUnsafeBytes {
+                samples.append(contentsOf: UnsafeRawBufferPointer(rebasing: $0[offset..<(offset + length)]))
+            }
+            written += length
+            if written - read >= packetSize {
+                let packet = try XCTUnwrap(samples.read(until: .distantPast))
+                let start = read % pattern.count
+                XCTAssertEqual(packet, stream[start..<(start + packetSize)])
+                if read == 0 { retained = packet }
+                read += packetSize
+            }
+            XCTAssertNil(try samples.read(until: .distantPast))
+        }
+        samples.append(Data(repeating: 0, count: packetSize * 10))
+        XCTAssertEqual(retained, stream.prefix(packetSize))
+    }
+
+    func testWrappedOverflowPreservesTheNextCompletePacket() throws {
+        let samples = AudioPacketBuffer(packetBytes: 4, overflow: .dropOldest)
+        samples.append(Data(0..<38))
+        for _ in 0..<8 { _ = try samples.next() }
+        samples.append(Data(38..<75))
+        for offset in stride(from: 36, to: 72, by: 4) {
+            XCTAssertEqual(try samples.next(), Data(UInt8(offset)..<UInt8(offset + 4)))
+        }
+        samples.append(Data([75]))
+        XCTAssertEqual(try samples.next(), Data(72..<76))
+    }
+
     func testSlowReceiverCannotAccumulateUnboundedAudio() {
         let samples = AudioPacketBuffer()
         samples.append(Data(count: 960 * 4 * 10))

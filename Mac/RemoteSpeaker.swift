@@ -69,6 +69,7 @@ private struct SpeakerControls {
     private struct Playback {
         enum Phase { case connecting, requesting, playing(stop: () -> Void) }
         let id: String
+        let direct: Bool
         let wire = PeerAudioConnection(kind: .speaker)
         var phase = Phase.connecting
     }
@@ -106,7 +107,7 @@ private struct SpeakerControls {
         nextProbe.removeAll()
         for id in directOnline where paired[id]?.effectiveAudioAddress != previous[id]?.effectiveAudioAddress {
             directOnline.remove(id)
-            if playback?.id == id {
+            if playback?.id == id && playback?.direct == true {
                 let uid = OutputRoute.remoteSpeakerPrefix + id
                 stop()
                 if let route = try? OutputRoute.current(), route.uid == uid { restoreOutput(route) }
@@ -164,7 +165,8 @@ private struct SpeakerControls {
         let driver = Self.driver
         if driver != nil { probeSpeakers() }
         let onlineIDs = paired.keys.filter { id in
-            if directOnline.contains(id) || invitations.isWaiting(id) { return true }
+            // Discovery can expire while the authenticated stream is still healthy.
+            if playback?.id == id || directOnline.contains(id) || invitations.isWaiting(id) { return true }
             // Avoid replacing a newly selected LAN device when its first probe completes.
             if paired[id]?.platform == .ipad && capabilities[id] == nil && nextProbe[id] == nil { return false }
             return advertised[id] != nil
@@ -225,8 +227,10 @@ private struct SpeakerControls {
         stop()
         failedSelection = nil
         lastFailure = nil
-        let useDirect = directOnline.contains(peerID) || invitations.isWaiting(peerID)
-        start(peer: peer, endpoint: useDirect ? nil : advertised[peerID], id: peerID)
+        // Respect an explicit mapping. An automatically learned VPN address
+        // should not displace Bonjour when the devices are back on the LAN.
+        let manual = peer.audioAddress != nil && (directOnline.contains(peerID) || invitations.isWaiting(peerID))
+        start(peer: peer, endpoint: manual ? nil : advertised[peerID], id: peerID)
     }
 
     private func restoreOutput(_ route: OutputRoute) {
@@ -247,7 +251,7 @@ private struct SpeakerControls {
 
     @available(macOS 14.2, *)
     private func start(peer: PairedPeer, endpoint: NWEndpoint?, id: String) {
-        let session = Playback(id: id)
+        let session = Playback(id: id, direct: endpoint == nil)
         playback = session
         let wire = session.wire
         let uid = OutputRoute.remoteSpeakerPrefix + id
@@ -255,7 +259,7 @@ private struct SpeakerControls {
         let controls = published[id]?.volume == true ? SpeakerControls(uid: uid) : nil
         // Prefer an already-awake receiver. When a recent probe is stale,
         // deliver exactly one invitation if the handshake doesn't finish.
-        let wakingReceiver = invitations.isWaiting(id)
+        let wakingReceiver = endpoint == nil && invitations.isWaiting(id)
         if wakingReceiver {
             if directOnline.insert(id).inserted {
                 invitations.invite(id)
@@ -303,6 +307,15 @@ private struct SpeakerControls {
             } catch {
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.playback?.wire === wire else { return }
+                    // Bonjour may be stale after a network change or suspension.
+                    // Only retry before sending play, never replay a request.
+                    if endpoint != nil, case .connecting? = self.playback?.phase,
+                       let current = self.paired[id], current.effectiveAudioAddress != nil,
+                       (try? OutputRoute.current().uid) == uid {
+                        self.stop()
+                        self.start(peer: current, endpoint: nil, id: id)
+                        return
+                    }
                     self.stop()
                     if endpoint == nil { self.directOnline.remove(id) }
                     self.failedSelection = uid
@@ -366,7 +379,7 @@ final class SpeakerCapture {
                 guard buffers.count == 1, buffers[0].mNumberChannels == 2,
                       let data = buffers[0].mData else { return }
                 let size = Int(buffers[0].mDataByteSize)
-                if size > 0 && size % 8 == 0 { samples.append(Data(bytes: data, count: size)) }
+                if size > 0 && size % 8 == 0 { samples.append(contentsOf: UnsafeRawBufferPointer(start: data, count: size)) }
             }, L("Create system audio capture callback"))
         } catch {
             if let io { AudioDeviceDestroyIOProcID(aggregate, io) }

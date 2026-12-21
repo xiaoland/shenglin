@@ -199,7 +199,8 @@ public enum SpeakerProtocol {
     public enum Timing {
         case standard, directOpus
         var window: Int { self == .directOpus ? 8 : 3 }
-        var prebuffer: Int { self == .directOpus ? window * acknowledgementInterval : 3 }
+        // Cover one full in-flight window, including a late acknowledgement on Wi-Fi.
+        var prebuffer: Int { window * acknowledgementInterval }
         var timeout: Double { self == .directOpus ? 3 : 1 }
     }
 

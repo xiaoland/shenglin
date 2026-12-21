@@ -4,6 +4,8 @@
     <key>Label</key><string>local.shenglin.microphone</string>
     <key>BundleProgram</key><string>Contents/MacOS/声邻</string>
     <key>ProgramArguments</key><array><string>声邻</string><string>--microphone-agent</string></array>
+    <!-- Core Audio callbacks and playback have deadlines even when the GUI is closed. -->
+    <key>ProcessType</key><string>Interactive</string>
     <key>RunAtLoad</key><true/>
     <key>KeepAlive</key><true/>
 </dict></plist>
