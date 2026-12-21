@@ -8,6 +8,11 @@ cat > "$work/stubs.swift" <<'SWIFT'
 import CoreAudio
 import Foundation
 
+// Reject one deletion while still exercising real filesystem operations for the rest.
+func unlinkat(_ fd: Int32, _ name: String, _ flags: Int32) -> Int32 {
+    if name == "1-0-events.jsonl" { errno = EPERM; return -1 }
+    return Darwin.unlinkat(fd, name, flags)
+}
 enum MacPreferences {
     static let defaults = UserDefaults(suiteName: "Shenglin.ForensicsRetentionTest.\(UUID())")!
 }
@@ -107,6 +112,13 @@ for foreign in ["personal.json", "notes.json", "other/", "0-0-upstream.bin", "0-
     precondition(!entries.contains("/" + foreign))
 }
 precondition(try! exportContents() == entries, "re-export must replace an existing archive")
+// Legacy shard indices remain part of the export contract.
+let shard = rolling.appendingPathComponent("\(now - 30)-12-events.jsonl")
+try Data([10]).write(to: shard)
+precondition(try! exportContents().contains(shard.lastPathComponent))
+let overflow = try segment(Int.max - 1, 1)
+precondition(try! !exportContents().contains(overflow.lastPathComponent), "unrepresentable timestamps are not recordings")
+try FileManager.default.removeItem(at: overflow)
 let newer = try segment(now - 10, 700_000_000)
 let pastEvents = try segment(now - 9, 350_000_000, stream: "events.jsonl")
 let newest = try segment(now - 5, 700_000_000)
@@ -119,6 +131,7 @@ try sparse.close()
 until("cap must prune the oldest eligible evidence") {
     !FileManager.default.fileExists(atPath: old.path) && !FileManager.default.fileExists(atPath: newer.path)
         && !FileManager.default.fileExists(atPath: pastEvents.path)
+        && !FileManager.default.fileExists(atPath: shard.path)
 }
 for preserved in [unrelated, personal, foreignSegment, privateNote, linkedSegment, directoryNamedBin, keptEvents] {
     precondition(FileManager.default.fileExists(atPath: preserved.path), "retention removed unrelated data")
@@ -139,6 +152,13 @@ recorder.recordSource("test", sampleRate: 48_000, channels: 1, hostTime: 1, samp
 _ = recorder.location
 precondition(abs(recorder.status(for: "test").coverageSeconds - (Int(Date().timeIntervalSince1970) - (now - 5) * 60)) <= 1,
              "successful audio writes must immediately restore coverage")
+let firstBlock = try Data(contentsOf: newestRecording())
+var expected = Data()
+func append<T>(_ value: T) { withUnsafeBytes(of: value) { expected.append(contentsOf: $0) } }
+append(UInt32(0x4e415452)); append(UInt32(1)); append(UInt64(0)); append(UInt32(1)); append(UInt32(0))
+append(UInt64(0)); append(UInt64(1)); append(Int64(0)); append(UInt32(0)); append(UInt32(0))
+append(UInt32(48_000)); append(UInt32(1)); append(UInt32(1)); append(UInt32(0)); append(Float(0))
+precondition(firstBlock == expected, "upstream must retain the driver trace layout and PCM bytes")
 let firstRecordedMinute = Int(try newestRecording().lastPathComponent.split(separator: "-")[0])!
 Thread.sleep(forTimeInterval: 5.1)
 precondition(recorder.status(for: "test").coverageSeconds == 0,
@@ -244,6 +264,25 @@ let scanMS = try measure(iterations) {
 }
 let cachedMS = measure(iterations) { _ = recorder.status(for: "test") }
 print(String(format: "forensics status (10000 files; %d reads each): old scan %.3f ms/read; warm cached %.3f ms/read; cold discovery %.3f ms", iterations, scanMS, cachedMS, coldMS))
+let limitTest = root.appendingPathComponent("limit", isDirectory: true)
+let closed = limitTest.appendingPathComponent("test/rolling", isDirectory: true)
+try FileManager.default.createDirectory(at: closed, withIntermediateDirectories: true)
+try manifest(in: closed)
+let bucket = Int(Date().timeIntervalSince1970 / 60)
+let denied = closed.appendingPathComponent("1-0-events.jsonl")
+try Data([0]).write(to: denied)
+for n in 0..<300 {
+    try Data().write(to: closed.appendingPathComponent("\(bucket - 1)-\(n)-events.jsonl"))
+}
+let active = closed.appendingPathComponent("\(bucket)-0-upstream.bin")
+try Data().write(to: active)
+let live = try FileHandle(forWritingTo: active)
+try live.truncate(atOffset: 1_100_000_000)
+try live.close()
+recorder.setLocation(limitTest)
+until("a failed deletion must not block later batches, including zero-byte files, or drop the active file") {
+    (try? FileManager.default.contentsOfDirectory(atPath: closed.path).sorted()) == [denied.lastPathComponent, active.lastPathComponent]
+}
 let empty = root.appendingPathComponent("empty", isDirectory: true)
 try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
 recorder.setLocation(empty)

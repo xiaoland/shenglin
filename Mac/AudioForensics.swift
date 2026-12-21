@@ -18,8 +18,6 @@ struct ForensicStatus: Codable, Equatable {
 /// Local recordings of the samples sent to HAL and returned to clients.
 final class AudioForensics {
     static let shared = AudioForensics()
-    private static let traceSelector: AudioObjectPropertySelector = 0x4e414d41 // NAMA
-    private static let metricsSelector: AudioObjectPropertySelector = 0x4e414d54 // NAMT
     private let queue = DispatchQueue(label: "Shenglin.AudioForensics", qos: .utility)
     private let inventoryQueue = DispatchQueue(label: "Shenglin.ForensicInventory", qos: .utility)
     private let sourceSlots = DispatchSemaphore(value: 64)
@@ -28,8 +26,8 @@ final class AudioForensics {
     private var pendingSourceDrops = [String: Int64]()
     private var directory: URL
     private var storageVolumeID: String?
-    private var handles = [String: FileHandle]()
-    private var minute = [String: Int]()
+    private var handles = [Recording: FileHandle]()
+    private var openMinute: Int?
     private var known = [String: DedicatedMicrophone]()
     private var lostSource = [String: Int64]()
     private var lostDriver = [String: UInt64]()
@@ -44,50 +42,76 @@ final class AudioForensics {
         let bytes: Int64
         let modified: Date
     }
-    // Built on inventoryQueue, then owned exclusively by the recording queue.
-    // A reference handoff lets us reconcile concurrent writes without copying every path.
+    private enum Stream: String {
+        case upstream = "upstream.bin", output = "hal-output.bin", events = "events.jsonl"
+    }
+    private struct Recording: Hashable {
+        let folder: String
+        let minute: Int?  // Only manifests are outside the rolling history.
+        let name: String
+        var path: String { minute == nil ? "\(folder)/manifest.json" : "\(folder)/rolling/\(name)" }
+        var audio: Bool { name.hasSuffix(".bin") }
+        var hour: Int? { minute.map { $0 / 60 } }
+    }
+
+    // The scanner hands ownership to the recording queue. Group minutes by hour to avoid
+    // a separate dictionary for every file in a long, mostly idle recording history.
     private final class Inventory {
-        private(set) var sizes = [String: Int64]()
+        private var sizes = [Int?: [Recording: Int64]]()
+        private var hours = IndexSet()
+        private var audio = [Recording: Date]()
         private(set) var bytes: Int64 = 0
-        private var audio = [String: (folder: String, bucket: Int, modified: Date)]()
+
+        init(scanning directory: URL) throws {
+            try AudioForensics.scan(in: directory) { update($0, $1) }
+        }
 
         var coverage: Coverage {
             var result = Coverage()
-            for (folder, bucket, modified) in audio.values {
-                let previous = result[folder]
-                result[folder] = (min(previous?.firstBucket ?? bucket, bucket),
+            for (file, modified) in audio {
+                guard let minute = file.minute else { continue }
+                let previous = result[file.folder]
+                result[file.folder] = (min(previous?.firstBucket ?? minute, minute),
                     max(previous?.latestWrite ?? modified, modified))
             }
             return result
         }
 
-        func update(_ key: String, _ entry: Entry?) {
-            guard let entry else {
-                bytes -= sizes.removeValue(forKey: key) ?? 0
-                audio[key] = nil
-                return
+        func size(_ file: Recording) -> Int64? { sizes[file.hour]?[file] }
+
+        func update(_ file: Recording, _ entry: Entry?) {
+            let previous = size(file)
+            bytes += (entry?.bytes ?? 0) - (previous ?? 0)
+            sizes[file.hour, default: [:]][file] = entry?.bytes
+            guard let hour = file.hour else { return }
+            if file.audio { audio[file] = entry.flatMap { $0.bytes > 0 ? $0.modified : nil } }
+            if sizes[hour]?.isEmpty == true {
+                sizes[hour] = nil
+                hours.remove(hour)
+            } else if previous == nil {
+                hours.insert(hour)
             }
-            let oldSize = sizes.updateValue(entry.bytes, forKey: key) ?? 0
-            bytes += entry.bytes - oldSize
-            guard key.hasSuffix(".bin") else { return }
-            if entry.bytes == 0 {
-                audio[key] = nil
-            } else if oldSize > 0 {
-                audio[key]?.modified = entry.modified
-            } else if let slash = key.lastIndex(of: "/"),
-                      let segment = AudioForensics.segment(key[key.index(after: slash)...]), segment.audio,
-                      let separator = key.firstIndex(of: "/") {
-                audio[key] = (String(key[..<separator]), segment.bucket, entry.modified)
+        }
+
+        func oldest(before now: Int, limit: Int) -> [Recording] {
+            var batch = [Recording]()
+            for hour in hours {
+                guard hour <= now / 60, let files = sizes[hour] else { break }
+                let closed = files.keys.filter { ($0.minute ?? now) < now }.sorted {
+                    $0.minute == $1.minute ? $0.path < $1.path : ($0.minute ?? now) < ($1.minute ?? now)
+                }
+                batch.append(contentsOf: closed.prefix(limit - batch.count))
+                if batch.count == limit { break }
             }
+            return batch
         }
     }
     private var inventory: Inventory?
     private var inventoryGeneration = 0
-    private var writesDuringScan: Set<String>?
+    private var writesDuringScan: Set<Recording>?
     private var needsScan = true
     private var lastScan = Date.distantPast
     private var lastPrune = Date.distantPast
-    private var pruneCandidates: ArraySlice<(key: String, bucket: Int)>?
     private var lastLimitGB: Int?
     private var directoryEvents: FSEventStreamRef?
     private var lastPerformance = [String: Date]()
@@ -127,7 +151,6 @@ final class AudioForensics {
         stopWatching()
         directory = url
         storageVolumeID = volumeID
-        minute.removeAll()
         previousMetrics.removeAll()
         previousClients.removeAll()
         lastPerformance.removeAll()
@@ -139,7 +162,6 @@ final class AudioForensics {
         needsScan = true
         lastScan = .distantPast
         lastPrune = .distantPast
-        pruneCandidates = nil
         if volumeID != nil {
             writeWarnings.removeAll()
         }
@@ -185,23 +207,20 @@ final class AudioForensics {
                 self.warnings[selector] = L("Dropped audio in the source history queue")
                 self.writeEvent(selector, "source-trace-drop", ["blocks": dropped])
             }
-            var batch = Data()
-            Self.append(UInt32(0x4e415452), to: &batch)
-            Self.append(UInt32(1), to: &batch)
-            Self.append(UInt64(0), to: &batch)
-            Self.append(UInt32(1), to: &batch)
-            Self.append(UInt32(0), to: &batch)
-            Self.append(UInt64(0), to: &batch)
-            Self.append(hostTime, to: &batch)
-            Self.append(sampleTime, to: &batch)
-            Self.append(UInt32(0), to: &batch)
-            Self.append(UInt32(0), to: &batch)
-            Self.append(UInt32(sampleRate), to: &batch)
-            Self.append(UInt32(channels), to: &batch)
-            Self.append(UInt32(pcm.count / MemoryLayout<Float>.size / channels), to: &batch)
-            Self.append(UInt32(0), to: &batch)
+            // TraceBatchHeader followed by one TraceBlockHeader (Driver.cpp). Unused fields are zero.
+            var batch = Data(count: 24 + 48)
+            batch.withUnsafeMutableBytes { bytes in
+                bytes.storeBytes(of: UInt32(0x4e415452), toByteOffset: 0, as: UInt32.self)
+                bytes.storeBytes(of: UInt32(1), toByteOffset: 4, as: UInt32.self)
+                bytes.storeBytes(of: UInt32(1), toByteOffset: 16, as: UInt32.self)
+                bytes.storeBytes(of: hostTime, toByteOffset: 32, as: UInt64.self)
+                bytes.storeBytes(of: sampleTime, toByteOffset: 40, as: Int64.self)
+                bytes.storeBytes(of: UInt32(sampleRate), toByteOffset: 56, as: UInt32.self)
+                bytes.storeBytes(of: UInt32(channels), toByteOffset: 60, as: UInt32.self)
+                bytes.storeBytes(of: UInt32(pcm.count / MemoryLayout<Float>.size / channels), toByteOffset: 64, as: UInt32.self)
+            }
             batch.append(pcm)
-            self.write(batch, selector: selector, stream: "upstream")
+            self.write(batch, selector: selector, stream: .upstream)
         }
     }
 
@@ -247,11 +266,7 @@ final class AudioForensics {
         queue.async { self.writeEvent(selector, kind, details) }
     }
 
-    func mark(_ selector: String) {
-        queue.async {
-            self.writeEvent(selector, "incident-marked", [:])
-        }
-    }
+    func mark(_ selector: String) { event(selector, "incident-marked") }
 
     func export(to destination: URL, completion: @escaping (Error?) -> Void) {
         queue.async {
@@ -259,7 +274,8 @@ final class AudioForensics {
             let manager = FileManager.default
             do {
                 try self.requireStorage()
-                let files = try Self.scanInventory(in: self.directory).sizes.keys.sorted()
+                var files = [String]()
+                try Self.scan(in: self.directory) { file, _ in files.append(file.path) }
                 guard !files.isEmpty else {
                     throw NSError(domain: "Shenglin", code: 7,
                         userInfo: [NSLocalizedDescriptionKey: L("No Shenglin recordings to export in this folder")])
@@ -272,7 +288,7 @@ final class AudioForensics {
                 let parent = self.directory.deletingLastPathComponent()
                 let prefix = self.directory.path == "/" ? "./" : "./\(self.directory.lastPathComponent)/"
                 var names = Data()
-                for relativePath in files {
+                for relativePath in files.sorted() {
                     names.append(contentsOf: (prefix + relativePath).utf8)
                     names.append(0)
                 }
@@ -315,12 +331,15 @@ final class AudioForensics {
 
     private func drain(_ id: AudioObjectID, device: DedicatedMicrophone) {
         let snapshot = Date().timeIntervalSince(lastDriverPerformance[device.selector] ?? .distantPast) >= 5
-        var address = AudioObjectPropertyAddress(mSelector: Self.traceSelector,
-            mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        var value: Unmanaged<CFData>?
-        var size = UInt32(MemoryLayout<Unmanaged<CFData>?>.size)
-        guard AudioObjectGetPropertyData(id, &address, 0, nil, &size, &value) == noErr,
-              let data = value?.takeRetainedValue() as Data?, data.count >= 24 else {
+        func read(_ selector: AudioObjectPropertySelector) -> Data? {
+            var address = AudioObjectPropertyAddress(mSelector: selector,
+                mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+            var value: Unmanaged<CFData>?
+            var size = UInt32(MemoryLayout.size(ofValue: value))
+            guard AudioObjectGetPropertyData(id, &address, 0, nil, &size, &value) == noErr else { return nil }
+            return value?.takeRetainedValue() as Data?
+        }
+        guard let data = read(0x4e414d41), data.count >= 24 else { // NAMA
             warnings[device.selector] = L("Could not read driver audio history")
             return
         }
@@ -337,7 +356,6 @@ final class AudioForensics {
             writeEvent(device.selector, "driver-trace-overrun", ["blocks": lost])
         }
         let expected = data.withUnsafeBytes { bytes -> Int? in
-            guard blocks <= (bytes.count - 24) / 48 else { return nil }
             var offset = 24
             for _ in 0..<blocks {
                 guard offset + 48 <= bytes.count else { return nil }
@@ -345,52 +363,36 @@ final class AudioForensics {
                 let frames = Int(bytes.loadUnaligned(fromByteOffset: offset + 40, as: UInt32.self))
                 guard (1...2).contains(channels), (1...2048).contains(frames) else { return nil }
                 offset += 48 + frames * channels * MemoryLayout<Float>.size
-                guard offset <= bytes.count else { return nil }
             }
             return offset
         }
         if expected == data.count {
-            if blocks > 0 { write(data, selector: device.selector, stream: "hal-output") }
+            if blocks > 0 { write(data, selector: device.selector, stream: .output) }
         } else {
             warnings[device.selector] = L("Incomplete driver history")
             writeEvent(device.selector, "driver-trace-invalid", [:])
         }
-        var metricsAddress = AudioObjectPropertyAddress(mSelector: Self.metricsSelector,
-            mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        value = nil
-        size = UInt32(MemoryLayout<Unmanaged<CFData>?>.size)
-        if AudioObjectGetPropertyData(id, &metricsAddress, 0, nil, &size, &value) == noErr,
-           let metrics = value?.takeRetainedValue() as Data?, metrics.count >= 40 {
-            let numbers = (0..<5).map { index in
-                metrics.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: index * 8, as: UInt64.self) }
+        if let metrics = read(0x4e414d54), metrics.count >= 40 { // NAMT
+            let numbers = metrics.withUnsafeBytes { bytes in
+                (0..<5).map { bytes.loadUnaligned(fromByteOffset: $0 * 8, as: UInt64.self) }
             }
-            if let old = previousMetrics[device.selector] {
+            func report(_ kind: String, _ counts: [UInt64]) {
+                writeEvent(device.selector, kind, ["staleFrames": counts[0], "primingFrames": counts[1],
+                    "aheadFrames": counts[2], "maxGapFrames": numbers[3], "realignments": counts[4]])
+            }
+            if let old = previousMetrics.updateValue(numbers, forKey: device.selector) {
                 let delta = zip(numbers, old).map { $0.0 >= $0.1 ? $0.0 - $0.1 : 0 }
-                if delta[0] + delta[1] + delta[2] + delta[4] > 0 {
-                    writeEvent(device.selector, "driver-gap", ["staleFrames": delta[0],
-                        "primingFrames": delta[1], "aheadFrames": delta[2], "maxGapFrames": numbers[3],
-                        "realignments": delta[4]])
-                }
+                if [0, 1, 2, 4].contains(where: { delta[$0] > 0 }) { report("driver-gap", delta) }
             }
-            previousMetrics[device.selector] = numbers
-            if snapshot {
-                writeEvent(device.selector, "driver-performance", [
-                    "staleFrames": numbers[0], "primingFrames": numbers[1],
-                    "aheadFrames": numbers[2], "maxGapFrames": numbers[3],
-                    "realignments": numbers[4]])
-            }
+            if snapshot { report("driver-performance", numbers) }
         }
-        var clientsAddress = AudioObjectPropertyAddress(mSelector: 0x4e414d43, // NAMC
-            mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        value = nil
-        size = UInt32(MemoryLayout<Unmanaged<CFData>?>.size)
-        if AudioObjectGetPropertyData(id, &clientsAddress, 0, nil, &size, &value) == noErr,
-           let clients = value?.takeRetainedValue() as Data?, clients.count % 56 == 0 {
+        if let clients = read(0x4e414d43), clients.count % 56 == 0 { // NAMC
             var current = [UInt64: [UInt64]]()
             var snapshotClients = [[String: Any]]()
             for offset in stride(from: 0, to: clients.count, by: 56) {
-                let fields = (0..<7).map { index in clients.withUnsafeBytes {
-                    $0.loadUnaligned(fromByteOffset: offset + index * 8, as: UInt64.self) } }
+                let fields = clients.withUnsafeBytes { bytes in
+                    (0..<7).map { bytes.loadUnaligned(fromByteOffset: offset + $0 * 8, as: UInt64.self) }
+                }
                 let key = fields[0]
                 guard key != 0 else { continue }
                 let numbers = Array(fields.dropFirst())
@@ -404,7 +406,7 @@ final class AudioForensics {
                 }
                 if let previous = previousClients[device.selector]?[key] {
                     let delta = zip(numbers, previous).map { $0.0 >= $0.1 ? $0.0 - $0.1 : 0 }
-                    if delta[4] + delta[5] > 0 {
+                    if max(delta[4], delta[5]) > 0 {
                         writeEvent(device.selector, "client-read-anomaly", ["pid": UInt32(truncatingIfNeeded: (key >> 32) &- 1),
                             "clientID": UInt32(truncatingIfNeeded: key), "blockedFrames": delta[4],
                             "timestampSkips": delta[5]])
@@ -434,56 +436,45 @@ final class AudioForensics {
             let data = try JSONSerialization.data(withJSONObject: info, options: [.prettyPrinted, .sortedKeys])
             let manifest = folder.appendingPathComponent("manifest.json")
             try data.write(to: manifest, options: .atomic)
-            noteWrite(manifest, bytes: data.count, replacing: true)
+            noteWrite(Recording(folder: folder.lastPathComponent, minute: nil, name: "manifest.json"), size: Int64(data.count))
         } catch { recordError(device.selector, error) }
     }
 
-    private func write(_ data: Data, selector: String, stream: String) {
-        let bucket = Int(Date().timeIntervalSince1970 / 60)
-        let key = "\(selector)/\(stream)"
-        let folder = deviceDirectory(selector).appendingPathComponent("rolling", isDirectory: true)
-        let file = folder.appendingPathComponent("\(bucket)-0-\(stream).bin")
+    private func write(_ data: Data, selector: String, stream: Stream) {
+        let minute = Int(Date().timeIntervalSince1970 / 60)
+        let file = Recording(folder: deviceDirectory(selector).lastPathComponent, minute: minute,
+                             name: "\(minute)-0-\(stream.rawValue)")
         do {
             try requireStorage()
-            if minute[key] != bucket {
-                handles.removeValue(forKey: key)?.closeFile()
-                minute[key] = bucket
+            if minute != openMinute {
+                closeHandles()
+                openMinute = minute
             }
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let handle: FileHandle
-            if let open = handles[key] { handle = open }
+            if let open = handles[file] { handle = open }
             else {
-                if !FileManager.default.fileExists(atPath: file.path) { FileManager.default.createFile(atPath: file.path, contents: nil) }
-                handle = try FileHandle(forWritingTo: file)
-                try handle.seekToEnd()
-                handles[key] = handle
+                let url = directory.appendingPathComponent(file.path)
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                let fd = open(url.path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_NONBLOCK, 0o600)
+                guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+                handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+                handles[file] = handle
             }
             try handle.write(contentsOf: data)
-            noteWrite(file, bytes: data.count)
-            if !data.isEmpty {
-                let name = deviceDirectory(selector).lastPathComponent
-                coverage[name] = (min(coverage[name]?.firstBucket ?? bucket, bucket), Date())
+            noteWrite(file, size: Int64(try handle.offset()))
+            if file.audio {
+                coverage[file.folder] = (min(coverage[file.folder]?.firstBucket ?? minute, minute), Date())
             }
         } catch { recordError(selector, error) }
     }
 
     private func writeEvent(_ selector: String, _ kind: String, _ details: [String: Any]) {
-        let folder = deviceDirectory(selector).appendingPathComponent("rolling", isDirectory: true)
-        let bucket = Int(Date().timeIntervalSince1970 / 60)
-        let file = folder.appendingPathComponent("\(bucket)-0-events.jsonl")
         do {
-            try requireStorage()
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let event: [String: Any] = ["wallTime": ISO8601DateFormatter().string(from: Date()),
                 "hostTime": mach_absolute_time(), "kind": kind, "details": details]
             var data = try JSONSerialization.data(withJSONObject: event, options: [.sortedKeys])
             data.append(0x0a)
-            if !FileManager.default.fileExists(atPath: file.path) { FileManager.default.createFile(atPath: file.path, contents: nil) }
-            let handle = try FileHandle(forWritingTo: file)
-            try handle.seekToEnd()
-            try handle.write(contentsOf: data)
-            noteWrite(file, bytes: data.count)
-            try handle.close()
+            write(data, selector: selector, stream: .events)
         } catch { recordError(selector, error) }
     }
 
@@ -518,15 +509,11 @@ final class AudioForensics {
         handles.removeAll()
     }
 
-    private static func segment(_ name: Substring) -> (bucket: Int, audio: Bool)? {
+    private static func segment(_ name: String, folder: String) -> Recording? {
         let parts = name.split(separator: "-", maxSplits: 2, omittingEmptySubsequences: false)
-        guard parts.count == 3, let bucket = Int(parts[0]), bucket >= 0,
-              let index = Int(parts[1]), index >= 0 else { return nil }
-        switch parts[2] {
-        case "upstream.bin", "hal-output.bin": return (bucket, true)
-        case "events.jsonl": return (bucket, false)
-        default: return nil
-        }
+        guard parts.count == 3, let minute = Int(parts[0]), (0...(Int.max / 60)).contains(minute),
+              let index = Int(parts[1]), index >= 0, Stream(rawValue: String(parts[2])) != nil else { return nil }
+        return Recording(folder: folder, minute: minute, name: name)
     }
 
     private static func entry(at url: URL) -> Entry? {
@@ -536,12 +523,11 @@ final class AudioForensics {
             Double(metadata.st_mtimespec.tv_sec) + Double(metadata.st_mtimespec.tv_nsec) / 1_000_000_000))
     }
 
-    private static func scanInventory(in directory: URL) throws -> Inventory {
+    private static func scan(in directory: URL, visit: (Recording, Entry) -> Void) throws {
         let manager = FileManager.default
         let folderKeys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey]
         let folders = try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(folderKeys),
                                                       options: [.skipsHiddenFiles])
-        let entries = Inventory()
         for folder in folders {
             let properties = try folder.resourceValues(forKeys: folderKeys)
             guard properties.isDirectory == true, properties.isSymbolicLink == false else { continue }
@@ -553,7 +539,7 @@ final class AudioForensics {
                   info["version"] as? Int == 1, info["encoding"] as? String == "interleaved Float32 little-endian",
                   let selector = info["selector"] as? String,
                   selector.replacingOccurrences(of: ":", with: "-") == name else { continue }
-            entries.update("\(name)/manifest.json", metadata)
+            visit(Recording(folder: name, minute: nil, name: "manifest.json"), metadata)
             let rolling = folder.appendingPathComponent("rolling", isDirectory: true)
             guard let properties = try? rolling.resourceValues(forKeys: folderKeys),
                   properties.isDirectory == true, properties.isSymbolicLink == false else { continue }
@@ -567,29 +553,19 @@ final class AudioForensics {
             while autoreleasepool(invoking: {
                 guard let file = walk?.nextObject() as? URL else { return false }
                 let filename = file.lastPathComponent
-                if segment(filename[...]) != nil, let info = try? file.resourceValues(forKeys: keys),
+                if let segment = segment(filename, folder: name), let info = try? file.resourceValues(forKeys: keys),
                    info.isRegularFile == true, let size = info.fileSize, let modified = info.contentModificationDate {
-                    entries.update("\(name)/rolling/\(filename)", Entry(bytes: Int64(size), modified: modified))
+                    visit(segment, Entry(bytes: Int64(size), modified: modified))
                 }
                 return true
             }) {}
             if let failure { throw failure }
         }
-        return entries
     }
 
-    private func noteWrite(_ url: URL, bytes: Int, replacing: Bool = false) {
-        guard inventory != nil || writesDuringScan != nil else { return }
-        let root = directory.path
-        let prefixLength = root.count + (root.hasSuffix("/") ? 0 : 1)
-        let key = String(url.path.dropFirst(prefixLength))
-        writesDuringScan?.insert(key)
-        guard let inventory else { return }
-        if let old = inventory.sizes[key], !replacing {
-            inventory.update(key, Entry(bytes: old + Int64(bytes), modified: Date()))
-        } else if let new = Self.entry(at: url) {
-            inventory.update(key, new)
-        }
+    private func noteWrite(_ file: Recording, size: Int64) {
+        writesDuringScan?.insert(file)
+        inventory?.update(file, Entry(bytes: size, modified: Date()))
     }
 
     private func startWatching() {
@@ -634,7 +610,7 @@ final class AudioForensics {
             let generation = inventoryGeneration
             let directory = directory
             inventoryQueue.async {
-                let entries = try? Self.scanInventory(in: directory)
+                let entries = try? Inventory(scanning: directory)
                 let coverage = entries?.coverage ?? [:]
                 self.queue.async { self.acceptInventory(entries, coverage: coverage, generation: generation) }
             }
@@ -659,67 +635,49 @@ final class AudioForensics {
             needsScan = true
             return
         }
-        for key in writes { entries.update(key, Self.entry(at: directory.appendingPathComponent(key))) }
+        for file in writes { entries.update(file, Self.entry(at: directory.appendingPathComponent(file.path))) }
         inventory = entries
-        pruneCandidates = nil
         // Writes to event logs or manifests cannot change audio coverage.
-        self.coverage = writes.contains { $0.hasSuffix(".bin") } ? entries.coverage : coverage
+        self.coverage = writes.contains(where: \.audio) ? entries.coverage : coverage
     }
 
     private func prune(_ inventory: Inventory, to maximum: Int64) {
-        if pruneCandidates == nil {
-            let bucket = Int(Date().timeIntervalSince1970 / 60)
-            let candidates = inventory.sizes.keys.compactMap { key -> (key: String, bucket: Int)? in
-                guard let slash = key.lastIndex(of: "/"),
-                      let segment = Self.segment(key[key.index(after: slash)...]), segment.bucket < bucket else { return nil }
-                return (key, segment.bucket)
-            }.sorted { $0.bucket == $1.bucket ? $0.key < $1.key : $0.bucket < $1.bucket }
-            pruneCandidates = candidates[...]
-        }
         let root = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
         guard root >= 0 else { return }
         defer { close(root) }
+        let current = Int(Date().timeIntervalSince1970 / 60)
+        let limit = 256
+        let batch = inventory.oldest(before: current, limit: limit)
+        var removed = false
         var removedAudio = false
-        for _ in 0..<256 where inventory.bytes > maximum {
-            guard let (key, _) = pruneCandidates?.popFirst() else { break }
-            let parts = key.split(separator: "/")
-            let device = openat(root, String(parts[0]), O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
-            guard device >= 0 else { needsScan = true; continue }
+        defer { if removedAudio { coverage = inventory.coverage } }
+        for file in batch {
+            guard inventory.bytes > maximum else { return }
+            let device = openat(root, file.folder, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+            guard device >= 0 else { needsScan = true; return }
             let folder = openat(device, "rolling", O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
             close(device)
-            guard folder >= 0 else { needsScan = true; continue }
-            let name = String(parts[2])
+            guard folder >= 0 else { needsScan = true; return }
+            defer { close(folder) }
             var metadata = stat()
-            if fstatat(folder, name, &metadata, AT_SYMLINK_NOFOLLOW) == 0,
-               (metadata.st_mode & S_IFMT != S_IFREG || metadata.st_size != inventory.sizes[key]) {
-                close(folder)
+            guard fstatat(folder, file.name, &metadata, AT_SYMLINK_NOFOLLOW) == 0,
+                  metadata.st_mode & S_IFMT == S_IFREG, metadata.st_size == inventory.size(file) else {
                 needsScan = true
-                break
+                return
             }
-            let removed = unlinkat(folder, name, 0)
-            let failure = errno
-            close(folder)
-            if removed == 0 || failure == ENOENT {
-                inventory.update(key, nil)
-                if key.hasSuffix(".bin") { removedAudio = true }
-            } else {
-                for selector in known.keys { recordError(selector, POSIXError(POSIXErrorCode(rawValue: failure) ?? .EIO)) }
+            guard unlinkat(folder, file.name, 0) == 0 || errno == ENOENT else {
+                let error = POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                for selector in known.keys { recordError(selector, error) }
+                continue
             }
+            inventory.update(file, nil)
+            removed = true
+            if file.audio { removedAudio = true }
         }
-        if removedAudio { coverage = inventory.coverage }
-        if inventory.bytes <= maximum {
-            pruneCandidates = nil
-        } else if pruneCandidates?.isEmpty == true {
-            pruneCandidates = nil
+        if batch.count == limit && removed {
+            lastPrune = .distantPast  // Yield to recording between batches.
+        } else if inventory.bytes > maximum {
             for selector in known.keys { warnings[selector] = L("Diagnostics storage full. Export or choose another location.") }
-        } else {
-            // Yield to the recording queue between batches.
-            lastPrune = .distantPast
         }
-    }
-
-    private static func append<T>(_ value: T, to data: inout Data) {
-        var value = value
-        withUnsafeBytes(of: &value) { data.append(contentsOf: $0) }
     }
 }
