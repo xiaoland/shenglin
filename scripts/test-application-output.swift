@@ -12,8 +12,62 @@ enum ExclusionStore {
     static let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("shenglin-test/exclusions.json")
 }
 
+// Core Audio and the old settings live entirely in the fixture during recovery.
+enum MacPreferences {
+    static let defaults = UserDefaults(suiteName: "Shenglin.OutputChecks.\(UUID())")!
+}
+private var level: Float = 0.2
+private var writable = true
+private var writeStatus = noErr
+func AudioObjectGetPropertyData(_ object: AudioObjectID, _ address: UnsafePointer<AudioObjectPropertyAddress>,
+    _ qualifierSize: UInt32, _ qualifier: UnsafeRawPointer?, _ size: UnsafeMutablePointer<UInt32>,
+    _ output: UnsafeMutableRawPointer) -> OSStatus {
+    switch address.pointee.mSelector {
+    case kAudioHardwarePropertyDefaultOutputDevice: output.storeBytes(of: 42, as: AudioObjectID.self)
+    case kAudioDevicePropertyDeviceUID:
+        output.assumingMemoryBound(to: Unmanaged<CFString>?.self).pointee = .passRetained("local" as CFString)
+    case kAudioDevicePropertyVolumeScalar: output.storeBytes(of: level, as: Float.self)
+    default: return -1
+    }
+    return noErr
+}
+func AudioObjectIsPropertySettable(_ object: AudioObjectID, _ address: UnsafePointer<AudioObjectPropertyAddress>,
+    _ result: UnsafeMutablePointer<DarwinBoolean>) -> OSStatus {
+    result.pointee = DarwinBoolean(writable)
+    return noErr
+}
+func AudioObjectSetPropertyData(_ object: AudioObjectID, _ address: UnsafePointer<AudioObjectPropertyAddress>,
+    _ qualifierSize: UInt32, _ qualifier: UnsafeRawPointer?, _ size: UInt32, _ value: UnsafeRawPointer) -> OSStatus {
+    assert(object == 42 && address.pointee.mSelector == kAudioDevicePropertyVolumeScalar)
+    assert(address.pointee.mScope == kAudioDevicePropertyScopeOutput && size == 4)
+    if writeStatus == noErr { level = value.load(as: Float.self) }
+    return writeStatus
+}
+
 @main struct OutputCheck {
+    @MainActor static func checkRecovery() throws {
+        let defaults = MacPreferences.defaults, key = "ShenglinMacQuietSnapshot"
+        func save(_ route: String = "local") throws {
+            defaults.set(try JSONEncoder().encode(QuietSnapshot(original: 0.7, applied: 0.2, route: route)), forKey: key)
+        }
+        try save("other")
+        assert(LegacyOutputRecovery.recover() == nil && level == 0.2 && defaults.data(forKey: key) == nil)
+        writable = false
+        try save()
+        assert(LegacyOutputRecovery.recover() == nil && level == 0.2 && defaults.data(forKey: key) == nil)
+        writable = true
+        writeStatus = -1
+        try save()
+        assert(LegacyOutputRecovery.recover() != nil && level == 0.2 && defaults.data(forKey: key) != nil)
+        writeStatus = noErr
+        assert(LegacyOutputRecovery.recover() == nil && level == 0.7 && defaults.data(forKey: key) == nil)
+        try save()
+        level = 0.5
+        assert(LegacyOutputRecovery.recover() == nil && level == 0.5 && defaults.data(forKey: key) == nil)
+    }
+
     @MainActor static func main() throws {
+        try checkRecovery()
         let decoder = JSONDecoder()
         let request = try decoder.decode(ControlRequest.self, from: Data(#"{"command":"microphone.remote.gain","value":"abc","gain":2}"#.utf8))
         precondition(request.command == .gain && request.value == "abc" && request.gain == 2)
