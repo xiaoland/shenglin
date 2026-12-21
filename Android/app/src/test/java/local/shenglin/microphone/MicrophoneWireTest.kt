@@ -32,7 +32,11 @@ class MicrophoneWireTest {
         try {
             ServerSocketChannel.open().use { listener ->
                 listener.bind(InetSocketAddress(InetAddress.getLoopbackAddress(), 0))
-                SocketChannel.open(listener.localAddress).use { socket ->
+                SocketChannel.open().use { socket ->
+                    // Bound the advertised receive window before connecting, so a stalled client
+                    // cannot absorb seconds of audio into a large OS buffer.
+                    socket.socket().receiveBufferSize = 1024
+                    socket.connect(listener.localAddress)
                     socket.socket().soTimeout = 5000
                     listener.accept().use { accepted ->
                         accepted.socket().sendBufferSize = 1024
@@ -113,7 +117,7 @@ class MicrophoneWireTest {
             repeat(10000) { wire.send(ByteArray(3841) { 2 }) }
             fail("慢接收端必须超时")
         }, { input, output -> authenticate(input, output) })
-        assertNotNull(failure)
+        assertEquals("Audio network timed out", failure?.message)
         assertTrue("超时必须有界", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) < 4000)
     }
 }
