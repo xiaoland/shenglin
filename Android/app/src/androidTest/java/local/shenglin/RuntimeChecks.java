@@ -3,6 +3,7 @@ package local.shenglin;
 import static uniffi.shenglin_core.QuietDemand.*;
 
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.Instrumentation;
 import android.content.Context;
 import android.content.ContextWrapper;
@@ -93,9 +94,14 @@ public final class RuntimeChecks extends Instrumentation {
             runOnMainSync(() -> context.startForegroundService(new Intent(context, PeerService.class)));
             waitForIdleSync();
             require(activity != null && !activity.isFinishing(), "activity launch");
+            ActivityManager manager = context.getSystemService(ActivityManager.class);
+            require(manager.getAppTasks().stream().map(ActivityManager.AppTask::getTaskInfo)
+                    .anyMatch(task -> task.id == activity.getTaskId()
+                            && (task.baseIntent.getFlags() & Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS) != 0),
+                    "main task excluded from Recents");
             boolean foreground = false;
             for (int attempt = 0; attempt < 20 && !foreground; attempt++) {
-                for (android.app.ActivityManager.RunningServiceInfo info : context.getSystemService(android.app.ActivityManager.class).getRunningServices(50))
+                for (ActivityManager.RunningServiceInfo info : manager.getRunningServices(50))
                     if (info.service.getClassName().equals(PeerService.class.getName()) && info.foreground) foreground = true;
                 if (!foreground) android.os.SystemClock.sleep(100);
             }
