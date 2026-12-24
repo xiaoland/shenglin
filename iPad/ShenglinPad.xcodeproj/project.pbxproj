@@ -18,7 +18,7 @@ C10000000000000000000023 = {isa = PBXFileReference; lastKnownFileType = text.pli
 C10000000000000000000024 = {isa = PBXBuildFile; fileRef = C10000000000000000000020;};
 E00000000000000000000005 = {isa = PBXFileReference; path = RemoteAudioSession.swift; sourceTree = "<group>"; lastKnownFileType = sourcecode.swift;};
 E00000000000000000000006 = {isa = PBXBuildFile; fileRef = E00000000000000000000005;};
-E00000000000000000000003 = {isa = PBXFileReference; path = AudioListeners.swift; sourceTree = "<group>"; lastKnownFileType = sourcecode.swift;};
+E00000000000000000000003 = {isa = PBXFileReference; path = ../Shared/AudioListeners.swift; sourceTree = "<group>"; lastKnownFileType = sourcecode.swift;};
 E00000000000000000000004 = {isa = PBXBuildFile; fileRef = E00000000000000000000003;};
 E00000000000000000000031 = {isa = PBXFileReference; path = SpeakerInvitations.swift; sourceTree = "<group>"; lastKnownFileType = sourcecode.swift;};
 E00000000000000000000032 = {isa = PBXBuildFile; fileRef = E00000000000000000000031;};

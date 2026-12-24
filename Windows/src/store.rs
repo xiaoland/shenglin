@@ -53,6 +53,8 @@ pub struct Config {
     pub network_scope: String,
     #[serde(default)]
     pub speaker_enabled: bool,
+    #[serde(default)]
+    pub mount: Option<crate::microphone::Mount>,
     pub peers: Vec<Peer>,
 }
 impl Config {
@@ -100,6 +102,7 @@ impl Default for Config {
             gain: 0.2,
             network_scope: "lan".into(),
             speaker_enabled: false,
+            mount: None,
             peers: vec![],
         }
     }

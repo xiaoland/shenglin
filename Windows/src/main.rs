@@ -1,6 +1,7 @@
 #[macro_use]
 mod i18n;
 mod audio;
+mod microphone;
 mod network;
 mod peer;
 mod store;
@@ -71,6 +72,53 @@ fn run() -> Result<()> {
             println!("{}", audio::probe(&args[1], seconds)?);
         }
         "status" => print_status(&store)?,
+        "microphone" => {
+            if args.len() == 2 && args[1] == "unmount" {
+                return store.change(|config| {
+                    config.mount = None;
+                    Ok(())
+                });
+            }
+            ensure!(
+                matches!(
+                    (args.get(1).map(String::as_str), args.len()),
+                    (Some("sources"), 3) | (Some("mount"), 4)
+                ),
+                "microphone sources <peer> | mount <peer> <input> | unmount"
+            );
+            let ip = network::selected(bind.as_deref().map(str::parse).transpose()?)?
+                .ok_or_else(|| anyhow::anyhow!(tr!(choose_network)))?
+                .ip;
+            let config = store.load()?;
+            let peer = config
+                .peers
+                .iter()
+                .find(|p| p.id() == args[2] && p.pending_until.is_none())
+                .ok_or_else(|| anyhow::anyhow!(tr!(no_active_peer)))?;
+            let list = microphone::sources(peer, ip)?;
+            if args[1] == "sources" {
+                println!("{}", serde_json::to_string(&list)?);
+                return Ok(());
+            }
+            ensure!(
+                list.sources.iter().any(|v| v.id == args[3]),
+                tr!(not_shared)
+            );
+            store.change(|config| {
+                ensure!(
+                    config
+                        .peers
+                        .iter()
+                        .any(|p| p.key == peer.key && p.pending_until.is_none()),
+                    tr!(no_active_peer)
+                );
+                config.mount = Some(microphone::Mount {
+                    peer_id: peer.id(),
+                    source_id: args[3].clone(),
+                });
+                Ok(())
+            })?;
+        }
         "speaker" => set_speaker(&store, &args[1..])?,
         "share" | "unshare" => {
             ensure!(args.len() == 3, tr!(share_usage));
@@ -101,6 +149,9 @@ fn run() -> Result<()> {
                     config.peers.iter().any(|peer| peer.id() == args[1]),
                     tr!(peer_missing)
                 );
+                if config.mount.as_ref().is_some_and(|m| m.peer_id == args[1]) {
+                    config.mount = None;
+                }
                 config.peers.retain(|peer| peer.id() != args[1]);
                 Ok(())
             })?;
@@ -247,7 +298,7 @@ fn print_status(store: &Store) -> Result<()> {
     );
     println!(
         "{}",
-        json!({"version":env!("CARGO_PKG_VERSION"),"name":c.name,"enabled":c.enabled,"gain":c.gain,"networkScope":c.network_scope,"speakerEnabled":c.speaker_enabled,
+        json!({"version":env!("CARGO_PKG_VERSION"),"name":c.name,"enabled":c.enabled,"gain":c.gain,"networkScope":c.network_scope,"microphoneMount":c.mount,"speakerEnabled":c.speaker_enabled,
         "peers":c.peers.iter().map(|p|json!({"id":p.id(),"name":p.name,"platform":p.platform,"pending":p.pending_until.is_some(),"sources":p.sources,"speakerShared":p.speaker_granted(),"directAudioPort":p.direct_audio_port})).collect::<Vec<_>>(),"runtime":runtime})
     );
     Ok(())
@@ -266,6 +317,7 @@ fn take_option(args: &mut Vec<String>, name: &str) -> Result<Option<String>> {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum WorkerKind {
     State,
+    Input,
     Audio(AudioKind, AudioEndpoint),
 }
 
@@ -295,6 +347,7 @@ fn serve(
     let (tx, rx) = mpsc::channel();
     let mut workers: HashMap<(String, WorkerKind), (Arc<AtomicBool>, std::thread::JoinHandle<()>)> =
         HashMap::new();
+    let mut previous_mount = None;
     let mut last_status = Instant::now() - Duration::from_secs(2);
     let mut status_failed = false;
     let mut saved_ledger = vec![];
@@ -324,6 +377,11 @@ fn serve(
                 let id = p.id();
                 if net.is_some() {
                     desired.insert((id.clone(), WorkerKind::State), p);
+                    if p.pending_until.is_none()
+                        && config.mount.as_ref().is_some_and(|m| m.peer_id == id)
+                    {
+                        desired.insert((id.clone(), WorkerKind::Input), p);
+                    }
                 }
                 for kind in [AudioKind::Microphone, AudioKind::Speaker] {
                     if !config.allows_audio(p, kind) {
@@ -336,7 +394,8 @@ fn serve(
                 }
             }
             workers.retain(|key, (stop, handle)| {
-                if !desired.contains_key(key)
+                if (!desired.contains_key(key)
+                    || (key.1 == WorkerKind::Input && previous_mount != config.mount))
                     && !stop.swap(true, Ordering::Relaxed)
                     && key.1 == WorkerKind::State
                 {
@@ -346,10 +405,18 @@ fn serve(
                 // A stopping listener keeps its slot until it has closed its sessions.
                 !handle.is_finished()
             });
+            previous_mount = config.mount.clone();
             for ((id, kind), p) in desired {
                 workers.entry((id, kind)).or_insert_with(|| {
                     let stop = Arc::new(AtomicBool::new(false));
                     let handle = match kind {
+                        WorkerKind::Input => microphone::spawn(
+                            p.clone(),
+                            net.as_ref().unwrap().ip,
+                            config.mount.as_ref().unwrap().source_id.clone(),
+                            live.clone(),
+                            stop.clone(),
+                        ),
                         WorkerKind::State => peer::spawn(
                             p.clone(),
                             net.clone().expect(tr!(network_required)),
@@ -408,7 +475,7 @@ fn serve(
                     json!({
                         "pid": std::process::id(), "updatedAt": wire::now(), "known": known,
                         "recordingPIDs": pids, "online": l.online, "microphoneStreams": l.streams,
-                        "speakerPeer": l.speaker, "remoteDemands": ledger.active_count(wire::now()),
+                        "input":l.input,"speakerPeer": l.speaker, "remoteDemands": ledger.active_count(wire::now()),
                         "volume": response,
                         "error": applied.err().or_else(|| observation.err()).map(|e| e.to_string()),
                     })

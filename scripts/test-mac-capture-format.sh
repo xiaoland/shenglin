@@ -12,6 +12,8 @@ cat > "$work/stubs.swift" <<'SWIFT'
 import CoreAudio
 import Foundation
 
+enum PairingError: Error { case invalidMessage }
+func audioFailure(_ message: String) -> Error { MicrophoneProtocol.failure(message) }
 enum MicrophoneProtocol { static func failure(_ message: String) -> NSError { NSError(domain: "test", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) } }
 enum MicrophoneGain { static func apply(_ pcm: Data, gain: Float) -> Data { pcm } }
 struct RemoteMicrophoneSource: Hashable { let peerID: String; let sourceID: String }
@@ -67,6 +69,22 @@ cat "$repo/Mac/VirtualMicrophone.swift" > "$work/main.swift"
 cat >> "$work/main.swift" <<'SWIFT'
 
 extension VirtualMicrophone {
+    static func verifySharing() throws {
+        let packets = AudioPacketBuffer()
+        let source = VirtualMicrophone(.physical("usb", rate: 48000, channels: 1), packets: packets)
+        let format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2)!
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 960)!
+        buffer.frameLength = 960
+        source.pendingFrameLimit = 960
+        for i in 0..<960 {
+            buffer.floatChannelData![0][i] = 0.75
+            buffer.floatChannelData![1][i] = -0.25
+        }
+        source.forward(buffer, when: AVAudioTime(sampleTime: 0, atRate: 48000), converter: nil, target: format)
+        let packet = try packets.next()
+        precondition(packet.count == 3840 && packet.withUnsafeBytes { $0.bindMemory(to: Float.self).allSatisfy { $0 == 0.25 } })
+    }
+
     static func verifySampleLayout() {
         for tag in [kAudioChannelLayoutTag_Mono, kAudioChannelLayoutTag_Stereo, kAudioChannelLayoutTag_Quadraphonic] {
             let layout = AVAudioChannelLayout(layoutTag: tag)!
@@ -219,6 +237,7 @@ extension VirtualMicrophone {
         }
     }
 }
+try VirtualMicrophone.verifySharing()
 VirtualMicrophone.verifySampleLayout()
 VirtualMicrophone.verifyQueueBudget()
 print("通过：声道布局、样本独立性与采集队列预算。")
@@ -226,5 +245,5 @@ if CommandLine.arguments.count > 1 {
     try VirtualMicrophone.verifyCaptureFormat(uids: Array(CommandLine.arguments.dropFirst()))
 }
 SWIFT
-xcrun swiftc "$repo/Shared/Localization.swift" "$repo/Mac/AudioProperties.swift" "$work/stubs.swift" "$work/main.swift" -o "$work/capture-format"
+xcrun swiftc "$repo/Shared/Localization.swift" "$repo/Shared/AudioPacketBuffer.swift" "$repo/Mac/AudioProperties.swift" "$work/stubs.swift" "$work/main.swift" -o "$work/capture-format"
 "$work/capture-format" "$@"

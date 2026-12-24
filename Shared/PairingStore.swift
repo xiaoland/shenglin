@@ -159,6 +159,7 @@ public enum PairingStore {
         case name(String)
         case remoteDucking(Bool)
         #if os(macOS)
+        case sharedInput(String?)
         case peripheral(UUID)
         case route(DeviceRoute)
         case address(DirectAudioAddress?)
@@ -178,6 +179,9 @@ public enum PairingStore {
             guard peer.platform == blePlatform else { throw PairingError.invalidMessage }
             peer.remoteDucking = enabled
         #if os(macOS)
+        case .sharedInput(let uid):
+            guard peer.platform == .windows else { throw PairingError.invalidMessage }
+            peer.sharedInputUID = uid
         case .peripheral(let id):
             peer.peripheralID = id
         case .route(let route):

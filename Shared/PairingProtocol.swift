@@ -46,6 +46,7 @@ public struct PairedPeer: Codable, Sendable {
     public let localRole: PeerRole
     public var peripheralID: UUID?
     public let transport: PeerTransport?
+    public var sharedInputUID: String?
     public var microphoneShared: Bool?
     public var speakerShared: Bool?
     /// On the sharing device, a stable port pair for this Mac. Each listener follows its own feature grant.

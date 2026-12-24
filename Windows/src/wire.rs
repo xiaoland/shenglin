@@ -223,6 +223,20 @@ pub struct AudioWire {
     session: AudioSession,
 }
 impl AudioWire {
+    pub fn microphone(mut stream: TcpStream, p: &Peer) -> Result<Self> {
+        setup(&stream)?;
+        let session = AudioSession::client(
+            SessionService::Audio {
+                kind: AudioKind::Microphone,
+            },
+            p.key.clone(),
+            p.role.clone(),
+            line(&mut stream, 1024)?,
+        )?;
+        send_line(&mut stream, session.first_line())?;
+        session.finish(line(&mut stream, 1024)?)?;
+        Ok(Self { stream, session })
+    }
     pub fn accept(mut stream: TcpStream, p: &Peer, kind: AudioKind) -> Result<Self> {
         setup(&stream)?;
         let session = AudioSession::server(

@@ -11,6 +11,7 @@ struct ControlRequest: Codable, Sendable {
         case enable = "enabled.on", disable = "enabled.off", target = "target.set"
         case exclude = "exclude.add", include = "exclude.remove", mute = "mute.add", unmute = "mute.remove"
         case add = "microphone.add", remove = "microphone.remove"
+        case inputs = "microphone.remote.inputs", share = "microphone.remote.share", unshare = "microphone.remote.unshare"
         case peers = "microphone.remote.peers", mounts = "microphone.remote.mounts", sources = "microphone.remote.sources"
         case mount = "microphone.remote.mount", unmount = "microphone.remote.unmount", gain = "microphone.remote.gain"
         case unknown, unknownMicrophone
@@ -63,7 +64,7 @@ struct ControlStatus: Codable {
     let error: String
 }
 
-struct ControlMicrophonePeer: Codable { let id: String; let name: String; let platform: PeerPlatform }
+struct ControlMicrophonePeer: Codable { let id: String; let name: String; let platform: PeerPlatform; var sharedInputUID: String? }
 
 struct ControlResponse: Codable, Sendable {
     var ok = true

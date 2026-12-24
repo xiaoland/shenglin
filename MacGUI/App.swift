@@ -203,6 +203,24 @@ private struct PeerRow: View {
                 Text(L("Code verified. Coordination will start once the connection is confirmed.")).foregroundStyle(.secondary)
             } else {
                 VStack(alignment: .leading, spacing: 11) {
+                    if peer.platform == .windows {
+                        HStack {
+                            Text(L("Share this Mac’s microphone"))
+                            Spacer()
+                            Picker(L("Share this Mac’s microphone"), selection: Binding(
+                                get: { peer.sharedInputUID ?? "" },
+                                set: { model.shareInput($0.isEmpty ? nil : $0, with: peer.id) }
+                            )) {
+                                Text(L("Sharing off")).tag("")
+                                if let uid = peer.sharedInputUID, model.physicalInputNames[uid] == nil {
+                                    Text(L("Microphone unavailable or access denied")).tag(uid)
+                                }
+                                ForEach(model.physicalInputNames.keys.sorted(), id: \.self) { uid in
+                                    Text(model.physicalInputNames[uid] ?? uid).tag(uid)
+                                }
+                            }.labelsHidden().frame(maxWidth: 240)
+                        }
+                    }
                     if peer.platform == .ipad {
                         SwitchRow(L("Let this iPad lower volume remotely"), detail: L("When the iPad records, lower background volume here. To lower iPad volume when this Mac records, allow this Mac on the iPad."),
                                   isOn: Binding(get: { peer.acceptsRemote }, set: { model.setRemoteDucking($0, for: peer.id) }))

@@ -110,6 +110,13 @@ do {
 try check(PairingStore.peers().isEmpty, "late callbacks cannot restore a removed route")
 try check(PairingStore.pending(excluding: PairingStore.peers()) == nil &&
           PairingStore.pendingWiFi().map(\.key) == [other.key], "iPad revocation must survive reload")
+try PairingStore.promoteWiFi(other.key)
+try check(PairingStore.peers().first?.sharedInputUID == nil, "pairing cannot authorize microphone capture")
+try PairingStore.change(.sharedInput("usb-input"), for: other.key)
+try PairingStore.change(.name("Updated"), for: other.key)
+try check(PairingStore.peers().first?.sharedInputUID == "usb-input", "grant follows the pairing and exact input")
+try PairingStore.change(.sharedInput(nil), for: other.key)
+try check(PairingStore.peers().first?.sharedInputUID == nil, "revocation must survive reload")
 print("Mac 配对存储通过：提交、清理失败、重试、恢复和单设备撤销。")
 '''
 

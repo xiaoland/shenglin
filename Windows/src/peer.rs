@@ -29,6 +29,7 @@ pub struct Live {
     reserved: u64,
     pub online: HashSet<String>,
     pub streams: HashSet<String>,
+    pub input: String,
     pub speaker: Option<String>,
 }
 impl Live {

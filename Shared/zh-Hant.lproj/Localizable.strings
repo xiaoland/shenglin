@@ -681,7 +681,7 @@
 "Update the Shenglin driver" = "請更新聲鄰驅動程式";
 "Updated device name for %@" = "%@ 裝置名稱已更新";
 "Usage unknown" = "使用狀態未知";
-"Usage: microphone peers|mounts|sources <peer ID>|mount <peer ID> <input ID>|unmount <selector>|gain <selector> <1|2|4|8>" = "用法：microphone peers|mounts|sources <peer ID>|mount <peer ID> <輸入 ID>|unmount <selector>|gain <selector> <1|2|4|8>";
+"Usage: microphone peers|inputs|share <peer ID> <input ID>|unshare <peer ID>|mounts|sources <peer ID>|mount <peer ID> <input ID>|unmount <selector>|gain <selector> <1|2|4|8>" = "用法：microphone peers|inputs|share <peer ID> <input ID>|unshare <peer ID>|mounts|sources <peer ID>|mount <peer ID> <輸入 ID>|unmount <selector>|gain <selector> <1|2|4|8>";
 "Usage: shenglin control status | driver install | pair start|choose <UUID>|code|cancel | enabled on|off | exclude|mute|microphone add|remove <ID> | target <device ID> <0...0.5>" = "用法：shenglin control status | driver install | pair start|choose <UUID>|code|cancel | enabled on|off | exclude|mute|microphone add|remove <識別碼> | target <裝置 ID> <0...0.5>";
 "Usage: shenglin control status|pair|enabled|exclude|mute|target ... | sources | exclude|mute ..." = "用法：shenglin control status|pair|enabled|exclude|mute|target ... | sources | exclude|mute ...";
 "Usage: shenglin exclude list|add|remove [ID]" = "用法：shenglin exclude list|add|remove [識別碼]";
@@ -730,3 +730,4 @@
 "iPad has not published the new pairing service" = "iPad 尚未釋出新版配對服務";
 "iPad rejected the pairing step. Start again." = "iPad 拒絕了配對步驟，請重新開始";
 "● capturing input, × excluded. Use shenglin exclude add <bundle:ID or path:absolute-path>." = "● 正在採集輸入；× 已排除。使用 shenglin exclude add <bundle:識別碼或path:絕對路徑>。";
+"Share this Mac’s microphone" = "共享這台 Mac 的麥克風";

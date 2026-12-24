@@ -65,6 +65,12 @@ final class VirtualMicrophone {
         }
     }
     private let input: Input
+    private let packets: AudioPacketBuffer?
+
+    func startSharing() throws {
+        guard packets != nil, !running else { throw PairingError.invalidMessage }
+        try start(device: physicalInputDevice())
+    }
     private var remoteCapture: RemoteMicrophoneCapture?
     private var generation = 0
     var remoteError: String? { remoteCapture?.error }
@@ -72,7 +78,8 @@ final class VirtualMicrophone {
     private let outputChannels: Int
     private let counters = UnsafeMutablePointer<Int64>.allocate(capacity: 6)
 
-    init(_ input: Input) {
+    init(_ input: Input, packets: AudioPacketBuffer? = nil) {
+        self.packets = packets
         self.input = input
         switch input {
         case .systemDefault(let rate, let channels), .physical(_, let rate, let channels):
@@ -498,6 +505,7 @@ final class VirtualMicrophone {
             guard let self else { return }
             // Bridge once for all sinks, away from the real-time input callback.
             let pcm = samples.withUnsafeBytes { Data($0) }
+            if let packets = self.packets { packets.append(pcm); return }
             let hostTime = when.isHostTimeValid ? when.hostTime : mach_absolute_time()
             let sampleTime = when.isSampleTimeValid ? when.sampleTime : -1
             for selector in self.history {
