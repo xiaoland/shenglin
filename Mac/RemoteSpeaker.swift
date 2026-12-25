@@ -118,10 +118,21 @@ private struct SpeakerControls {
             advertised.removeAll()
         } else if browser == nil {
             browser = PeerBrowser(PeerAudioKind.speaker.service).watch { [weak self] services in
-                self?.advertised = services
-                self?.poll()
+                self?.updateAdvertisements(services)
             }
         }
+        poll()
+    }
+
+    private func updateAdvertisements(_ services: [String: NWEndpoint]) {
+        // A direct probe can start before Bonjour finds the iPad. Its timeout
+        // must not count as the first capability check on the new LAN route.
+        for (id, endpoint) in services where advertised[id] != endpoint &&
+            paired[id]?.platform == .ipad && capabilities[id] == nil {
+            probes.removeValue(forKey: id)?.cancel()
+            nextProbe[id] = nil
+        }
+        advertised = services
         poll()
     }
 
