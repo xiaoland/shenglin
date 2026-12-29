@@ -328,7 +328,7 @@ AudioStreamBasicDescription FloatPCM(UInt32 sampleRate, UInt32 channels) {
 
 std::shared_ptr<aspl::Device> CreateDevice(std::shared_ptr<aspl::Context> context,
                                            const std::string& bundle, const std::string& name,
-                                           UInt32 sampleRate = SampleRate, UInt32 channels = Channels) {
+                                           UInt32 sampleRate, UInt32 channels, bool remote) {
     aspl::DeviceParameters parameters;
     parameters.Name = "声邻 · " + name;
     parameters.Manufacturer = "声邻";
@@ -342,7 +342,9 @@ std::shared_ptr<aspl::Device> CreateDevice(std::shared_ptr<aspl::Context> contex
     stream.Direction = aspl::Direction::Input;
     stream.Format = FloatPCM(sampleRate, channels);
     device->AddStreamAsync(stream);
-    device->SetCanBeDefaultDevice(false);
+    // Only remote sources belong in System Settings > Sound > Input.
+    // App-specific inputs may themselves follow the default microphone.
+    device->SetCanBeDefaultDevice(remote);
     device->SetCanBeDefaultSystemDevice(false);
     auto microphone = std::make_shared<Microphone>(sampleRate, channels);
     auto empty = []() -> CFPropertyListRef { return CFDataCreate(kCFAllocatorDefault, nullptr, 0); };
@@ -411,6 +413,7 @@ public:
         std::string name;
         UInt32 sampleRate;
         UInt32 channels;
+        bool remote;
     };
 
     explicit MicrophonePlugin(std::shared_ptr<aspl::Context> context)
@@ -500,6 +503,8 @@ public:
             auto bundle = String(CFDictionaryGetValue(dict, CFSTR("bundle")), 255);
             auto name = String(CFDictionaryGetValue(dict, CFSTR("name")), 160);
             UInt32 sampleRate = SampleRate, channels = Channels;
+            auto remote = CFDictionaryGetValue(dict, CFSTR("remote"));
+            if (remote && CFGetTypeID(remote) != CFBooleanGetTypeID()) { valid = false; break; }
             auto rateValue = CFDictionaryGetValue(dict, CFSTR("sampleRate"));
             auto channelValue = CFDictionaryGetValue(dict, CFSTR("channels"));
             if ((rateValue == nullptr) != (channelValue == nullptr)) { valid = false; break; }
@@ -515,7 +520,7 @@ public:
             }
             valid = !bundle.empty() && !name.empty() &&
                 bundle.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") == std::string::npos &&
-                requested.emplace(bundle, DeviceSpec{name, sampleRate, channels}).second;
+                requested.emplace(bundle, DeviceSpec{name, sampleRate, channels, remote == kCFBooleanTrue}).second;
         }
         CFRelease(list);
         if (!valid) return kAudioHardwareIllegalOperationError;
@@ -527,6 +532,7 @@ public:
             const auto old = specs_.find(it->first);
             if (wanted == requested.end() || old == specs_.end() ||
                 old->second.sampleRate != wanted->second.sampleRate ||
+                old->second.remote != wanted->second.remote ||
                 old->second.channels != wanted->second.channels) {
                 it->second->SetIsAlive(false);
                 RemoveDevice(it->second);
@@ -535,7 +541,7 @@ public:
         }
         for (const auto& [bundle, spec] : requested) {
             if (!devices_.count(bundle)) {
-                auto device = CreateDevice(context_, bundle, spec.name, spec.sampleRate, spec.channels);
+                auto device = CreateDevice(context_, bundle, spec.name, spec.sampleRate, spec.channels, spec.remote);
                 devices_.emplace(bundle, device);
                 AddDevice(device);
             }

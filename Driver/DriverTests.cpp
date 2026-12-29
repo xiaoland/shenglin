@@ -44,6 +44,19 @@ int main() {
     assert(configure("<plist><array><dict><key>bundle</key><string>test.a</string><key>name</key><string>A</string></dict></array></plist>") == noErr);
     assert(plugin->GetDeviceCount() == 1 && plugin->GetDeviceByIndex(0)->GetDeviceUID() == device->GetDeviceUID());
 
+    const char* remoteInput = "<plist><array><dict><key>bundle</key><string>test.a</string>"
+        "<key>name</key><string>A</string><key>remote</key><true/></dict></array></plist>";
+    assert(configure(remoteInput) == noErr);
+    auto remote = findDevice("test.a");
+    assert(remote && remote->GetCanBeDefaultDevice() && !remote->GetCanBeDefaultSystemDevice());
+    assert(remote->GetStreamCount(aspl::Direction::Input) == 1);
+    assert(configure(remoteInput) == noErr && findDevice("test.a") == remote);
+    assert(configure("<plist><array><dict><key>bundle</key><string>test.a</string><key>name</key>"
+                     "<string>A</string><key>remote</key><string>true</string></dict></array></plist>") != noErr);
+    assert(configure("<plist><array><dict><key>bundle</key><string>test.a</string><key>name</key>"
+                     "<string>A</string><key>remote</key><false/></dict></array></plist>") == noErr);
+    assert(!findDevice("test.a")->GetCanBeDefaultDevice());
+
     auto configureSpeakers = [&](const char* xml, AudioObjectPropertySelector selector = SpeakerList) {
         CFPropertyListRef value = CFDataCreate(nullptr, reinterpret_cast<const UInt8*>(xml), std::strlen(xml));
         AudioObjectPropertyAddress address{selector, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};

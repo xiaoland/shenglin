@@ -49,6 +49,7 @@ final class VirtualMicrophone {
     private struct PublishedDevice: Encodable, Equatable {
         let bundle, name: String
         let sampleRate, channels: Int
+        let remote: Bool
     }
     private static var configured: [PublishedDevice]?
     private static var configuredPlugin: AudioObjectID?
@@ -152,7 +153,8 @@ final class VirtualMicrophone {
         }
         var ids = resolveIDs()
         let specs = devices.map {
-            PublishedDevice(bundle: $0.bundle, name: $0.name, sampleRate: $0.outputSampleRate, channels: $0.outputChannels)
+            PublishedDevice(bundle: $0.bundle, name: $0.name, sampleRate: $0.outputSampleRate,
+                            channels: $0.outputChannels, remote: $0.remoteSource != nil)
         }
         if configured != specs || configuredPlugin != plugin || ids.count != specs.count {
             let data = try PropertyListEncoder().encode(specs)
