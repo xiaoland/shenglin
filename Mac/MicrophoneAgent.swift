@@ -35,6 +35,7 @@ enum MicrophoneAgent {
         guard descriptor >= 0, flock(descriptor, LOCK_EX | LOCK_NB) == 0 else { exit(1) }
         let activity = MicrophoneCapture()
         let speaker = RemoteSpeaker()
+        let discovery = RemoteMicrophoneDiscovery()
         var lastPublished: MicrophoneAgentStatus?
         var forensics = [String: ForensicStatus]()
         var lastForensicCheck = Date.distantPast
@@ -42,6 +43,7 @@ enum MicrophoneAgent {
         let poll: @MainActor @Sendable () -> Void = {
             activity.poll()
             speaker.poll()
+            discovery.poll()
             if !forensicCheckPending && Date().timeIntervalSince(lastForensicCheck) >= 1 {
                 forensicCheckPending = true
                 lastForensicCheck = Date()

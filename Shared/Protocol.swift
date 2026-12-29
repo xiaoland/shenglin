@@ -101,7 +101,7 @@ public enum InputExclusionStore {
     }
 }
 
-/// 用户显式分配的专用输入设备；应用重启或改名不会改变设备 UID。
+/// 配对设备与其授权输入共同标识远端麦克风。
 public struct RemoteMicrophoneSource: Codable, Hashable, Sendable {
     public let peerID: String
     public let sourceID: String
@@ -162,8 +162,11 @@ public struct DedicatedMicrophone: Codable, Equatable, Sendable {
 }
 
 public struct MicrophoneStore: Codable, Equatable {
+    public static let maxDevices = 32
     public var devices: [DedicatedMicrophone] = []
     public var muted: Set<String> = []
+    // Missing in settings written before automatic mounting.
+    public var removedRemoteInputs: Set<RemoteMicrophoneSource>?
 
     public mutating func setMuted(_ selector: String, _ value: Bool) {
         if value { muted.insert(selector) } else { muted.remove(selector) }
@@ -171,7 +174,7 @@ public struct MicrophoneStore: Codable, Equatable {
 
     public static func validate(_ devices: [DedicatedMicrophone]) throws {
         let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-")
-        guard devices.count <= 32, Set(devices.map(\.bundle)).count == devices.count,
+        guard devices.count <= maxDevices, Set(devices.map(\.bundle)).count == devices.count,
               devices.allSatisfy({ !$0.bundle.isEmpty && $0.bundle.utf8.count <= 255 &&
                   $0.bundle.unicodeScalars.allSatisfy(allowed.contains) &&
                   !$0.name.isEmpty && $0.name.utf8.count <= 160 && !$0.name.contains("\0") &&

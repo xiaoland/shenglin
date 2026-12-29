@@ -18,9 +18,10 @@ public enum MicrophoneProtocol {
         NSError(domain: "ShenglinMicrophone", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
     }
 
-    public static func sources(peer: PairedPeer) throws -> [PeerMicrophone] {
+    public static func sources(peer: PairedPeer, discoveredEndpoint: NWEndpoint? = nil) throws -> [PeerMicrophone] {
         let connection = PeerAudioConnection(); defer { connection.cancel() }
-        try connection.connect(peer: peer); try connection.request(.list)
+        try connection.connect(peer: peer, discoveredEndpoint: discoveredEndpoint)
+        try connection.request(.list)
         struct List: Decodable { let sources: [PeerMicrophone] }
         let sources = try connection.response(List.self).sources
         guard sources.count <= 64, sources.allSatisfy({ !$0.id.isEmpty && $0.id.utf8.count <= 512 &&

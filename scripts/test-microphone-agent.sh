@@ -30,6 +30,7 @@ final class AudioForensics {
         return ForensicStatus(coverageSeconds: 123)
     }
 }
+final class RemoteMicrophoneDiscovery { func poll() {} }
 final class RemoteSpeaker {
     let status: String? = nil
     func poll() {}

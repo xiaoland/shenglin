@@ -12,18 +12,49 @@ extension MicrophoneStore {
         return peer
     }
 
+    private static func remoteDevice(peerID: String, name: String, microphone: PeerMicrophone) throws -> DedicatedMicrophone {
+        let source = RemoteMicrophoneSource(peerID: peerID, sourceID: microphone.id)
+        guard source.valid, microphone.sampleRate == 48000, microphone.channels == 1 else {
+            throw MicrophoneProtocol.failure(L("Invalid remote microphone configuration"))
+        }
+        let digest = SHA256.hash(data: Data("\(peerID)\0\(microphone.id)".utf8)).map { String(format: "%02x", $0) }.joined()
+        return DedicatedMicrophone(bundle: "remote.\(digest)", name: String("\(name) · \(microphone.name)".prefix(36)),
+            sampleRate: 48000, channels: 1, remoteSource: source)
+    }
+
     static func mount(peerID: String, microphone: PeerMicrophone) throws -> DedicatedMicrophone {
         let peer = try peer(peerID)
         guard VirtualMicrophone.pluginID != nil else { throw MicrophoneProtocol.failure(L("Install the Shenglin microphone driver first")) }
-        let source = RemoteMicrophoneSource(peerID: peerID, sourceID: microphone.id)
-        guard source.valid, microphone.sampleRate == 48000, microphone.channels == 1 else { throw MicrophoneProtocol.failure(L("Invalid remote microphone configuration")) }
-        let digest = SHA256.hash(data: Data("\(peerID)\0\(microphone.id)".utf8)).map { String(format: "%02x", $0) }.joined()
-        let device = DedicatedMicrophone(bundle: "remote.\(digest)", name: String("\(peer.name) · \(microphone.name)".prefix(36)),
-            sampleRate: 48000, channels: 1, remoteSource: source)
+        let device = try remoteDevice(peerID: peerID, name: peer.name, microphone: microphone)
         return try update { settings in
-            if let existing = settings.devices.first(where: { $0.remoteSource == source }) { return existing }
+            if let source = device.remoteSource { settings.removedRemoteInputs?.remove(source) }
+            if let existing = settings.devices.first(where: { $0.remoteSource == device.remoteSource }) { return existing }
             settings.devices.append(device)
             return device
+        }
+    }
+
+    func needsMicrophoneDiscovery(peerID: String, multipleInputs: Bool) -> Bool {
+        guard devices.count < Self.maxDevices else { return false }
+        // Phones and tablets expose a single built-in input. Once accounted for,
+        // it needs no periodic network requests, including during recording.
+        return multipleInputs || (!devices.contains { $0.remoteSource?.peerID == peerID } &&
+            removedRemoteInputs?.contains { $0.peerID == peerID } != true)
+    }
+
+    static func mountDiscovered(peerID: String, microphones: [PeerMicrophone]) throws {
+        // Recheck the pairing after the network round trip. Merge with the latest
+        // edits under the same lock used by manual mount and removal.
+        let peer = try peer(peerID)
+        try update { settings in
+            for microphone in microphones {
+                let source = RemoteMicrophoneSource(peerID: peerID, sourceID: microphone.id)
+                guard settings.removedRemoteInputs?.contains(source) != true,
+                      !settings.devices.contains(where: { $0.remoteSource == source }) else { continue }
+                guard settings.devices.count < Self.maxDevices else { break }
+                let device = try remoteDevice(peerID: peerID, name: peer.name, microphone: microphone)
+                settings.devices.append(device)
+            }
         }
     }
 
@@ -84,6 +115,11 @@ extension MicrophoneStore {
             case .remoteOnly:
                 guard current?.remoteSource != nil else { throw MicrophoneProtocol.failure(L("Remote microphone not found")) }
                 try requireIdle(L("Stop using the remote microphone before unmounting it"))
+            }
+            if let source = current?.remoteSource {
+                var removed = removedRemoteInputs ?? []
+                removed.insert(source)
+                removedRemoteInputs = removed
             }
             if let index { devices.remove(at: index) }
             muted.remove(selector)

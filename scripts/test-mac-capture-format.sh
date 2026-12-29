@@ -33,7 +33,7 @@ struct DedicatedMicrophone: Equatable {
     let outputSampleRate: Int
     let outputChannels: Int
     var sourceUID: String? { nil }
-    var remoteSource: RemoteMicrophoneSource? { nil }
+    var remoteSource: RemoteMicrophoneSource?
     var inputGain: Float = 1
     var deviceName: String { name }
 }

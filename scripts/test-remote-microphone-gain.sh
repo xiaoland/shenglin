@@ -56,7 +56,12 @@ extension VirtualMicrophone {
         _ = try prepare([device], muted: [])
         precondition(publications.count == 1 && muteUpdates == 1, "调整增益不得重新发布设备或重置静音")
         let specs = try PropertyListSerialization.propertyList(from: publications[0], format: nil) as! [NSDictionary]
-        precondition(specs == [["bundle": "org.test", "name": "Mic", "sampleRate": 48000, "channels": 1]])
+        precondition(specs == [["bundle": "org.test", "name": "Mic", "sampleRate": 48000, "channels": 1, "remote": false]])
+        var remote = device
+        remote.remoteSource = .init(peerID: "phone", sourceID: "builtin")
+        _ = try prepare([remote], muted: [])
+        let inputs = try PropertyListSerialization.propertyList(from: publications[1], format: nil) as! [NSDictionary]
+        precondition(inputs[0]["remote"] as? Bool == true)
         let capture = VirtualMicrophone(Input(device))
         capture.running = true
         capture.pendingFrameLimit = 4096

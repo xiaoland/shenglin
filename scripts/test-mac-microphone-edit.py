@@ -11,11 +11,38 @@ stores = selection[selection.index('extension MicrophoneStore'):selection.index(
 stores = stores.replace('try next.save', 'if failSave { throw CocoaError(.fileWriteNoPermission) }; try next.save')
 source = r'''
 import Foundation
+import Network
 func L(_ text: String, _ args: CVarArg...) -> String { text }
 enum ExclusionStore { static let url = URL(fileURLWithPath: CommandLine.arguments[1]).appendingPathComponent("exclude") }
-struct PairedPeer { let name = "Phone" }
-enum PairingStore { static func audioPeers() throws -> [PairedPeer] { [PairedPeer()] } }
+enum Platform { case ipad, windows }
+enum Role { case local; var remote: Self { self } }
+struct PairedPeer {
+    let name = "Phone", platform = Platform.ipad, localRole = Role.local
+    var effectiveAudioAddress: String? = "direct"
+}
+enum PairingStore {
+    static var saved = [PairedPeer()]
+    static func audioPeers() throws -> [PairedPeer] { saved }
+}
+enum PeerAudioKind {
+    case microphone
+    func instanceName(for peer: PairedPeer, role: Role) -> String { "paired-mic" }
+}
+final class PeerBrowser {
+    class Watch {}
+    init(_ service: String) {}
+    func watch(_ callback: @escaping ([String: NWEndpoint]) -> Void) -> Watch { Watch() }
+}
 enum MicrophoneProtocol {
+    static let service = "_shenglin-mic._tcp"
+    static var authorized = false
+    static var queries = 0
+    static func sources(peer: PairedPeer, discoveredEndpoint: NWEndpoint?) throws -> [PeerMicrophone] {
+        queries += 1
+        precondition(discoveredEndpoint != nil || peer.effectiveAudioAddress != nil)
+        guard authorized else { throw failure("denied") }
+        return [PeerMicrophone(id: "mic", name: "Mic", sampleRate: 48000, channels: 1)]
+    }
     static func peerID(_ peer: PairedPeer) -> String { "Shenglin-0123456789abcdef" }
     static func failure(_ s: String) -> Error { NSError(domain: s, code: 1) }
 }
@@ -32,7 +59,13 @@ var clients: Set<Int>? = []
 func inputDevicesIdle(_ ids: Set<Int>) -> Bool { clients?.isEmpty == true }
 var failSave = false
 ''' + protocol[protocol.index('public struct RemoteMicrophoneSource'):protocol.index('public enum DedicatedInputPolicy')] + stores
+source += (root / 'Mac/RemoteMicrophoneDiscovery.swift').read_text()
 source += (root / 'Mac/MicrophoneEdit.swift').read_text() + r'''
+extension RemoteMicrophoneDiscovery {
+    nonisolated static func check(_ services: [String: NWEndpoint]) async {
+        await discover(services)
+    }
+}
 func rejected(_ selector: String, _ edit: MicrophoneStore.Edit) throws {
     let before = try MicrophoneStore.load()
     do { try MicrophoneStore.apply(edit, to: selector); fatalError("accepted \(edit)") } catch {}
@@ -48,8 +81,33 @@ try MicrophoneStore.apply(.addDefault(name: "A"), to: local)
 let select = MicrophoneStore.Edit.select(name: "B", source: PhysicalInputSource(id: "usb"))
 try MicrophoneStore.apply(select, to: local)
 try MicrophoneStore.apply(.addDefault(name: "C"), to: local)
+let peerID = MicrophoneProtocol.peerID(PairedPeer())
+let beforeDiscovery = try MicrophoneStore.load()
+precondition(beforeDiscovery.needsMicrophoneDiscovery(peerID: peerID, multipleInputs: false))
+await RemoteMicrophoneDiscovery.check([:])
+let denied = try MicrophoneStore.load()
+precondition(denied == beforeDiscovery && MicrophoneProtocol.queries == 1)
+MicrophoneProtocol.authorized = true
+PairingStore.saved = [PairedPeer(effectiveAudioAddress: nil)]
+let lan = NWEndpoint.service(name: "paired-mic", type: MicrophoneProtocol.service, domain: "local.", interface: nil)
+await RemoteMicrophoneDiscovery.check(["other": lan])
+precondition(MicrophoneProtocol.queries == 1)
+await RemoteMicrophoneDiscovery.check(["paired-mic": lan])
+precondition(MicrophoneProtocol.queries == 2)
+let lanMic = try MicrophoneStore.load().devices.first { $0.remoteSource != nil }!
+try MicrophoneStore.update { $0 = beforeDiscovery }
+PairingStore.saved = [PairedPeer()]
+await RemoteMicrophoneDiscovery.check([:])
+await RemoteMicrophoneDiscovery.check([:])
+precondition(MicrophoneProtocol.queries == 3)
+try MicrophoneStore.mountDiscovered(peerID: peerID, microphones: [phone, phone])
+let discovered = try MicrophoneStore.load()
+precondition(discovered.devices.count == 2 && discovered.devices.contains(lanMic))
+precondition(!discovered.needsMicrophoneDiscovery(peerID: peerID, multipleInputs: false))
+precondition(discovered.needsMicrophoneDiscovery(peerID: peerID, multipleInputs: true))
 let remote = try mount().selector
 try MicrophoneStore.apply(.gain(4), to: remote)
+try MicrophoneStore.mountDiscovered(peerID: peerID, microphones: [phone])
 let again = try mount()
 let localDevice = try MicrophoneStore.load().devices.first
 precondition(again.inputGain == 4 && localDevice?.sourceUID == "usb")
@@ -84,8 +142,20 @@ for (selector, scope) in [(local, MicrophoneStore.Removal.any), (remote, .remote
     let remaining = try MicrophoneStore.load().muted
     precondition(remaining == ["path:/other"])
 }
+// A list request may finish after explicit removal. It cannot undo the edit.
+try MicrophoneStore.mountDiscovered(peerID: peerID, microphones: [phone])
 let devices = try MicrophoneStore.load()
-precondition(devices.devices.isEmpty)
+precondition(devices.devices.isEmpty && !devices.needsMicrophoneDiscovery(peerID: peerID, multipleInputs: false))
+let other = PeerMicrophone(id: "other", name: "Other", sampleRate: 48000, channels: 1)
+try MicrophoneStore.mountDiscovered(peerID: peerID, microphones: [phone, other])
+let onlyOther = try MicrophoneStore.load().devices
+precondition(onlyOther.count == 1 && onlyOther[0].remoteSource?.sourceID == other.id)
+try MicrophoneStore.apply(.remove(.any), to: onlyOther[0].selector)
+_ = try mount()
+let restored = try MicrophoneStore.load()
+precondition(restored.devices.count == 1 && restored.devices[0].selector == remote)
+precondition(restored.removedRemoteInputs?.contains(restored.devices[0].remoteSource!) == false)
+try MicrophoneStore.apply(.remove(.remoteOnly), to: remote)
 DispatchQueue.concurrentPerform(iterations: 32) { index in
     try! MicrophoneStore.update { $0.setMuted("bundle:parallel." + String(index), true) }
 }
