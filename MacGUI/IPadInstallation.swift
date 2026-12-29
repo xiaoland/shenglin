@@ -55,7 +55,7 @@ import SwiftUI
                 if !found.contains(where: { $0.id == selectedDeviceID }) {
                     selectedDeviceID = found.first?.id ?? ""
                 }
-                status = found.isEmpty ? L("No iPad found. Connect it via USB, unlock it, trust this Mac and refresh.") : ""
+                status = found.isEmpty ? L("No iPad found. Check that Xcode can reach your paired iPad over USB or the network, then refresh.") : ""
             case .failure(let error):
                 devices = []
                 selectedDeviceID = ""
@@ -116,7 +116,7 @@ struct IPadInstallationPanel: View {
                 }
                 .disabled(model.installing || model.refreshing)
             }
-            Text(L("Install Xcode and sign in with the signing team’s Apple Account. Connect your iPad via USB, unlock it and trust this Mac. The selected source version will replace the installed app."))
+            Text(L("Sign in to Xcode with the signing team’s Apple Account. For first-time pairing, connect via USB, unlock your iPad and trust this Mac. After pairing, Xcode can also install over the network. The selected version will replace the installed app."))
                 .font(.caption).foregroundStyle(.secondary)
             if !model.status.isEmpty {
                 ScrollView {

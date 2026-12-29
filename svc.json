@@ -1,0 +1,42 @@
+{
+  "schema_version": 6,
+  "services": {
+    "browser-ext": {
+      "label": "浏览器扩展开发",
+      "audience": "agent",
+      "command": {
+        "argv": ["pnpm", "--dir", "BrowserExtension", "run", "dev"]
+      }
+    }
+  },
+  "tasks": {
+    "install-mac": {
+      "label": "更新声邻 Mac",
+      "argv": ["bash", "scripts/build-mac-app.sh"]
+    },
+    "install-ipad": {
+      "label": "更新声邻 iPad",
+      "argv": ["bash", "scripts/install-ipad.sh"]
+    },
+    "run-mac": {
+      "audience": "agent",
+      "argv": ["bash", "scripts/run-mac-app.sh"]
+    },
+    "test": {
+      "audience": "agent",
+      "argv": ["swift", "test"]
+    },
+    "test-rust": {
+      "audience": "agent",
+      "argv": ["bash", "scripts/build-rust-core.sh", "test"]
+    },
+    "build-android": {
+      "audience": "agent",
+      "argv": ["bash", "scripts/build-android.sh"]
+    },
+    "build-driver": {
+      "audience": "agent",
+      "argv": ["bash", "scripts/build-driver.sh"]
+    }
+  }
+}

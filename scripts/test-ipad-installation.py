@@ -41,7 +41,25 @@ def event(tool):
 def output_path(): return pathlib.Path(args[args.index("--json-output") + 1])
 if args[:3] == ["devicectl", "list", "devices"]:
  event("devices")
- output_path().write_text(json.dumps({"info":{"commandType":"devicectl.list.devices","outcome":"success"},"result":{"devices":[{"identifier":"01234567-89AB-CDEF-0123-456789ABCDEF","hardwareProperties":{"platform":"iOS","deviceType":"iPad","udid":"00008110-0012345678901234"},"connectionProperties":{"pairingState":"paired","transportType":"wired","tunnelState":"disconnected"},"deviceProperties":{"name":"Test iPad","bootState":"booted"}}]}}))
+ assert "--filter" in args
+ predicate = args[args.index("--filter") + 1]
+ assert "State BEGINSWITH 'available'" in predicate and "State == 'connected'" in predicate
+ mode = os.environ.get("DEVICE_MODE", "wired")
+ device = {"identifier":"01234567-89AB-CDEF-0123-456789ABCDEF",
+           "hardwareProperties":{"platform":"iOS","deviceType":"iPad","udid":"00008110-0012345678901234"},
+           "connectionProperties":{"pairingState":"paired","transportType":"wired","tunnelState":"disconnected"},
+           "deviceProperties":{"name":"Test iPad","bootState":"booted"}}
+ if mode in ("available", "connected"):
+  device["connectionProperties"]["transportType"] = "localNetwork"
+  if mode == "available": del device["deviceProperties"]["bootState"]
+  else: device["connectionProperties"]["tunnelState"] = "connected"
+ if mode == "unpaired": device["connectionProperties"]["pairingState"] = "unpaired"
+ if mode == "shutdown": device["deviceProperties"]["bootState"] = "shutdown"
+ devices = [device]
+ if mode == "multiple": devices.append(dict(device, identifier="another-device"))
+ if mode == "none" or (mode == "lost" and "xcodebuild" in pathlib.Path(os.environ["STUB_LOG"]).read_text()):
+  devices = []
+ output_path().write_text(json.dumps({"info":{"commandType":"devicectl.list.devices","outcome":"success"},"result":{"devices":devices}}))
 elif args[:4] == ["devicectl", "device", "install", "app"]:
  event("install")
  mode = os.environ.get("INSTALL_MODE", "success")
@@ -116,6 +134,30 @@ sys.stdout.buffer.write(plistlib.dumps(profile, fmt=plistlib.FMT_XML))
                                 capture_output=True, text=True, timeout=30, check=True)
         assert result.stdout.strip() == expected, result.stderr
         return [json.loads(line) for line in log.read_text().splitlines()]
+
+    for mode in ("available", "connected"):
+        events = run_case(mode, "success", DEVICE_MODE=mode)
+        assert events[-1]["tool"] == "install"
+    for mode in ("unpaired", "shutdown"):
+        events = run_case(mode, "failure", DEVICE_MODE=mode)
+        assert [e["tool"] for e in events] == ["devices"]
+    lost = run_case("lost", "failure", DEVICE_MODE="lost")
+    assert lost[-1]["tool"] == "devices" and not any(e["tool"] == "install" for e in lost)
+
+    cli = base / "install-ipad"
+    subprocess.run(["swiftc", "-parse-as-library", root / "Shared/Localization.swift",
+                    root / "Mac/Preferences.swift", swift_source, root / "scripts/install-ipad.swift",
+                    "-o", cli], check=True)
+    for mode in ("none", "multiple", "available"):
+        log = base / f"cli-{mode}.jsonl"
+        result = subprocess.run([cli, "-iPadInstallationTeam", team_id], cwd=repo,
+                                env={**os.environ, "STUB_LOG": str(log), "DEVICE_MODE": mode},
+                                capture_output=True, text=True, timeout=30)
+        events = [json.loads(line)["tool"] for line in log.read_text().splitlines()]
+        if mode == "available":
+            assert result.returncode == 0 and events[-1] == "install", result.stderr
+        else:
+            assert result.returncode != 0 and events == ["devices"], result.stderr
 
     rust = run_case("rust-fail", "failure", RUST_FAIL="yes")
     assert [event["tool"] for event in rust] == ["devices", "rust"]

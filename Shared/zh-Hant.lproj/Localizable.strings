@@ -341,7 +341,7 @@
 "Input status unknown. Keeping volume unchanged." = "輸入狀態未知，暫時保持原音量。";
 "Input" = "輸入裝置";
 "Install Driver…" = "安裝驅動程式…";
-"Install Xcode and sign in with the signing team’s Apple Account. Connect your iPad via USB, unlock it and trust this Mac. The selected source version will replace the installed app." = "需要安裝 Xcode，並在其中登入簽署團隊對應的 Apple 帳號。透過 USB 連線並解鎖 iPad，信任此 Mac 後安裝。將覆蓋安裝所選原始碼資料夾的版本。";
+"Sign in to Xcode with the signing team’s Apple Account. For first-time pairing, connect via USB, unlock your iPad and trust this Mac. After pairing, Xcode can also install over the network. The selected version will replace the installed app." = "請在 Xcode 中登入簽署團隊的 Apple 帳號。首次配對時，用 USB 連接 iPad，解鎖並信任此 Mac。配對後也可透過 Xcode 網路連線安裝。所選版本將覆蓋已安裝的 App。";
 "Install a Shenglin driver that supports dedicated microphones" = "請安裝支援專用麥克風的聲鄰驅動程式";
 "Install on iPad" = "安裝到 iPad";
 "Install on iPad…" = "安裝到 iPad…";
@@ -444,7 +444,7 @@
 "No devices paired" = "尚未配對裝置";
 "No exceptions" = "暫無例外應用程式";
 "No exclusions. All active recording processes participate by default." = "無排除 App；所有活動錄音程序預設參與。";
-"No iPad found. Connect it via USB, unlock it, trust this Mac and refresh." = "未找到 iPad。請透過 USB 連線並解鎖 iPad，確認信任此 Mac 後重新整理。";
+"No iPad found. Check that Xcode can reach your paired iPad over USB or the network, then refresh." = "未找到 iPad。請確認 Xcode 能透過 USB 或網路連線到已配對的 iPad，然後重新整理。";
 "No iPad project found. Choose the Shenglin source folder." = "所選資料夾沒有聲鄰 iPad 專案，請選擇聲鄰原始碼資料夾。";
 "No mono or stereo hardware microphones available." = "沒有可用的單聲道或雙聲道實體麥克風。";
 "No muted apps" = "無靜音 App";

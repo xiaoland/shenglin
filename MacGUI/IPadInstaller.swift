@@ -20,8 +20,8 @@ enum IPadInstaller {
 
     private struct RawDevice: Decodable {
         struct Hardware: Decodable { let platform: String; let deviceType: String; let udid: String }
-        struct Connection: Decodable { let pairingState: String; let transportType: String }
-        struct Properties: Decodable { let name: String; let bootState: String }
+        struct Connection: Decodable { let pairingState: String }
+        struct Properties: Decodable { let name: String; let bootState: String? }
         let identifier: String
         let hardwareProperties: Hardware
         let connectionProperties: Connection
@@ -80,7 +80,11 @@ enum IPadInstaller {
         defer { try? FileManager.default.removeItem(at: temporary) }
         let json = temporary.appendingPathComponent("devices.json")
         _ = try run(L("List paired devices"), executable: "/usr/bin/xcrun", arguments: [
-            "devicectl", "list", "devices", "--json-output", json.path, "--timeout", "30"
+            // CoreDevice can open a tunnel on demand. A paired network iPad may have
+            // no bootState until then. Exclude offline records using its live State.
+            "devicectl", "list", "devices", "--filter",
+            "hardwareProperties.deviceType == 'iPad' AND (State BEGINSWITH 'available' OR State == 'connected')",
+            "--json-output", json.path, "--timeout", "30"
         ])
         return try parseDevices(Data(contentsOf: json))
     }
@@ -96,8 +100,7 @@ enum IPadInstaller {
             guard device.hardwareProperties.platform == "iOS",
                   device.hardwareProperties.deviceType == "iPad",
                   device.connectionProperties.pairingState == "paired",
-                  device.connectionProperties.transportType == "wired",
-                  device.deviceProperties.bootState == "booted",
+                  device.deviceProperties.bootState == nil || device.deviceProperties.bootState == "booted",
                   !device.identifier.isEmpty, !device.hardwareProperties.udid.isEmpty,
                   !device.deviceProperties.name.isEmpty else { return nil }
             return Device(id: device.identifier, name: device.deviceProperties.name,
@@ -144,7 +147,9 @@ enum IPadInstaller {
         let app = derivedData.appendingPathComponent("Build/Products/Debug-iphoneos/ShenglinPad.app", isDirectory: true)
         try verifySignedApp(app, teamID: teamID, deviceID: device.xcodeDestinationID, redacting: deviceID)
 
-        guard try devices().contains(where: { $0.id == deviceID }) else { throw InstallerError.unavailableDevice }
+        guard try devices().contains(where: {
+            $0.id == deviceID && $0.xcodeDestinationID == device.xcodeDestinationID
+        }) else { throw InstallerError.unavailableDevice }
         let resultURL = runDirectory.appendingPathComponent("install.json")
         _ = try run(L("Install on iPad"), executable: "/usr/bin/xcrun", arguments: [
             "devicectl", "device", "install", "app", "--device", deviceID, app.path,
