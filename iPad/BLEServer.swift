@@ -43,7 +43,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     }, changed: { [weak self] kind in
         self?.volume?.inputSessionRouteChanged()
         if kind == .microphone { self?.publishLocalState(); self?.publishWiFiState() }
-        else { self?.refreshInputAfterPlayback() }
+        else if let self { self.microphone.update(peers: self.paired.map(\.peer)) }
     })
     private lazy var microphone = AudioSharing(.microphone, session: remoteAudio)
     private lazy var speaker = AudioSharing(.speaker, session: remoteAudio,
@@ -739,10 +739,6 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             note("RECORDING_STATUS \(next) appState=\(UIApplication.shared.applicationState.rawValue)")
         }
         return recording
-    }
-
-    private func refreshInputAfterPlayback() {
-        if !speaker.running { microphone.update(peers: paired.map(\.peer)) }
     }
 
     private func refreshAudio() {

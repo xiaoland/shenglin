@@ -80,9 +80,9 @@ import Foundation
     private nonisolated static let format = AVAudioFormat(standardFormatWithSampleRate: Double(SpeakerProtocol.sampleRate),
                                                          channels: AVAudioChannelCount(SpeakerProtocol.channels))
 
-    init(timing: SpeakerProtocol.Timing, onFirstAudio: @escaping @MainActor () -> Void) {
+    init(timing: SpeakerProtocol.Timing, slots: DispatchSemaphore, onFirstAudio: @escaping @MainActor () -> Void) {
         packetsBeforeStart = timing.prebuffer
-        slots = DispatchSemaphore(value: timing.prebuffer + SpeakerProtocol.acknowledgementInterval + 1)
+        self.slots = slots
         self.onFirstAudio = onFirstAudio
     }
 
@@ -110,18 +110,14 @@ import Foundation
         return buffer
     }
 
-    func enqueue(_ buffer: AVAudioPCMBuffer) throws {
-        guard let channels = buffer.floatChannelData else { throw audioFailure(L("Invalid speaker audio packet format")) }
-        // Confirm playback only after a signal reaches the output.
-        let containsSignal = onFirstAudio != nil && (0..<Int(buffer.frameLength)).contains {
+    nonisolated static func hasSignal(_ buffer: AVAudioPCMBuffer) -> Bool {
+        guard let channels = buffer.floatChannelData else { return false }
+        return (0..<Int(buffer.frameLength)).contains {
             abs(channels[0][$0]) > 0.0001 || abs(channels[1][$0]) > 0.0001
         }
-        // Idle packets keep control flowing before playback starts.
-        // Counting those toward pre-roll can leave an empty queue at the first note.
-        if onFirstAudio != nil && !containsSignal {
-            slots.signal()
-            return
-        }
+    }
+
+    func enqueue(_ buffer: AVAudioPCMBuffer) {
         let slots = slots
         let notify = onFirstAudio
         onFirstAudio = nil

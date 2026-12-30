@@ -481,7 +481,7 @@
 "Physical microphone unavailable: %@" = "輸入來源實體麥克風不可用：%@";
 "Playback process changed. Output left unchanged." = "播放程序已經更換，未接管輸出";
 "Playing audio from %@" = "正在播放來自 %@ 的音訊";
-"Playing on %@" = "正在向 %@ 播放";
+"Audio output: %@" = "音訊輸出：%@";
 "Press a shortcut or Esc to cancel" = "請按下快速鍵，Esc 取消";
 "Press at least two modifiers (⌃, ⌥, ⌘) and a letter or digit. Press Esc to cancel." = "請按至少兩個修飾鍵（⌃、⌥、⌘）和一個字母或數字；Esc 取消。";
 "Process %@" = "程序 %@";
@@ -721,3 +721,4 @@
 "Another device is streaming audio" = "另一台裝置正在投放";
 "Playback interrupted. Restart playback on the sending device." = "播放已中斷，請在投放裝置上重新播放。";
 "Playback is falling behind. Restart playback on the sending device." = "播放出現延遲，請在投放裝置上重新播放。";
+"No microphones available" = "沒有可用的麥克風";

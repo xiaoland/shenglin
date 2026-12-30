@@ -481,7 +481,7 @@
 "Physical microphone unavailable: %@" = "上游物理麦克风不可用：%@";
 "Playback process changed. Output left unchanged." = "播放进程已经更换，未接管输出";
 "Playing audio from %@" = "正在播放来自 %@ 的音频";
-"Playing on %@" = "正在向 %@ 播放";
+"Audio output: %@" = "音频输出：%@";
 "Press a shortcut or Esc to cancel" = "请按下快捷键，Esc 取消";
 "Press at least two modifiers (⌃, ⌥, ⌘) and a letter or digit. Press Esc to cancel." = "请按至少两个修饰键（⌃、⌥、⌘）和一个字母或数字；Esc 取消。";
 "Process %@" = "进程 %@";
@@ -579,7 +579,7 @@
 "Signing team does not match the selected Team ID" = "构建签名与所选 Team ID 不一致";
 "Skip requests to other devices" = "不触发其他设备降音量";
 "Some apps cannot be turned down right now." = "部分应用暂时无法降低音量。";
-"Source disconnected" = "上游已断开";
+"Source disconnected" = "输入来源已断开";
 "Source folder" = "源码目录";
 "Source: %@ · %@ Hz / channels: %@" = "上游：%@ · %@ Hz / %@ 声道";
 "Speaker port" = "扬声器端口";
@@ -721,3 +721,4 @@
 "Another device is streaming audio" = "另一台设备正在投放";
 "Playback interrupted. Restart playback on the sending device." = "播放已中断，请在投放设备上重新播放。";
 "Playback is falling behind. Restart playback on the sending device." = "播放出现延迟，请在投放设备上重新播放。";
+"No microphones available" = "没有可用的麦克风";

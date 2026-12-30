@@ -318,7 +318,7 @@ private struct SpeakerControls {
                                          timing: negotiated != nil && endpoint == nil ? .directOpus : .standard) {
                     DispatchQueue.main.async { [weak self] in
                         guard let self, self.playback?.wire === wire else { return }
-                        self.status = L("Playing on %@", peer.name)
+                        self.status = L("Audio output: %@", peer.name)
                     }
                 }
             } catch {

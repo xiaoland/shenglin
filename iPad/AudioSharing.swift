@@ -13,7 +13,10 @@ import UIKit
     private var peers = [String: PairedPeer]()
     private let listeners: AudioListeners
     private var clients = [UUID: (binding: AudioListeners.Binding, wire: PeerAudioConnection)]()
-    private var activeID: UUID? { session.client(for: kind) }
+    // A connected sender can send silence indefinitely. Reserve the connection,
+    // but leave the audio session and input routes alone until the first signal.
+    private var waitingSpeaker: UUID?
+    private var activeID: UUID? { waitingSpeaker ?? session.client(for: kind) }
     private var notifications = [NSObjectProtocol]()
     private var permissionRequest = 0
     private var preference: String { kind == .microphone ? "shareAudioInput" : "receiveAudio" }
@@ -161,6 +164,8 @@ import UIKit
             if running { status = LocalizedStatus("Sharing microphone") }
             else if !foreground { status = LocalizedStatus("Return to the iPad to use it again") }
             else if selection.ids?.isEmpty == true { status = LocalizedStatus("No microphones selected") }
+            else if session.client(for: .speaker) != nil { status = LocalizedStatus("Stop remote playback on the iPad first") }
+            else if inputs.isEmpty { status = LocalizedStatus("No microphones available") }
             else if missing { status = LocalizedStatus("Source disconnected") }
             else { status = peers.isEmpty ? LocalizedStatus("No devices added") : LocalizedStatus("Waiting for a device to use the microphone") }
         } else if let activeID, let peerID = clients[activeID]?.binding.peerID, let name = peers[peerID]?.name {
@@ -232,13 +237,13 @@ import UIKit
                 case .play:
                     let decoder = request.fields["codec"] == "opus" ? SpeakerOpusDecoder() : nil
                     let timing: SpeakerProtocol.Timing = decoder != nil && binding.port != nil ? .directOpus : .standard
-                    let (slots, initial) = try DispatchQueue.main.sync {
-                        guard let self else { throw audioFailure(L("Sharing stopped")) }
-                        let player = try self.start(SpeakerPlayback(timing: timing) { [weak self] in
-                            guard let self, self.activeID == id else { return }
-                            self.reconcile()
-                        }, for: id)
-                        return (player.slots, request.fields["volume"] == "1" ? self.level : nil)
+                    let slots = DispatchSemaphore(value: timing.prebuffer + SpeakerProtocol.acknowledgementInterval + 1)
+                    let initial: SpeakerLevel? = try DispatchQueue.main.sync {
+                        guard let self, self.enabled, !self.interrupted, self.clients[id] != nil else { throw audioFailure(L("Sharing stopped")) }
+                        guard self.activeID == nil else { throw audioFailure(L("Another device is streaming audio")) }
+                        self.waitingSpeaker = id
+                        self.reconcile()
+                        return request.fields["volume"] == "1" ? self.level : nil
                     }
                     try wire.respond(SpeakerProtocol.Ready(level: initial, opus: decoder != nil))
                     var received = 0
@@ -255,11 +260,20 @@ import UIKit
                         received += 1
                         let acknowledge = received % SpeakerProtocol.acknowledgementInterval == 0
                         let level: SpeakerLevel? = try DispatchQueue.main.sync {
-                            guard let self, self.activeID == id, let player = self.session.stream(SpeakerPlayback.self) else {
-                                throw audioFailure(L("Reception stopped"))
-                            }
+                            guard let self, self.activeID == id else { throw audioFailure(L("Reception stopped")) }
                             if let edit { self.setVolume(edit.scalar) }
-                            try player.enqueue(pcm)
+                            if let player = self.session.stream(SpeakerPlayback.self) {
+                                player.enqueue(pcm)
+                            } else if SpeakerPlayback.hasSignal(pcm) {
+                                let player = try self.start(SpeakerPlayback(timing: timing, slots: slots) { [weak self] in
+                                    guard let self, self.activeID == id else { return }
+                                    self.reconcile()
+                                }, for: id)
+                                self.waitingSpeaker = nil
+                                player.enqueue(pcm)
+                            } else {
+                                slots.signal()
+                            }
                             return acknowledge && initial != nil ? self.level : nil
                         }
                         if acknowledge { try wire.send(SpeakerProtocol.receipt(level: level)) }
@@ -284,6 +298,7 @@ import UIKit
     private func stopStream() {
         guard let id = activeID else { return }
         clients.removeValue(forKey: id)?.wire.cancel()
+        waitingSpeaker = nil
         session.stop(id)
     }
 }
