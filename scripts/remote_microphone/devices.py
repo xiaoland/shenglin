@@ -1,4 +1,4 @@
-"""只控制测试设备的原生UI；不操作Mac窗口、不改变配对或逐设备授权。"""
+"""只控制测试设备的原生UI；不操作Mac窗口、不改变配对。"""
 import json
 from pathlib import Path
 import re
@@ -48,7 +48,7 @@ class Android:
         tree = ET.fromstring(xml)
         parents = {c: p for p in tree.iter() for c in p}
         for node in tree.iter('node'):
-            if '共享内置麦克风' not in (node.get('text'), node.get('content-desc')):
+            if '共享麦克风' not in (node.get('text'), node.get('content-desc')):
                 continue
             while node is not None and node.get('clickable') != 'true':
                 node = parents.get(node)
@@ -60,7 +60,7 @@ class Android:
             time.sleep(.5)
             require(self.state()['sharing'] == value, '共享未切换，请在手机检查麦克风权限')
             return
-        raise RuntimeError('没有找到共享内置麦克风开关')
+        raise RuntimeError('没有找到共享麦克风开关')
 
     def background(self):
         self.adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
@@ -115,7 +115,8 @@ class IPad:
         self.original_state = self.send('status')['state']
         state = self.foreground()
         require('sharing' in state, '未找到iPad共享开关')
-        require('正在共享内置麦克风' not in state.get('tree', ''), 'iPad已在供音，不能接管现有录音')
+        require('正在共享麦克风' not in state.get('tree', ''), 'iPad已在供音，不能接管现有录音')
+        require(not self.run.args.lock or state['sharing'], '锁屏时无法恢复开关，请先在 iPad 上开启共享麦克风')
         self.original_sharing = state['sharing']
         self.run.result['ipad_before'] = state
         self.run.save()
@@ -172,15 +173,11 @@ class IPad:
         errors = []
         try:
             if self.original_sharing is False:
-                if self.run.args.lock:
-                    # Sharing is not persisted by the product. Termination restores off without unlocking.
+                self.foreground()
+                state = self.send('sharing', value='false')
+                require(state['sharing'] is False, 'iPad共享未恢复为关闭')
+                if self.original_state <= 1:
                     self.stop_product()
-                else:
-                    self.foreground()
-                    state = self.send('sharing', value='false')
-                    require(state['sharing'] is False, 'iPad共享未恢复为关闭')
-                    if self.original_state <= 1:
-                        self.stop_product()
         except Exception as exc:
             errors.append(str(exc))
             if self.original_sharing is False:

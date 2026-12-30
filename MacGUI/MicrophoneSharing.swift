@@ -3,7 +3,8 @@ import Network
 
 @MainActor final class MicrophoneSharing {
     private let listeners = AudioListeners(.microphone)
-    private var grants = [String: String]()
+    private var selectedInput: String?
+    private var paired = Set<String>()
     private var clients = [UUID: (peer: String, wire: PeerAudioConnection)]()
     private var streams = [UUID: (capture: VirtualMicrophone, packets: AudioPacketBuffer)]()
 
@@ -13,14 +14,14 @@ import Network
         }
     }
 
-    func refresh() {
-        let peers = ((try? PairingStore.peers()) ?? []).filter { $0.platform == .windows && $0.sharedInputUID != nil }
+    func refresh(input: String?) {
+        let peers = ((try? PairingStore.peers()) ?? []).filter { input != nil && $0.platform == .windows }
         let allowed = Dictionary(uniqueKeysWithValues: peers.map { (MicrophoneProtocol.peerID($0), $0) })
-        let next = allowed.compactMapValues(\.sharedInputUID)
-        for (id, client) in clients where grants[client.peer] != next[client.peer] { close(id) }
-        grants = next
+        for (id, client) in clients where selectedInput != input || allowed[client.peer] == nil { close(id) }
+        selectedInput = input
+        paired = Set(allowed.keys)
         listeners.update(allowed, accept: { [weak self] connection, peer, binding in
-            guard let self, self.clients.count < 8, let uid = self.grants[binding.peerID] else {
+            guard let self, self.clients.count < 8, self.paired.contains(binding.peerID), let uid = self.selectedInput else {
                 connection.cancel()
                 return
             }
@@ -37,7 +38,7 @@ import Network
     }
 
     private func start(_ id: UUID, uid: String) throws -> AudioPacketBuffer {
-        guard let client = clients[id], grants[client.peer] == uid,
+        guard let client = clients[id], selectedInput == uid,
               !streams.keys.contains(where: { clients[$0]?.peer == client.peer }) else {
             throw audioFailure(L("Microphone unavailable or access denied"))
         }

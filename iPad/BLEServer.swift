@@ -11,7 +11,6 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     let lan: Bool
     var connected: Bool { ble || lan || direct }
     let allowsCoordination: Bool
-    let sharedAudio: Set<PeerAudioKind>
     let isMac: Bool
     let directAudioPort: UInt16?
     var directControlPort: UInt16?
@@ -38,12 +37,13 @@ struct PairedPeerDisplay: Identifiable, Equatable {
 
     @Published private(set) var microphoneEnabled = false
     @Published private(set) var microphoneStatus = LocalizedStatus("Sharing off")
-    private lazy var remoteAudio = RemoteAudioSession(prepareCapture: { [weak self] in
+    private lazy var remoteAudio: RemoteAudioSession = RemoteAudioSession(prepareCapture: { [weak self] in
         guard let self else { throw audioFailure(L("Sharing stopped")) }
         try self.prepareForSharedInput(at: Int64(Date().timeIntervalSince1970))
     }, changed: { [weak self] kind in
         self?.volume?.inputSessionRouteChanged()
         if kind == .microphone { self?.publishLocalState(); self?.publishWiFiState() }
+        else { self?.refreshInputAfterPlayback() }
     })
     private lazy var microphone = AudioSharing(.microphone, session: remoteAudio)
     private lazy var speaker = AudioSharing(.speaker, session: remoteAudio,
@@ -144,8 +144,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             for peer in saved.wifi { startPeer(peer, activation: .waitingForLink) }
             if let issue = saved.issue { pairingStatus = L("Pending pairing unavailable: %@", issue) }
             refreshDisplays()
-            microphone.update(peers: saved.peers)
-            speaker.update(peers: saved.peers)
+            refreshAudio()
             volume = VolumeCoordinator()
             status = volume == nil ? LocalizedStatus("Media volume control is incompatible with this system") : LocalizedStatus("Waiting for Bluetooth")
             if volume == nil { startupIssue = status }
@@ -166,6 +165,10 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         }
     }
 
+    var microphoneInputs: [PeerMicrophone] { microphone.inputs }
+    var microphoneSource: String { microphone.sourceID }
+    func selectMicrophone(_ id: String) { microphone.selectInput(id) }
+
     func setSpeakerEnabled(_ value: Bool) { speaker.setEnabled(value) }
 
     func setMicrophoneEnabled(_ value: Bool) { microphone.setEnabled(value) }
@@ -174,18 +177,10 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         guard let session = paired.first(where: { $0.id == id }) else { return }
         do {
             try session.change(setting)
-            if case .share(let kind, _) = setting {
-                (kind == .microphone ? microphone : speaker).update(peers: paired.map(\.peer))
-            }
             refreshDisplays()
             peerRemovalError = nil
         } catch {
-            let message = error.localizedDescription
-            peerRemovalError = switch setting {
-            case .name, .remoteDucking: L("Could not save device settings. %@", message)
-            case .share(.microphone, _): L("Could not save microphone access: %@", message)
-            case .share(.speaker, _): L("Could not save speaker access. %@", message)
-            }
+            peerRemovalError = L("Could not save device settings. %@", error.localizedDescription)
         }
     }
 
@@ -290,7 +285,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
             return PairedPeerDisplay(id: device.id, name: peer.name,
                 link: "\(peer.platform.displayName) · \(route)", space: activity,
                 ble: ble, lan: wifi, allowsCoordination: nearby || (enabled && direct && (receives || control.peerAccepts)),
-                sharedAudio: peer.sharedAudio, isMac: peer.platform == .mac, directAudioPort: peer.directAudioPort,
+                isMac: peer.platform == .mac, directAudioPort: peer.directAudioPort,
                 directControlPort: peer.directControlPort, remoteDucking: receives, direct: direct && !ble && !wifi)
         }
         if displays != pairedPeerDisplays { pairedPeerDisplays = displays }
@@ -671,6 +666,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         if let key = pendingBLE?.key, let evidence = verify(key, .initiator) {
             do {
                 let device = startPeer(try PairingStore.promotePending(key))
+                refreshAudio()
                 pendingBLE = nil
                 pairingStatus = L("Paired. Device added.")
                 proof = BLESession(device: device, evidence: evidence)
@@ -745,6 +741,16 @@ struct PairedPeerDisplay: Identifiable, Equatable {
         return recording
     }
 
+    private func refreshInputAfterPlayback() {
+        if !speaker.running { microphone.update(peers: paired.map(\.peer)) }
+    }
+
+    private func refreshAudio() {
+        let peers = paired.map(\.peer)
+        microphone.update(peers: peers)
+        speaker.update(peers: peers)
+    }
+
     @discardableResult private func startPeer(_ peer: PairedPeer, activation: DeviceSession.Activation = .active) -> DeviceSession {
         if let existing = sessions.first(where: { $0.peer.key == peer.key }) { return existing }
         let device = DeviceSession(peer, activation: activation)
@@ -770,6 +776,7 @@ struct PairedPeerDisplay: Identifiable, Equatable {
                     do {
                         device.activate(try PairingStore.promoteWiFi(peer.key))
                         configureDirect(device)
+                        refreshAudio()
                         pairingStatus = L("Paired. Device added.")
                     } catch { pairingStatus = L("Could not activate new pairing: %@", error.localizedDescription) }
                 }
@@ -908,6 +915,7 @@ extension BLEServer {
     private func configureDirect(_ device: DeviceSession) {
         guard device.peer.platform == .mac else { return }
         device.control = DirectCoordination(peer: { [unowned device] in device.peer },
+            sharesAudio: { [unowned self] in microphoneEnabled || speakerEnabled },
             enabled: { [unowned self] in enabled },
             request: { [unowned self, unowned device] in
                 device.directRequest(recording: recording, revision: nextRevision())

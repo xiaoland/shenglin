@@ -28,7 +28,7 @@ import Foundation
     func start<S: RemoteAudioStream>(_ make: @autoclosure () -> S, for id: UUID) throws -> S {
         if let owner {
             switch (type(of: owner.stream).kind, S.kind) {
-            case (.microphone, .microphone): throw audioFailure(L("Another device is using the built-in microphone"))
+            case (.microphone, .microphone): throw audioFailure(L("Another device is using the microphone"))
             case (.microphone, .speaker): throw audioFailure(L("Stop using the iPad as a remote microphone first"))
             case (.speaker, .microphone): throw audioFailure(L("Stop remote playback on the iPad first"))
             case (.speaker, .speaker): throw audioFailure(L("Another Mac is streaming audio"))

@@ -36,18 +36,20 @@ final class Probe {
     var errorMessage: String?, lastAction = "before"
     let peerLedger = Ledger()
     func updateOutputQuiet() {}
+    var refreshes = 0
+    func refreshSharing() { refreshes += 1 }
     func refreshDisplays() {}
 ''' + handler + '''}
 let p = Probe(), android = PeerSession("android"), pad = PeerSession("pad")
 p.sessions = [android.id: android, pad.id: pad]
 p.removePeer(android.id)
-assert(p.sessions.count == 2 && p.peerLedger.removed.isEmpty && p.lastAction == "before")
+assert(p.refreshes == 0 && p.sessions.count == 2 && p.peerLedger.removed.isEmpty && p.lastAction == "before")
 assert(!android.ble!.stopped && !android.lan!.stopped && !android.control!.stopped)
 PairingStore.fail = false
 pad.pending = true
 p.removePeer(pad.id)
 p.removePeer(android.id)
-assert(android.ble!.stopped && android.lan!.stopped && android.control!.stopped && p.sessions[android.id] == nil)
+assert(p.refreshes == 1 && android.ble!.stopped && android.lan!.stopped && android.control!.stopped && p.sessions[android.id] == nil)
 assert(!pad.ble!.stopped && !pad.lan!.stopped && p.sessions[pad.id] === pad)
 assert(p.peerLedger.removed == [android.id])
 print("Mac 取消配对存储失败、单设备撤销和待验证设备保护检查通过。")

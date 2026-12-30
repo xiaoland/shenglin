@@ -159,12 +159,9 @@ public enum PairingStore {
         case name(String)
         case remoteDucking(Bool)
         #if os(macOS)
-        case sharedInput(String?)
         case peripheral(UUID)
         case route(DeviceRoute)
         case address(DirectAudioAddress?)
-        #else
-        case share(PeerAudioKind, Bool)
         #endif
     }
 
@@ -179,9 +176,6 @@ public enum PairingStore {
             guard peer.platform == blePlatform else { throw PairingError.invalidMessage }
             peer.remoteDucking = enabled
         #if os(macOS)
-        case .sharedInput(let uid):
-            guard peer.platform == .windows else { throw PairingError.invalidMessage }
-            peer.sharedInputUID = uid
         case .peripheral(let id):
             peer.peripheralID = id
         case .route(let route):
@@ -190,12 +184,6 @@ public enum PairingStore {
         case .address(let address):
             guard peer.platform.providesAudio else { throw PairingError.invalidMessage }
             peer.audioAddress = address
-        #else
-        case .share(.microphone, let enabled):
-            peer.microphoneShared = enabled
-        case .share(.speaker, let enabled):
-            guard peer.platform == .mac else { throw PairingError.invalidMessage }
-            peer.speakerShared = enabled
         #endif
         }
         saved[index] = peer

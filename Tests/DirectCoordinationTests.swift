@@ -91,15 +91,14 @@ final class DirectCoordinationTests: XCTestCase {
     func testOldAudioGrantsNeverEnableRemoteDucking() throws {
         var peer = try PairedPeer(key: Data(repeating: 7, count: 32), name: "Mac", platform: .mac, localRole: .responder)
         peer.directAudioPort = 42470
-        peer.microphoneShared = true
         peer.audioAddress = try DirectAudioAddress(host: "127.0.0.1")
-        let stored = try JSONEncoder().encode(peer)
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(peer)) as? [String: Any])
+        legacy["microphoneShared"] = true
+        let stored = try JSONSerialization.data(withJSONObject: legacy)
         var peers = [try JSONDecoder().decode(PairedPeer.self, from: stored)]
         try PairedPeer.assignDevicePorts(&peers)
         let restored = peers[0]
         XCTAssertEqual(restored.directControlPort, 42469)
-        XCTAssertEqual(restored.microphoneShared, true)
-        XCTAssertNil(restored.speakerShared)
         XCTAssertNil(restored.audioAddress?.controlPort)
         XCTAssertNil(restored.remoteDucking)
         for invalid: UInt16 in [0, 42470, 42471] {
@@ -120,7 +119,6 @@ final class DirectCoordinationTests: XCTestCase {
         XCTAssertEqual(peers.map(\.directControlPort), [42469, 42468, nil, 42467])
         XCTAssertEqual(peers.map(\.directAudioPort), [42470, 42472, nil, 42474])
         XCTAssertEqual(peers.map(\.remoteDucking), [nil, true, nil, nil])
-        XCTAssertTrue(peers.allSatisfy { $0.microphoneShared != true && $0.speakerShared != true })
         peers.removeFirst()
         try PairedPeer.assignDevicePorts(&peers)
         XCTAssertEqual(peers.map(\.directControlPort), [42468, nil, 42467])
@@ -266,7 +264,8 @@ final class DirectCoordinationTests: XCTestCase {
         stranger.audioAddress = try DirectAudioAddress(host: "127.0.0.1", controlPort: mac.directControlPort)
         var learned: DeviceRoute?
         mac.directAudioPort = 42472
-        let receiver = DirectCoordination(peer: { mac }, enabled: { true },
+        var sharing = false
+        let receiver = DirectCoordination(peer: { mac }, sharesAudio: { sharing }, enabled: { true },
             request: { nil }, incoming: { XCTAssertNil($0) })
         let wrong = DirectCoordination(peer: { stranger }, routeChanged: { _ in XCTFail("Cached an unverified host") },
             enabled: { true }, request: { nil }, incoming: { XCTAssertNil($0) })
@@ -292,10 +291,10 @@ final class DirectCoordinationTests: XCTestCase {
         let route = try XCTUnwrap(learned)
         XCTAssertEqual(route.port, mac.directControlPort)
         XCTAssertNil(route.audioAddress)
-        mac.speakerShared = true
+        sharing = true
         try await eventually { learned?.audioPort != nil }
         XCTAssertEqual(learned?.audioAddress?.speakerPort, 42473)
-        mac.speakerShared = false
+        sharing = false
         try await eventually { learned?.audioPort == nil }
         XCTAssertEqual(learned, route)
         XCTAssertTrue(sender.status.connected && receiver.status.connected)

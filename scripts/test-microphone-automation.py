@@ -130,9 +130,9 @@ Path(sys.argv[3]).write_bytes(b'\\x00'*480)
 
 class AndroidUI(unittest.TestCase):
     def test_nonclickable_label_does_not_hide_clickable_switch(self):
-        xml = '''<hierarchy><node text="共享内置麦克风" clickable="false"/>
+        xml = '''<hierarchy><node text="共享麦克风" clickable="false"/>
 <node clickable="true" package="local.shenglin" bounds="[20,20][40,40]">
-<node content-desc="共享内置麦克风" clickable="false"/></node></hierarchy>'''
+<node content-desc="共享麦克风" clickable="false"/></node></hierarchy>'''
         with tempfile.TemporaryDirectory() as folder:
             run = argparse.Namespace(output=Path(folder))
             device = Android(run, 'test-device')
@@ -150,7 +150,7 @@ class IPadRecovery(unittest.TestCase):
         args = launch.call_args.args
         self.assertLess(args.index('--device'), args.index('com.apple.Preferences'))
 
-    def test_ui_failure_stops_temporary_sharing_and_still_fails(self):
+    def test_ui_failure_stops_app_and_reports_persistent_setting_failure(self):
         run = argparse.Namespace(args=argparse.Namespace(lock=False), result={}, output=Path('/unused'))
         device = IPad(run, 'device', 'team')
         device.original_sharing = False

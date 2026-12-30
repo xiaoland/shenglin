@@ -57,13 +57,20 @@ private struct MainView: View {
                 }
 
                 Section {
-                    DeviceSwitch(L("Share Built-in Microphone"), value: Binding(get: { server.microphoneEnabled }, set: server.setMicrophoneEnabled))
+                    DeviceSwitch(L("Share microphone"), value: Binding(get: { server.microphoneEnabled }, set: server.setMicrophoneEnabled))
+                    if server.microphoneInputs.count > 1 || server.microphoneSource != MicrophoneCapture.builtInID {
+                        Picker(L("Input source"), selection: Binding(get: { server.microphoneSource }, set: server.selectMicrophone)) {
+                            if !server.microphoneInputs.contains(where: { $0.id == server.microphoneSource }) {
+                                Text(L("Source disconnected")).tag(server.microphoneSource)
+                            }
+                            ForEach(server.microphoneInputs, id: \.id) { input in Text(input.name).tag(input.id) }
+                        }
+                    }
                     Text(server.microphoneStatus.description).foregroundStyle(.secondary)
-                }
-
-                Section {
                     DeviceSwitch(L("Use as Remote Speaker"), value: Binding(get: { server.speakerEnabled }, set: server.setSpeakerEnabled))
                     Text(server.speakerStatus.description).foregroundStyle(.secondary)
+                } footer: {
+                    Text(L("All current and future paired devices can use shared audio on any reachable network."))
                 }
 
                 Section {
@@ -95,17 +102,6 @@ private struct MainView: View {
                             LabeledContent(L("Connection"), value: peer.link)
                             LabeledContent(L("Automatic volume reduction"), value: server.enabled ? peer.space : L("Paused"))
                             if peer.isMac {
-                                DeviceSwitch(L("Let this Mac lower volume here remotely"), value: Binding(
-                                    get: { peer.remoteDucking },
-                                    set: { server.change(.remoteDucking($0), for: peer.id) }))
-                            }
-                            DeviceSwitch(L("Allow microphone access"), value: Binding(
-                                get: { peer.sharedAudio.contains(.microphone) }, set: { server.change(.share(.microphone, $0), for: peer.id) }))
-                            if peer.isMac {
-                                DeviceSwitch(L("Allow audio playback"), value: Binding(
-                                    get: { peer.sharedAudio.contains(.speaker) }, set: { server.change(.share(.speaker, $0), for: peer.id) }))
-                                Text(L("Microphone and speaker permissions apply on all reachable networks."))
-                                    .font(.footnote).foregroundStyle(.secondary)
                                 if let port = peer.directControlPort {
                                     DisclosureGroup(L("Manual connection details")) {
                                         LabeledContent(L("Device port"), value: String(port))
@@ -206,9 +202,17 @@ private struct SettingsView: View {
                         }
                     }
                 } header: {
-                    Text(L("Nearby devices"))
-                } footer: {
-                    Text(L("Only verified local connections count. Set remote access separately for each device."))
+                    Text(L("Auto Coordination"))
+                }
+                let macs = server.pairedPeerDisplays.filter(\.isMac)
+                if !macs.isEmpty {
+                    Section(L("Also lower volume when these devices record remotely")) {
+                        ForEach(macs) { peer in
+                            DeviceSwitch(peer.name, value: Binding(get: { peer.remoteDucking },
+                                set: { server.change(.remoteDucking($0), for: peer.id) }))
+                        }
+                        if let error = server.peerRemovalError { Text(error).foregroundStyle(.red) }
+                    }
                 }
                 Section {
                     NavigationLink(L("Activity Details")) { DiagnosticsView(server: server) }
@@ -316,7 +320,7 @@ private struct DiagnosticsView: View {
             Section(L("Last volume adjustment")) { Text(server.lastAction) }
             Section(L("Current media volume")) { SystemVolumeView().frame(height: 44) }
             Section {
-                Text(L("Audio is captured only when sharing is on and an authorized device uses the microphone."))
+                Text(L("Audio is captured only when sharing is on and a paired device uses the microphone."))
             }
         }
         .navigationTitle(L("Activity Details"))

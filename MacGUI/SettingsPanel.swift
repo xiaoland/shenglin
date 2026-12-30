@@ -161,8 +161,14 @@ struct SettingsPanel: View {
                 Text(L("This rule requires Bluetooth, which is unavailable between Macs.")).foregroundStyle(.orange)
             }
         } header: { Text(L("Nearby devices")) }
-        footer: {
-            note(L("Only verified local connections count. Allow remote control for individual iPads in the main window."))
+        let pads = model.peerDisplays.filter { !$0.pending && $0.platform == .ipad }
+        if !pads.isEmpty {
+            Section {
+                ForEach(pads) { peer in
+                    SwitchRow(peer.name, isOn: Binding(get: { peer.acceptsRemote },
+                        set: { model.setRemoteDucking($0, for: peer.id) }))
+                }
+            } header: { Text(L("Also lower volume when these devices record remotely")) }
         }
         Section {
             VolumeTargetControl(title: L("When another device records"), value: $model.macTarget,
@@ -210,6 +216,25 @@ struct SettingsPanel: View {
     }
 
     @ViewBuilder private var audio: some View {
+        Section {
+            SwitchRow(L("Share this Mac’s microphone"), isOn: Binding(
+                get: { model.microphoneSharing },
+                set: { model.shareInput(model.sharedInputUID, enabled: $0) }))
+                .disabled(!model.microphoneSharing && model.sharedInputUID == nil)
+            Picker(L("Input source"), selection: Binding(
+                get: { model.sharedInputUID ?? "" },
+                set: { model.shareInput($0, enabled: model.microphoneSharing) }
+            )) {
+                if model.sharedInputUID == nil { Text(L("Choose a microphone")).tag("") }
+                if let uid = model.sharedInputUID, model.physicalInputNames[uid] == nil {
+                    Text(L("Microphone unavailable or access denied")).tag(uid)
+                }
+                ForEach(model.physicalInputNames.keys.sorted(), id: \.self) { uid in
+                    Text(model.physicalInputNames[uid] ?? uid).tag(uid)
+                }
+            }
+        } footer: { note(L("Share this microphone with all paired Windows devices, including future pairings.")) }
+
         Section {
             if model.virtualMicrophoneAvailable {
                 ForEach(model.sources.filter { $0.microphone != nil }) { source in

@@ -46,10 +46,7 @@ public struct PairedPeer: Codable, Sendable {
     public let localRole: PeerRole
     public var peripheralID: UUID?
     public let transport: PeerTransport?
-    public var sharedInputUID: String?
-    public var microphoneShared: Bool?
-    public var speakerShared: Bool?
-    /// On the sharing device, a stable port pair for this Mac. Each listener follows its own feature grant.
+    /// On the sharing device, a stable port pair for this Mac. Listeners follow the local sharing switches.
     public var directAudioPort: UInt16?
     /// A stable listening port assigned to each confirmed Mac on the iPad.
     public var directControlPort: UInt16?
@@ -58,14 +55,6 @@ public struct PairedPeer: Codable, Sendable {
     public var audioAddress: DirectAudioAddress?
     /// Learned only after a paired iPad answered the encrypted control channel.
     public var discoveredRoute: DeviceRoute?
-    // Decode legacy optional grants only at the relationship boundary.
-    var sharedAudio: Set<AudioKind> {
-        var granted = Set<AudioKind>()
-        if microphoneShared == true { granted.insert(.microphone) }
-        if platform == .mac && speakerShared == true { granted.insert(.speaker) }
-        return granted
-    }
-
     public var effectiveAudioAddress: DirectAudioAddress? {
         audioAddress ?? discoveredRoute?.audioAddress
     }

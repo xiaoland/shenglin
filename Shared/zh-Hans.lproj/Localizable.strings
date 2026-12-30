@@ -52,16 +52,12 @@
 "Allow Shenglin to run in the background in System Settings" = "请在系统设置中允许声邻在后台运行";
 "Allow Shenglin to use Bluetooth in Settings" = "请在系统设置中允许声邻使用蓝牙";
 "Allow Shenglin to use the microphone in the system prompt" = "请在系统弹窗中允许声邻使用麦克风";
-"Allow audio playback" = "允许投放音频";
-"Allow microphone access for the receiving device" = "请为接收设备开启麦克风授权";
 "Allow microphone access in Settings" = "麦克风权限未授予，请在系统设置中允许";
-"Allow microphone access" = "允许使用内置麦克风";
 "Allow the Shenglin microphone service in System Settings" = "请在系统设置中允许声邻后台麦克风服务";
 "Also lower background volume when recording locally" = "本机录音时也降低背景音量";
 "Also send the shortcut to the active app" = "让前台应用也响应同一快捷键";
 "Another Mac is streaming audio" = "另一台 Mac 正在投放";
 "Another dedicated microphone already uses this shortcut." = "该组合已分配给另一台专用麦克风。";
-"Another device is using the built-in microphone" = "内置麦克风正供另一接收设备使用";
 "App Exceptions" = "应用例外";
 "App is quitting" = "应用正在退出";
 "App playback interrupted. Native app volume restored for this session." = "应用重放中断，已解除本轮原生衰减";
@@ -80,8 +76,6 @@
 "Audio conversion failed" = "音频转换失败";
 "Audio disconnected" = "音频未连接";
 "Audio history status unavailable" = "暂时无法读取音频取证状态";
-"Audio input changed. Turn sharing back on." = "输入路由已变化，请重新开启共享";
-"Audio is captured only when sharing is on and an authorized device uses the microphone." = "麦克风仅在开启共享、授权接收设备并被实际使用时采集。";
 "Audio is restricted to LAN connections" = "音频仅允许局域网连接";
 "Audio receive timed out" = "音频接收超时";
 "Audio send timed out" = "音频发送超时";
@@ -118,7 +112,6 @@
 "Build Rust core for iOS" = "构建 Rust iOS 核心";
 "Build and sign iPad app" = "构建并签名 iPad App";
 "Building, signing and installing on iPad…" = "正在构建、签名并安装到 iPad，请稍候…";
-"Built-in microphone unavailable" = "内置麦克风不可用";
 "Built-in microphone" = "内置麦克风";
 "Cancel" = "取消";
 "Cannot change the diagnostics folder while microphone use is unknown." = "无法确认麦克风是否正在使用，暂不能更换取证目录。";
@@ -219,14 +212,11 @@
 "Could not save device name: %@" = "无法保存设备名称：%@";
 "Could not save device settings. %@" = "无法保存设备设置。%@";
 "Could not save exclusions: %@" = "无法保存排除设置：%@";
-"Could not save microphone access: %@" = "麦克风授权保存失败：%@";
 "Could not save new pairing: %@" = "无法保存新配对：%@";
 "Could not save remote coordination. %@" = "无法保存异地协同设置。%@";
-"Could not save speaker access. %@" = "扬声器授权保存失败。%@";
 "Could not save verified device: %@" = "无法保存已验证设备：%@";
 "Could not select physical microphone" = "无法选择物理麦克风";
 "Could not select the app: %@" = "无法选择应用：%@";
-"Could not select the built-in microphone" = "无法选择内置麦克风";
 "Could not send local control message" = "发送本机控制消息失败";
 "Could not send pairing message" = "配对消息无法发送";
 "Could not set local control timeout" = "无法设置本机控制超时";
@@ -320,7 +310,6 @@
 "Find Devices and Enter Code" = "查找设备并输入验证码";
 "Follow System" = "跟随系统";
 "General" = "通用";
-"Grant this Mac access in Device Details" = "请在设备详情中授权 Mac";
 "Hide Others" = "隐藏其他应用";
 "History: %@ min %@ s · Dropped blocks: %@ at source, %@ at driver · Write errors: %@" = "取证回看 %@分%@秒 · 上游丢块 %@ · 驱动丢块 %@ · 写盘错误 %@";
 "IP address or hostname" = "IP 或域名";
@@ -386,8 +375,6 @@
 "Language" = "语言";
 "Last volume adjustment" = "最近一次音量操作";
 "Last volume change" = "上次音量操作";
-"Let this Mac lower volume here remotely" = "允许这台 Mac 在异地调低本机音量";
-"Let this iPad lower volume remotely" = "iPad 在异地录音时，调低本机背景音量";
 "List Authorized Microphones" = "读取已授权麦克风";
 "List paired devices" = "列出已配对设备";
 "Listening stopped" = "已停止监听";
@@ -409,7 +396,6 @@
 "Media volume control is incompatible with this system" = "当前系统的媒体音量接口不兼容";
 "Media volume when another device records" = "其他设备录音时的媒体音量";
 "Menu bar app is not running or local control is unavailable" = "菜单栏 App 未运行或本机控制入口不可用";
-"Microphone and speaker permissions apply on all reachable networks." = "麦克风和扬声器授权适用于所有可达网络。";
 "Microphone operation failed: %@" = "麦克风操作失败：%@";
 "Microphone port" = "麦克风端口";
 "Microphone unavailable or access denied" = "麦克风不存在或未授权";
@@ -455,8 +441,6 @@
 "Not installed" = "尚未安装";
 "Not recording on this device" = "本机未录音";
 "Not set" = "未设置";
-"Only verified local connections count. Allow remote control for individual iPads in the main window." = "跨网直连不计入附近条件。可在主窗口为每台 iPad 单独允许异地协同。";
-"Only verified local connections count. Set remote access separately for each device." = "只计入已认证的本地连接。异地协同可在设备列表里单独设置。";
 "Open Shenglin at login" = "登录时启动声邻";
 "Open Shenglin on iPad" = "在 iPad 上打开声邻";
 "Original (1×)" = "原始（1 倍）";
@@ -522,7 +506,6 @@
 "Reconnecting" = "短暂断连";
 "Reconnection grace period" = "短断连宽限";
 "Recording and calling apps keep their volume. Each background app keeps the percentage shown." = "录音和通话应用保持原音量，其他应用按各自的音量比例降低。";
-"Recording interrupted. Turn sharing back on." = "录音已被系统中断，请重新开启共享";
 "Recording on this device" = "本机正在录音";
 "Recording or calling on this Mac" = "本机正在录音或通话";
 "Recording status unavailable" = "录音状态不可用";
@@ -574,12 +557,10 @@
 "Settings categories" = "设置分类";
 "Settings" = "设置";
 "Settings…" = "设置…";
-"Share Built-in Microphone" = "共享内置麦克风";
 "Shared microphone" = "共享麦克风";
 "Shared mode is on. macOS sends all key presses. Shenglin handles configured shortcuts only and does not record other keys." = "共享模式运行中：macOS 会交付所有按键按下事件；声邻只处理已配置组合，不记录其他按键。";
 "Shared mode selected. Listening starts after you set a shortcut." = "共享模式已选定；录入快捷键后才开始监听。";
 "Shared shortcuts are off. Check access again." = "共享快捷键尚未启用，请重新检查授权。";
-"Sharing built-in microphone" = "正在共享内置麦克风";
 "Sharing off" = "共享已关闭";
 "Sharing stopped" = "共享已停止";
 "Shenglin App Volume (temporary)" = "声邻应用调音（临时）";
@@ -681,7 +662,7 @@
 "Update the Shenglin driver" = "请更新声邻驱动";
 "Updated device name for %@" = "%@ 设备名称已更新";
 "Usage unknown" = "使用状态未知";
-"Usage: microphone peers|inputs|share <peer ID> <input ID>|unshare <peer ID>|mounts|sources <peer ID>|mount <peer ID> <input ID>|unmount <selector>|gain <selector> <1|2|4|8>" = "用法：microphone peers|inputs|share <peer ID> <input ID>|unshare <peer ID>|mounts|sources <peer ID>|mount <peer ID> <输入 ID>|unmount <selector>|gain <selector> <1|2|4|8>";
+"Usage: microphone peers|inputs|share <input ID>|unshare|mounts|sources <peer ID>|mount <peer ID> <input ID>|unmount <selector>|gain <selector> <1|2|4|8>" = "用法：microphone peers|inputs|share <input ID>|unshare|mounts|sources <peer ID>|mount <peer ID> <输入 ID>|unmount <selector>|gain <selector> <1|2|4|8>";
 "Usage: shenglin control status | driver install | pair start|choose <UUID>|code|cancel | enabled on|off | exclude|mute|microphone add|remove <ID> | target <device ID> <0...0.5>" = "用法：shenglin control status | driver install | pair start|choose <UUID>|code|cancel | enabled on|off | exclude|mute|microphone add|remove <标识> | target <设备 ID> <0...0.5>";
 "Usage: shenglin control status|pair|enabled|exclude|mute|target ... | sources | exclude|mute ..." = "用法：shenglin control status|pair|enabled|exclude|mute|target ... | sources | exclude|mute ...";
 "Usage: shenglin exclude list|add|remove [ID]" = "用法：shenglin exclude list|add|remove [标识]";
@@ -718,7 +699,6 @@
 "Waiting for the login item status" = "正在等待系统返回登录项状态";
 "Waiting to connect" = "等待连接";
 "When another device records" = "其他设备录音时";
-"When the iPad records, lower background volume here. To lower iPad volume when this Mac records, allow this Mac on the iPad." = "要在 Mac 录音时调低 iPad 音量，请在 iPad 上授权这台 Mac。";
 "When this Mac records" = "本机录音时";
 "Wi-Fi on both devices" = "双方均使用 Wi-Fi";
 "You can try the code up to three times" = "验证码最多可尝试 3 次";
@@ -731,3 +711,14 @@
 "iPad rejected the pairing step. Start again." = "iPad 拒绝了配对步骤，请重新开始";
 "● capturing input, × excluded. Use shenglin exclude add <bundle:ID or path:absolute-path>." = "● 正在采集输入；× 已排除。使用 shenglin exclude add <bundle:标识或path:绝对路径>。";
 "Share this Mac’s microphone" = "共享这台 Mac 的麦克风";
+"Share microphone" = "共享麦克风";
+"Choose a microphone" = "选择麦克风";
+"Input source" = "输入来源";
+"Also lower volume when these devices record remotely" = "这些设备在异地录音时也调低本机音量";
+"Sharing microphone" = "正在共享麦克风";
+"Could not select the microphone" = "无法选择麦克风";
+"Audio interrupted. Waiting to resume." = "音频已中断，等待恢复";
+"All current and future paired devices can use shared audio on any reachable network." = "当前和以后配对的设备都能通过附近或跨网连接使用已开启的共享功能。";
+"Another device is using the microphone" = "麦克风正供另一台设备使用";
+"Audio is captured only when sharing is on and a paired device uses the microphone." = "仅在开启共享且已配对设备使用麦克风时采集音频。";
+"Share this microphone with all paired Windows devices, including future pairings." = "当前和以后配对的 Windows 设备都能使用这支麦克风。";

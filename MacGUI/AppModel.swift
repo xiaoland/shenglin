@@ -42,7 +42,6 @@ struct PeerDisplay: Identifiable, Equatable {
     }
     var control: DirectStatus = .unconfigured
     var acceptsRemote = false
-    var sharedInputUID: String?
     var direct: Bool { control.connected }
 
     var route: String {
@@ -80,7 +79,7 @@ struct PeerDisplay: Identifiable, Equatable {
         return PeerDisplay(id: id, name: peer.name, platform: peer.platform, kind: kind,
                            bluetooth: bluetooth.isReady, lan: lan?.verified == true,
                            spaceAllowed: allowed, pending: pending, control: control?.status ?? .unconfigured,
-                           acceptsRemote: peer.remoteDucking == true, sharedInputUID: peer.sharedInputUID)
+                           acceptsRemote: peer.remoteDucking == true)
     }
 
     func publish() {
@@ -228,29 +227,35 @@ struct PeerDisplay: Identifiable, Equatable {
 
     private let sharing = MicrophoneSharing()
 
-    private func setSharedInput(_ uid: String?, peer: PairedPeer) throws {
-        if let uid, !PhysicalInputSource.available().contains(where: { $0.id == uid }) {
-            throw MicrophoneProtocol.failure(L("Microphone unavailable or access denied"))
-        }
-        if let session = sessions[sourceID(for: peer.key)] {
-            try session.change(.sharedInput(uid))
-            refreshDisplays()
-        } else {
-            try PairingStore.change(.sharedInput(uid), for: peer.key)
-        }
-        sharing.refresh()
+    @Published private(set) var sharedInputUID = MacPreferences.defaults.string(forKey: "sharedInputUID")
+    @Published private(set) var microphoneSharing = MacPreferences.defaults.bool(forKey: "shareAudioInput")
+
+    func shareInput(_ uid: String?, enabled: Bool) {
+        do { try setSharedInput(uid, enabled: enabled) }
+        catch { errorMessage = error.localizedDescription }
     }
 
-    func shareInput(_ uid: String?, with id: String) {
-        guard let session = sessions[id], !session.pending else { return }
-        do { try setSharedInput(uid, peer: session.peer) }
-        catch { errorMessage = error.localizedDescription }
+    private func setSharedInput(_ uid: String?, enabled: Bool) throws {
+        if enabled || uid != sharedInputUID {
+            guard let uid, PhysicalInputSource.available().contains(where: { $0.id == uid }) else {
+                throw MicrophoneProtocol.failure(L("Microphone unavailable or access denied"))
+            }
+        }
+        sharedInputUID = uid
+        preferences.set(uid, forKey: "sharedInputUID")
+        microphoneSharing = enabled
+        preferences.set(enabled, forKey: "shareAudioInput")
+        refreshSharing()
+    }
+
+    private func refreshSharing() {
+        sharing.refresh(input: microphoneSharing ? sharedInputUID : nil)
     }
 
     func start() {
         guard !started, runLock != nil else { return }
         started = true
-        sharing.refresh()
+        refreshSharing()
         recordConnection("startup")
         updateLoginItem()
         checkMicrophoneService(registerIfNeeded: true)
@@ -399,7 +404,7 @@ struct PeerDisplay: Identifiable, Equatable {
         guard let session = sessions[id], !session.pending else { return }
         do { try PairingStore.removePeer(session.peer.key) }
         catch { errorMessage = L("Could not unpair: %@", error.localizedDescription); return }
-        sharing.refresh()
+        refreshSharing()
         detach(session)
         lastAction = L("Unpaired")
     }
@@ -448,6 +453,7 @@ struct PeerDisplay: Identifiable, Equatable {
 
     private func activate(_ session: PeerSession, _ saved: PairedPeer) {
         session.activate(saved)
+        refreshSharing()
         if session.ble == nil { startBluetooth(session) }
         configureDirect(session)
     }
@@ -1178,16 +1184,13 @@ struct PeerDisplay: Identifiable, Equatable {
             case .inputs:
                 return .init(microphones: MicrophoneSharing.inputs())
             case .share, .unshare:
-                let peer = try MicrophoneStore.peer(request.value ?? "")
-                let uid = request.command == .share ? request.sourceID : nil
-                if request.command == .share && uid == nil {
-                    throw MicrophoneProtocol.failure(L("Microphone unavailable or access denied"))
-                }
-                try setSharedInput(uid, peer: peer)
+                guard request.value == nil else { throw PairingError.invalidMessage }
+                let enable = request.command == .share
+                try setSharedInput(enable ? request.sourceID : sharedInputUID, enabled: enable)
                 return .init()
             case .peers:
                 return .init(microphonePeers: try PairingStore.audioPeers().map {
-                    ControlMicrophonePeer(id: MicrophoneProtocol.peerID($0), name: $0.name, platform: $0.platform, sharedInputUID: $0.sharedInputUID)
+                    ControlMicrophonePeer(id: MicrophoneProtocol.peerID($0), name: $0.name, platform: $0.platform, sharedInputUID: $0.platform == .windows && microphoneSharing ? sharedInputUID : nil)
                 })
             case .mounts:
                 return .init(mounts: try MicrophoneStore.load().devices.filter { $0.remoteSource != nil })

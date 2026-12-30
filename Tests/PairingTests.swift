@@ -3,21 +3,12 @@ import Foundation
 import XCTest
 
 final class PairingTests: XCTestCase {
-    func testAudioCapabilitiesAreIndependentOfConnectivityAndGrantStorage() throws {
-        for platform in [PeerPlatform.ipad, .android, .windows, .mac] {
-            var peer = try PairedPeer(key: Data(repeating: 7, count: 32), name: "peer", platform: platform, localRole: .responder)
-            XCTAssertEqual(platform.providesAudio, platform != .mac)
-            peer.remoteDucking = true
-            peer.directAudioPort = 42470
-            XCTAssertTrue(peer.sharedAudio.isEmpty)
-            peer.microphoneShared = true
-            peer.speakerShared = true
-            XCTAssertTrue(peer.sharedAudio.contains(.microphone))
-            XCTAssertEqual(peer.sharedAudio.contains(.speaker), platform == .mac)
-            peer.microphoneShared = false
-            XCTAssertEqual(peer.sharedAudio, platform == .mac ? [.speaker] : [])
-            XCTAssertEqual(peer.remoteDucking, true)
-        }
+    func testLegacyAudioAccessDoesNotBecomeGlobalSharing() throws {
+        let old = Data(#"{"key":"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=","name":"Mac","platform":"mac","localRole":"responder","microphoneShared":true,"speakerShared":true,"sharedInputUID":"usb","remoteDucking":true}"#.utf8)
+        let peer = try JSONDecoder().decode(PairedPeer.self, from: old)
+        XCTAssertEqual(peer.remoteDucking, true)
+        let saved = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(peer)) as? [String: Any])
+        for key in ["microphoneShared", "speakerShared", "sharedInputUID"] { XCTAssertNil(saved[key]) }
     }
 
     func testPairingFrameAndHandshakeErrorsUsePairingMessages() {
@@ -52,22 +43,14 @@ final class PairingTests: XCTestCase {
         XCTAssertFalse(modified.valid(key: key))
     }
 
-    func testAudioGrantsDefaultToDeniedAndPersistIndependently() throws {
+    func testAudioAddressPersistsIndependently() throws {
         let oldRecord = Data(#"{"key":"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=","name":"iPad","platform":"ipad","localRole":"responder"}"#.utf8)
         var peer = try JSONDecoder().decode(PairedPeer.self, from: oldRecord)
-        XCTAssertNil(peer.microphoneShared)
-        XCTAssertEqual(peer.sharedAudio, [])
-        XCTAssertNil(peer.speakerShared)
         XCTAssertNil(peer.audioAddress)
         XCTAssertNil(peer.directAudioPort)
         peer.audioAddress = try DirectAudioAddress(host: "mic.example.net", microphonePort: 50000, speakerPort: 50001)
-        peer.microphoneShared = true
-        peer.speakerShared = false
         let restored = try JSONDecoder().decode(PairedPeer.self, from: JSONEncoder().encode(peer))
         XCTAssertEqual(restored.audioAddress, peer.audioAddress)
-        XCTAssertEqual(restored.microphoneShared, true)
-        XCTAssertEqual(restored.sharedAudio, [.microphone])
-        XCTAssertEqual(restored.speakerShared, false)
         XCTAssertEqual(restored.key, peer.key)
     }
 

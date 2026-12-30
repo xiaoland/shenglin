@@ -3,7 +3,7 @@ import Foundation
 import Network
 import UIKit
 
-/// The two services share connection handling but never share grants, listeners or clients.
+/// The two services share connection handling but have independent settings, listeners and clients.
 @MainActor final class AudioSharing {
     private let session: RemoteAudioSession
     private let kind: PeerAudioKind
@@ -16,6 +16,11 @@ import UIKit
     private var activeID: UUID? { session.client(for: kind) }
     private var notifications = [NSObjectProtocol]()
     private var permissionRequest = 0
+    private var preference: String { kind == .microphone ? "shareAudioInput" : "receiveAudio" }
+    private(set) var sourceID = UserDefaults.standard.string(forKey: "sharedInputUID") ?? MicrophoneCapture.builtInID
+    private(set) var inputs = [PeerMicrophone]()
+    private var permitted: Bool { kind == .speaker || AVAudioApplication.shared.recordPermission == .granted }
+    private var interrupted = false
     private var handoff: UIBackgroundTaskIdentifier = .invalid
 
     private(set) var enabled = false
@@ -31,6 +36,7 @@ import UIKit
         self.kind = kind
         listeners = AudioListeners(kind)
         status = kind == .microphone ? LocalizedStatus("Sharing off") : LocalizedStatus("Reception off")
+        enabled = UserDefaults.standard.bool(forKey: preference)
         if kind == .speaker {
             SpeakerInvitations.shared.onInvitation = { [weak self] in
                 self?.beginHandoff()
@@ -68,73 +74,101 @@ import UIKit
     private func handle(_ note: Notification) {
         switch note.name {
         case UIApplication.didBecomeActiveNotification:
+            interrupted = false
             endHandoff()
             reconcile()
         case UIApplication.didEnterBackgroundNotification:
             if kind == .speaker { beginHandoff() } else { reconcile() }
         case AVAudioSession.routeChangeNotification:
-            guard let capture = session.stream(MicrophoneCapture.self), !capture.routeMatches else { return }
-            disable(LocalizedStatus("Audio input changed. Turn sharing back on."))
+            if let capture = session.stream(MicrophoneCapture.self), !capture.routeMatches { stopStream() }
+            reconcile()
         default:
-            if kind == .microphone {
-                disable(LocalizedStatus("Recording interrupted. Turn sharing back on."))
-            } else if let player = session.stream(SpeakerPlayback.self) {
-                if note.name == .AVAudioEngineConfigurationChange, (note.object as? AVAudioEngine) !== player.engine { return }
-                stopStream()
-                reconcile(message: LocalizedStatus("Playback interrupted. Start playback again from your Mac."))
+            if note.name == AVAudioSession.interruptionNotification {
+                interrupted = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) == AVAudioSession.InterruptionType.began.rawValue
+            } else {
+                if note.name == .AVAudioEngineConfigurationChange {
+                    guard let player = session.stream(SpeakerPlayback.self), (note.object as? AVAudioEngine) === player.engine else { return }
+                }
+                interrupted = false
             }
+            let wasPlaying = kind == .speaker && running
+            if interrupted || note.name != AVAudioSession.interruptionNotification { stopStream() }
+            reconcile(message: wasPlaying ? LocalizedStatus("Playback interrupted. Start playback again from your Mac.") : nil)
         }
+    }
+
+    func selectInput(_ id: String) {
+        guard kind == .microphone, sourceID != id, inputs.contains(where: { $0.id == id }) else { return }
+        stopStream()
+        sourceID = id
+        UserDefaults.standard.set(id, forKey: "sharedInputUID")
+        reconcile()
     }
 
     func setEnabled(_ value: Bool) {
         permissionRequest += 1
-        guard value, kind == .microphone else { enabled = value; reconcile(); return }
+        guard value, !permitted else { saveEnabled(value); return }
         let request = permissionRequest
         AVAudioApplication.requestRecordPermission { [weak self] granted in
             Task { @MainActor in
                 guard let self, self.permissionRequest == request else { return }
-                self.enabled = granted
-                self.reconcile(message: granted ? nil : LocalizedStatus("Allow microphone access in Settings"))
+                if granted { self.saveEnabled(true) }
+                else { self.reconcile(message: LocalizedStatus("Allow microphone access in Settings")) }
             }
         }
     }
 
-    private func disable(_ message: LocalizedStatus) {
-        permissionRequest += 1
-        enabled = false
-        reconcile(message: message)
+    private func saveEnabled(_ value: Bool) {
+        enabled = value
+        if value { interrupted = false }
+        UserDefaults.standard.set(value, forKey: preference)
+        reconcile()
     }
 
     func update(peers: [PairedPeer]) {
-        let allowed = peers.filter { $0.sharedAudio.contains(kind) }
+        let allowed = peers.filter { kind == .microphone || $0.platform == .mac }
         self.peers = Dictionary(uniqueKeysWithValues: allowed.map { (MicrophoneProtocol.peerID($0), $0) })
         reconcile()
     }
 
     private func reconcile(message: LocalizedStatus? = nil) {
-        let available = kind == .speaker || UIApplication.shared.applicationState == .active
+        let foreground = UIApplication.shared.applicationState == .active
+        if kind == .microphone && !interrupted && foreground && session.client(for: .speaker) == nil {
+            let audio = AVAudioSession.sharedInstance()
+            // Enumerating input routes requires an input-capable category, not live capture.
+            if audio.category != .playAndRecord {
+                try? audio.setCategory(.playAndRecord, mode: .default, options: [.mixWithOthers])
+            }
+            inputs = MicrophoneCapture.inputs()
+        }
+        let missing = kind == .microphone && !inputs.contains(where: { $0.id == sourceID })
+        let available = !interrupted && permitted && (kind == .speaker || (foreground && !missing))
         if kind == .speaker {
             SpeakerInvitations.shared.retainOnly(enabled ? Set(peers.keys) : [])
             if !enabled || peers.isEmpty || session.stream(SpeakerPlayback.self)?.hasPlayedAudio == true { endHandoff() }
         }
-        for (id, client) in clients where !enabled || !client.binding.allowed(by: peers) || (!available && id != activeID) {
+        for (id, client) in clients where !enabled || !permitted || !client.binding.allowed(by: peers) || (!available && id != activeID) {
             if id == activeID { stopStream() }
             else { clients.removeValue(forKey: id)?.wire.cancel() }
         }
         if let message { status = message }
+        else if !enabled { status = kind == .microphone ? LocalizedStatus("Sharing off") : LocalizedStatus("Reception off") }
+        else if !permitted { status = LocalizedStatus("Allow microphone access in Settings") }
+        else if interrupted { status = LocalizedStatus("Audio interrupted. Waiting to resume.") }
         else if kind == .microphone {
-            status = !enabled ? LocalizedStatus("Sharing off") : running ? LocalizedStatus("Sharing built-in microphone") :
-                !available ? LocalizedStatus("Return to the iPad to use it again") : peers.isEmpty ? LocalizedStatus("Allow microphone access for the receiving device") : LocalizedStatus("Waiting for a device to use the microphone")
+            if running { status = LocalizedStatus("Sharing microphone") }
+            else if !foreground { status = LocalizedStatus("Return to the iPad to use it again") }
+            else if missing { status = LocalizedStatus("Source disconnected") }
+            else { status = peers.isEmpty ? LocalizedStatus("No devices added") : LocalizedStatus("Waiting for a device to use the microphone") }
         } else if let activeID, let peerID = clients[activeID]?.binding.peerID, let name = peers[peerID]?.name {
             status = session.stream(SpeakerPlayback.self)?.hasPlayedAudio == true ? LocalizedStatus("Playing audio from %@", name) :
                 LocalizedStatus("Connected to %@. Waiting for audio.", name)
         } else {
-            status = !enabled ? LocalizedStatus("Reception off") : peers.isEmpty ? LocalizedStatus("Grant this Mac access in Device Details") :
-                LocalizedStatus("Waiting for audio from a Mac")
+            status = peers.isEmpty ? LocalizedStatus("No devices added") : LocalizedStatus("Waiting for audio from a Mac")
         }
         changed()
         listeners.update(enabled && available ? peers : [:], accept: { [weak self] connection, peer, binding in
-            guard let self, self.clients.count < 8 else { connection.cancel(); return }
+            guard let self, self.enabled, self.permitted, !self.interrupted, binding.allowed(by: self.peers), self.clients.count < 8 else { connection.cancel(); return }
             self.accept(connection, peer: peer, binding: binding)
         }, failure: { [weak self] error in
             guard let self, !self.running else { return }
@@ -180,12 +214,16 @@ import UIKit
                     if kind == .speaker { reply["volume"] = DispatchQueue.main.sync { self?.level != nil } }
                     try wire.respond(reply)
                 case .list:
-                    let source = PeerMicrophone(id: "ipad.builtin", name: L("Built-in microphone"), sampleRate: 48000, channels: 1)
-                    try wire.respond(["sources": [source]])
+                    let sources = DispatchQueue.main.sync {
+                        guard let self, self.clients[id] != nil else { return [PeerMicrophone]() }
+                        return self.inputs.filter { $0.id == self.sourceID }
+                    }
+                    try wire.respond(["sources": sources])
                 case .stream(let source):
-                    guard source == "ipad.builtin" else { throw audioFailure(L("Microphone unavailable or access denied")) }
-                    let samples = try DispatchQueue.main.sync { try self?.start(MicrophoneCapture(), for: id).samples }
-                    guard let samples else { return }
+                    let samples = try DispatchQueue.main.sync {
+                        guard let self, self.sourceID == source else { throw audioFailure(L("Microphone unavailable or access denied")) }
+                        return try self.start(MicrophoneCapture(sourceID: source), for: id).samples
+                    }
                     try wire.respond(MicrophoneFormat())
                     while true { try wire.send(Data([2]) + samples.next()) }
                 case .play:
@@ -231,7 +269,7 @@ import UIKit
     }
 
     private func start<S: RemoteAudioStream>(_ stream: @autoclosure () -> S, for id: UUID) throws -> S {
-        guard enabled, let client = clients[id], client.binding.allowed(by: peers) else { throw audioFailure(L("Sharing stopped")) }
+        guard enabled, permitted, !interrupted, let client = clients[id], client.binding.allowed(by: peers) else { throw audioFailure(L("Sharing stopped")) }
         if kind == .microphone && UIApplication.shared.applicationState != .active {
             throw audioFailure(L("Return to the iPad to resume sharing"))
         }

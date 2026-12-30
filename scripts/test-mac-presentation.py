@@ -12,9 +12,12 @@ assert 'Button(L("Show Code on LAN")) { server.beginWiFiPairing() }' in pad_view
 assert 'Button(L("Pair with a Mac via Bluetooth")) { server.beginPairing() }' in pad_views
 assert 'Allow direct connections' not in pad_views
 assert 'Allow cross-network audio' not in pad_views and 'setDirectAudio' not in pad_views
-assert 'Let this Mac lower volume here remotely' in pad_views
+assert 'setRemoteDucking(' not in views and 'shareInput(' not in views
+assert 'Share microphone' in pad_views and 'Use as Remote Speaker' in pad_views
+assert '.remoteDucking(' not in pad_views[:pad_views.index('    @Bindable private var language')]
 for settings in ((root / 'MacGUI/SettingsPanel.swift').read_text(), pad_views):
     assert '[.bluetoothOnly, .networkOnly, .nearbyOrWiFi, .nearbyAndWiFi]' in settings
+    assert 'Also lower volume when these devices record remotely' in settings
     assert 'NetworkScope.allCases' in settings
     assert 'spaceMode != .bluetoothOnly' in settings
 

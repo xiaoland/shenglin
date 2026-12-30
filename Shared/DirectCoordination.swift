@@ -43,6 +43,7 @@ enum DirectStatus: Equatable {
     private var services = [NWEndpoint]()
     private var previous: NWEndpoint?
     private var connectedEndpoint: NWEndpoint?
+    private let sharesAudio: () -> Bool
     private let enabled: () -> Bool
     private let request: () -> PeerQuietUpdate?
     private let incoming: (PeerQuietUpdate?) -> Void
@@ -56,12 +57,13 @@ enum DirectStatus: Equatable {
     func revoke() { incoming(nil) }
 
     init(peer: @escaping () -> PairedPeer, hosts: [String] = [], routeChanged: @escaping (DeviceRoute) -> Void = { _ in },
-         enabled: @escaping () -> Bool,
+         sharesAudio: @escaping () -> Bool = { false }, enabled: @escaping () -> Bool,
          request: @escaping () -> PeerQuietUpdate?, incoming: @escaping (PeerQuietUpdate?) -> Void,
          changed: @escaping () -> Void = {}) {
         self.currentPeer = peer
         self.hosts = hosts
         self.routeChanged = routeChanged
+        self.sharesAudio = sharesAudio
         self.enabled = enabled
         self.request = request
         self.incoming = incoming
@@ -73,10 +75,9 @@ enum DirectStatus: Equatable {
     // grant on receipt because the user can revoke it while a frame is in flight.
     private func outgoing() -> CoordinationFrame {
         let active = enabled()
-        let sharesAudio = peer.platform == .mac && !peer.sharedAudio.isEmpty
         return CoordinationFrame(acceptsRequests: active && receiving,
                                  request: active && status.peerAccepts ? request() : nil,
-                                 audioPort: sharesAudio ? peer.directAudioPort : nil)
+                                 audioPort: peer.platform == .mac && sharesAudio() ? peer.directAudioPort : nil)
     }
 
     private func receive(_ message: CoordinationFrame) {

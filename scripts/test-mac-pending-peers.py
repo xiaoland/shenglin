@@ -47,6 +47,8 @@ final class Probe {
     var activated = [String]()
     var direct = [String]()
     var refreshed = 0
+    var sharingRefreshes = 0
+    func refreshSharing() { sharingRefreshes += 1 }
     func startPeer(_ peer: PairedPeer, activation: PeerSession.Activation) {
         let session = PeerSession(peer, activation)
         sessions[session.id] = session
@@ -83,7 +85,7 @@ assert(p.sessions[s.id] === s && !s.stopped && s.activation == .active && p.acti
 assert(p.direct == [s.id])
 p.now = Date(timeIntervalSince1970: 1110)
 p.expirePendingMacPeers()
-assert(p.direct == [s.id] && p.activated == [s.id])
+assert(p.direct == [s.id] && p.activated == [s.id] && p.sharingRefreshes == 1)
 print("Mac 待激活配对的检查间隔、到期清理和外部激活检查通过。")
 '''
 with tempfile.TemporaryDirectory() as directory:

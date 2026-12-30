@@ -8,6 +8,20 @@ import Foundation
     private let session = AVAudioSession.sharedInstance()
     private var tapped = false
     private var activated = false
+    static let builtInID = "ipad.builtin"
+    private let sourceID: String
+    init(sourceID: String) { self.sourceID = sourceID }
+    private static func id(_ port: AVAudioSessionPortDescription) -> String {
+        port.portType == .builtInMic ? builtInID : "ipad.port." + port.uid
+    }
+    static func inputs() -> [PeerMicrophone] {
+        let ports = AVAudioSession.sharedInstance().availableInputs ?? []
+        return ports.map { port in
+            PeerMicrophone(id: id(port), name: port.portType == .builtInMic ? L("Built-in microphone") : port.portName,
+                           sampleRate: 48000, channels: 1)
+        }
+    }
+
     private var inputUID: String?
     var routeMatches: Bool { session.currentRoute.inputs.count == 1 && session.currentRoute.inputs.first?.uid == inputUID }
 
@@ -16,9 +30,12 @@ import Foundation
         try session.setPreferredSampleRate(48000)
         try session.setPreferredIOBufferDuration(0.02)
         try session.setActive(true); activated = true
-        guard let builtin = session.availableInputs?.first(where: { $0.portType == .builtInMic }) else { throw MicrophoneProtocol.failure(L("Built-in microphone unavailable")) }
-        try session.setPreferredInput(builtin); inputUID = builtin.uid
-        guard routeMatches else { throw MicrophoneProtocol.failure(L("Could not select the built-in microphone")) }
+        guard let port = session.availableInputs?.first(where: { Self.id($0) == sourceID }) else {
+            throw MicrophoneProtocol.failure(L("Microphone unavailable or access denied"))
+        }
+        try session.setPreferredInput(port)
+        inputUID = port.uid
+        guard routeMatches else { throw MicrophoneProtocol.failure(L("Could not select the microphone")) }
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0,

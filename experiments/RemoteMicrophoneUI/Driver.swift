@@ -29,7 +29,7 @@ final class RemoteMicUI: XCTestCase {
                             throw NSError(domain: "RemoteMicUI", code: 5, userInfo: [NSLocalizedDescriptionKey: "声邻未进入前台"])
                         }
                     case "sharing":
-                        let control = app.switches["共享内置麦克风"]
+                        let control = app.switches["共享麦克风"]
                         guard app.state == .runningForeground, control.waitForExistence(timeout: 3),
                               let current = control.value as? String else {
                             throw NSError(domain: "RemoteMicUI", code: 1, userInfo: [NSLocalizedDescriptionKey: "共享开关不可用"])
@@ -53,7 +53,7 @@ final class RemoteMicUI: XCTestCase {
                 result["state"] = app.state.rawValue
                 result["lockState"] = SLLockState()
                 if app.state == .runningForeground {
-                    let control = app.switches["共享内置麦克风"]
+                    let control = app.switches["共享麦克风"]
                     if control.exists { result["sharing"] = control.value as? String == "1" }
                     result["tree"] = app.debugDescription
                 }

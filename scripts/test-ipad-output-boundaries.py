@@ -12,7 +12,13 @@ result_type = volume[volume.index('enum VolumeResult'):volume.index('@MainActor 
 volume_state = volume[volume.index('    private var snapshot:'):volume.index('    init?()')].replace('UserDefaults.standard', 'preferences')
 volume_methods = volume[volume.index('    func setSpeakerVolume('):volume.rindex('\n}')].replace('UserDefaults.standard', 'preferences')
 server_methods = server[server.index('    private func prepareForSharedInput('):server.index('    private func receivePeerUpdate(')].replace('UserDefaults.standard', 'preferences')
+sharing = (root / 'iPad/AudioSharing.swift').read_text()
+events = sharing[sharing.index('    private func handle('):sharing.index('    func selectInput(')]
+save = sharing[sharing.index('    private func saveEnabled('):sharing.index('    func update(peers:')].replace('UserDefaults.standard', 'preferences')
+preference = sharing[sharing.index('    private var preference:'):sharing.index('    private(set) var sourceID')]
+restore = next(line for line in sharing.splitlines() if 'enabled = UserDefaults.standard.bool' in line).replace('UserDefaults.standard', 'preferences')
 source = r'''import Foundation
+import AVFAudio
 '''+result_type+r'''
 @MainActor final class VolumeCoordinator {
  let preferences = UserDefaults(suiteName: "shenglin-output-boundary-test-\(UUID())")!
@@ -67,19 +73,78 @@ source = r'''import Foundation
 }
 @MainActor final class Capture: RemoteAudioStream {
  static let kind = PeerAudioKind.microphone
+ var routeMatches = true
  var stops = 0
  func start() throws {}
  func stop() { stops += 1 }
 }
 @MainActor final class Playback: RemoteAudioStream {
  static let kind = PeerAudioKind.speaker
+ var engine: AVAudioEngine?
  var fail = false
  var stops = 0
  func start() throws { if fail { throw audioFailure("启动失败") } }
  func stop() { stops += 1 }
 }
+enum UIApplication {
+ static let didBecomeActiveNotification = Notification.Name("active")
+ static let didEnterBackgroundNotification = Notification.Name("background")
+}
+enum AVAudioSession {
+ static let routeChangeNotification = Notification.Name("route")
+ static let interruptionNotification = Notification.Name("interruption")
+ enum InterruptionType: UInt { case ended = 0, began = 1 }
+}
+let AVAudioSessionInterruptionTypeKey = "type"
+typealias MicrophoneCapture = Capture
+typealias SpeakerPlayback = Playback
+
+@MainActor final class Sharing {
+ let preferences: UserDefaults
+ let kind: PeerAudioKind
+ let session = RemoteAudioSession(prepareCapture: {}, changed: { _ in })
+ var running: Bool { session.client(for: kind) != nil }
+ var enabled = false, interrupted = false
+'''+preference+r'''
+ init(_ kind: PeerAudioKind, _ preferences: UserDefaults) {
+   self.kind = kind
+   self.preferences = preferences
+'''+restore+r'''
+ }
+ func toggle(_ value: Bool) { saveEnabled(value) }
+ func notify(_ name: Notification.Name, type: UInt = 0) {
+   handle(Notification(name: name, userInfo: [AVAudioSessionInterruptionTypeKey: type]))
+ }
+ func stopStream() { if let id = session.client(for: kind) { session.stop(id) } }
+ func beginHandoff() {}
+ func endHandoff() {}
+ func reconcile(message: LocalizedStatus? = nil) {}
+'''+events+save+r'''
+}
 @main struct Check {
  @MainActor static func main() throws {
+   let suite = "shenglin-audio-settings-\(UUID())"
+   let prefs = UserDefaults(suiteName: suite)!
+   defer { prefs.removePersistentDomain(forName: suite) }
+   let input = Sharing(.microphone, prefs), output = Sharing(.speaker, prefs)
+   assert(!input.enabled && !output.enabled)
+   input.toggle(true)
+   assert(!Sharing(.speaker, prefs).enabled)
+   output.toggle(true)
+   let capture = try input.session.start(Capture(), for: UUID())
+   capture.routeMatches = false
+   input.notify(AVAudioSession.routeChangeNotification)
+   assert(capture.stops == 1 && input.enabled)
+   _ = try output.session.start(Playback(), for: UUID())
+   for feature in [input, output] {
+     feature.notify(AVAudioSession.interruptionNotification, type: 1)
+     assert(feature.interrupted && !feature.running && feature.enabled)
+     feature.notify(AVAudioSession.interruptionNotification)
+     assert(!feature.interrupted && Sharing(feature.kind, prefs).enabled)
+   }
+   input.toggle(false)
+   assert(!Sharing(.microphone, prefs).enabled && Sharing(.speaker, prefs).enabled)
+   print("通过：iPad 共享偏好独立保存，切换路由与系统中断结束音频流并保留开关。")
    let pad = Receiver(), level = pad.volume!
    pad.request(revision: 1, at: 100)
    assert(pad.tick(100) == "applied")

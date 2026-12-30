@@ -111,12 +111,8 @@ try check(PairingStore.peers().isEmpty, "late callbacks cannot restore a removed
 try check(PairingStore.pending(excluding: PairingStore.peers()) == nil &&
           PairingStore.pendingWiFi().map(\.key) == [other.key], "iPad revocation must survive reload")
 try PairingStore.promoteWiFi(other.key)
-try check(PairingStore.peers().first?.sharedInputUID == nil, "pairing cannot authorize microphone capture")
-try PairingStore.change(.sharedInput("usb-input"), for: other.key)
 try PairingStore.change(.name("Updated"), for: other.key)
-try check(PairingStore.peers().first?.sharedInputUID == "usb-input", "grant follows the pairing and exact input")
-try PairingStore.change(.sharedInput(nil), for: other.key)
-try check(PairingStore.peers().first?.sharedInputUID == nil, "revocation must survive reload")
+try check(PairingStore.peers().first?.name == "Updated", "peer rename")
 print("Mac 配对存储通过：提交、清理失败、重试、恢复和单设备撤销。")
 '''
 
@@ -131,32 +127,26 @@ PairingStore.values["ShenglinPendingPeerV3"] = try JSONSerialization.data(withJS
 let paired = try PairingStore.promotePending(mac)
 check(paired.platform == .mac && paired.localRole == .responder, "legacy iPad pairing")
 check(PairingStore.values["ShenglinPairedPeersV3"] != nil, "iPad account")
-_ = try PairingStore.change(.share(.speaker, true), for: mac)
 try PairingStore.stageWiFi(wifi)
 try PairingStore.promoteWiFi(wifi.key)
-do {
-    _ = try PairingStore.change(.share(.speaker, true), for: wifi.key)
-    preconditionFailure("Android cannot request Mac speaker access")
-} catch PairingError.invalidMessage {}
-_ = try PairingStore.change(.share(.microphone, true), for: wifi.key)
 do {
     try PairingStore.change(.remoteDucking(true), for: wifi.key)
     preconditionFailure("Only a Mac can request remote ducking")
 } catch PairingError.invalidMessage {}
 check(paired.directControlPort == DirectAudioAddress.firstControlPort && paired.directAudioPort == DirectAudioAddress.firstPort,
       "pairing assigns both ports")
-check(paired.remoteDucking == nil && paired.microphoneShared == nil && paired.speakerShared == nil, "no implicit grants")
+check(paired.remoteDucking == nil, "no implicit grants")
 try PairingStore.change(.remoteDucking(true), for: mac)
 PairingStore.failedWrite = "ShenglinPairedPeersV3"
 try expectWriteFailure { try PairingStore.change(.remoteDucking(false), for: mac) }
 PairingStore.failedWrite = nil
-let revoked = try PairingStore.change(.share(.microphone, false), for: mac)
-check(revoked.directControlPort == paired.directControlPort && revoked.remoteDucking == true &&
-      revoked.directAudioPort == paired.directAudioPort && revoked.speakerShared == true,
-      "failed writes and unrelated revocation preserve other grants")
+let renamed = try PairingStore.change(.name("Mac"), for: mac)
+check(renamed.directControlPort == paired.directControlPort && renamed.remoteDucking == true &&
+      renamed.directAudioPort == paired.directAudioPort,
+      "failed writes and renaming preserve remote ducking and ports")
 let remaining = try PairingStore.removePeer(wifi.key)
-check(remaining.count == 1 && remaining[0].sharedAudio == [.speaker], "unrelated grants must survive removal")
-print("iPad 配对存储通过：旧记录、逐设备授权和单设备撤销。")
+check(remaining.count == 1 && remaining[0].remoteDucking == true, "unrelated grants must survive removal")
+print("iPad 配对存储通过：旧记录、异地协同偏好和单设备撤销。")
 '''
     for platform, checks in [("macOS", probe), ("iOS", probe.split("let other =")[0] + ipad)]:
         variant = store.replace("#if os(macOS)", "#if false").replace("#if !os(macOS)", "#if true") if platform == "iOS" else store
