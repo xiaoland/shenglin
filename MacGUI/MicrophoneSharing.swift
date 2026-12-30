@@ -14,16 +14,20 @@ import Network
         }
     }
 
+    private func sharedInputs() -> [PeerMicrophone] {
+        Self.inputs().filter { selection.allows($0.id) }
+    }
+
     func refresh(enabled: Bool, selection: SharedInputs) {
-        let available = enabled && Self.inputs().contains { selection.allows($0.id) }
-        let peers = available ? (try? PairingStore.peers()) ?? [] : []
+        self.selection = selection
+        let available = enabled ? Set(sharedInputs().map(\.id)) : []
+        let peers = available.isEmpty ? [] : (try? PairingStore.peers()) ?? []
         let allowed = Dictionary(uniqueKeysWithValues: peers.map { (MicrophoneProtocol.peerID($0), $0) })
         for (id, client) in clients {
-            if allowed[client.peer] == nil || streams[id].map({ !selection.allows($0.source) }) == true {
+            if allowed[client.peer] == nil || streams[id].map({ !available.contains($0.source) }) == true {
                 close(id)
             }
         }
-        self.selection = selection
         paired = Set(allowed.keys)
         listeners.update(allowed, accept: { [weak self] connection, peer, binding in
             guard let self, self.clients.count < 8, self.paired.contains(binding.peerID) else {
@@ -43,8 +47,7 @@ import Network
     }
 
     private func start(_ id: UUID, uid: String) throws -> AudioPacketBuffer {
-        guard let client = clients[id], selection.allows(uid),
-              Self.inputs().contains(where: { $0.id == uid }),
+        guard let client = clients[id], sharedInputs().contains(where: { $0.id == uid }),
               !streams.contains(where: { $0.value.source == uid && clients[$0.key]?.peer == client.peer }) else {
             throw audioFailure(L("Microphone unavailable or access denied"))
         }
@@ -70,7 +73,7 @@ import Network
                 case .list:
                     let inputs = DispatchQueue.main.sync {
                         guard let self, self.clients[id] != nil else { return [PeerMicrophone]() }
-                        return Self.inputs().filter { self.selection.allows($0.id) }
+                        return self.sharedInputs()
                     }
                     try wire.respond(["sources": inputs])
                 case .stream(let source):
