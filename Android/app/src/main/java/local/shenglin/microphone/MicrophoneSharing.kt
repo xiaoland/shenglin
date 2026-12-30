@@ -63,12 +63,12 @@ internal class MicrophoneSharing(
     private val audio = context.getSystemService(AudioManager::class.java)
     private val power = context.getSystemService(PowerManager::class.java)
     private val wifi = context.applicationContext.getSystemService(WifiManager::class.java)
-    private val server = PeerAudioServer(context, AudioKind.MICROPHONE, ::report) { _, wire, request -> serve(wire, request) }
+    private val server = PeerAudioServer(context, AudioKind.MICROPHONE, changed) { _, wire, request -> serve(wire, request) }
     private val captureLock = ReentrantLock()
     @Volatile var ownSession: Int? = null
         private set
     @Volatile private var message = UiMessage(R.string.sharing_off)
-    val status get() = message.resolve(context)
+    val status get() = server.failure?.takeUnless { capturing } ?: message.resolve(context)
     val capturing get() = ownSession != null
 
     private val preferences = context.getSharedPreferences("preferences", Context.MODE_PRIVATE)

@@ -16,6 +16,7 @@
     <string name="audio_discovery_failed">%1$s發現服務失敗：%2$d</string>
     <string name="audio_interrupted">%1$s連線服務中斷：%2$s</string>
     <string name="audio_name_conflict">%1$s服務名稱衝突</string>
+    <string name="audio_retry">%1$s · %2$s，正在重試…</string>
     <string name="audio_service_failed">%1$s服務啟動失敗：%2$s</string>
     <string name="waiting_for_paired_receiver">等待配對接收裝置</string>
     <string name="auto_coordination">自動協同</string>
@@ -195,7 +196,6 @@
     <string name="show_code">顯示本機配對碼</string>
     <string name="show_code_instructions">將兩台裝置連接到同一區域網路，在另一台裝置上顯示配對碼。</string>
     <string name="speaker">揚聲器</string>
-    <string name="speaker_error">揚聲器：%1$s</string>
     <string name="startup_failed">啟動失敗：%1$s</string>
     <string name="status_save_failed">無法儲存狀態版本</string>
     <string name="stereo_unsupported">裝置不支援 48 kHz 立體聲播放</string>

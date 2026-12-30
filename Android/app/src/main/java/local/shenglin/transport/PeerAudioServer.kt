@@ -44,13 +44,22 @@ internal fun AudioKind.bindings(address: InetAddress?, peers: List<AudioPeer>) =
 internal class PeerAudioServer(
     private val context: Context,
     private val kind: AudioKind,
-    private val reportFailure: (String) -> Unit,
+    private val changed: () -> Unit,
     private val serve: (AudioPeer, PeerAudioWire, AudioRequest) -> Unit,
 ) : Closeable {
     private val main = Handler(Looper.getMainLooper())
     private val nsd = context.getSystemService(NsdManager::class.java)
     private val workers = ThreadPoolExecutor(0, 8, 30, TimeUnit.SECONDS, SynchronousQueue<Runnable>())
     private val endpoints = mutableMapOf<AudioBinding, Closeable>()
+    private val failures = mutableMapOf<AudioBinding, String>()
+    val failure get() = failures.values.firstOrNull()
+
+    private fun setFailure(binding: AudioBinding, message: String?) {
+        val before = failure
+        if (message == null) failures.remove(binding) else failures[binding] = message
+        if (before != failure) main.post(changed)
+    }
+
     private var portAddress: InetAddress? = null
     private val ports = mutableMapOf<String, Int>()
 
@@ -58,13 +67,18 @@ internal class PeerAudioServer(
         check(Looper.myLooper() == Looper.getMainLooper())
         if (address != null && portAddress != address) { ports.clear(); portAddress = address }
         val desired = kind.bindings(address, peers)
-        endpoints.keys.filter { it !in desired }.forEach { endpoints.remove(it)?.close() }
+        endpoints.keys.filter { it !in desired }.forEach {
+            endpoints.remove(it)?.close()
+            setFailure(it, null)
+        }
         for ((binding, peer) in desired) if (binding !in endpoints) listen(binding, peer)
     }
 
     private fun listen(binding: AudioBinding, peer: AudioPeer) {
-        try { endpoints[binding] = Endpoint(binding, peer).also { it.start() } }
-        catch (error: Exception) { retry(binding, peer, context.getString(R.string.audio_service_failed, context.getString(kind.label), context.errorText(error))) }
+        try {
+            endpoints[binding] = Endpoint(binding, peer).also { it.start() }
+            setFailure(binding, null)
+        } catch (error: Exception) { retry(binding, peer, context.getString(R.string.audio_service_failed, context.getString(kind.label), context.errorText(error))) }
     }
 
     // Revocation closes this binding whether it owns a listener or a delayed retry.
@@ -72,7 +86,7 @@ internal class PeerAudioServer(
         val attempt = Runnable { listen(binding, peer) }
         endpoints[binding] = Closeable { main.removeCallbacks(attempt) }
         main.postDelayed(attempt, 5000)
-        reportFailure(message)
+        setFailure(binding, context.getString(R.string.audio_retry, peer.name, message))
     }
 
     private fun handle(peer: AudioPeer, channel: SocketChannel) {
@@ -143,5 +157,5 @@ internal class PeerAudioServer(
             registration?.close()
         }
     }
-    override fun close() { endpoints.values.forEach { it.close() }; endpoints.clear(); workers.shutdownNow() }
+    override fun close() { endpoints.values.forEach { it.close() }; endpoints.clear(); failures.clear(); workers.shutdownNow() }
 }

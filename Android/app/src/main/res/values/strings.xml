@@ -16,6 +16,7 @@
     <string name="audio_discovery_failed">%1$s service discovery failed: %2$d</string>
     <string name="audio_interrupted">%1$s connection interrupted: %2$s</string>
     <string name="audio_name_conflict">%1$s service name conflict</string>
+    <string name="audio_retry">%1$s · %2$s Retrying…</string>
     <string name="audio_service_failed">%1$s service startup failed: %2$s</string>
     <string name="waiting_for_paired_receiver">Waiting for a paired receiver</string>
     <string name="auto_coordination">Auto Coordination</string>
@@ -195,7 +196,6 @@
     <string name="show_code">Show Pairing Code</string>
     <string name="show_code_instructions">Connect both devices to the same LAN and show the pairing code on the other device.</string>
     <string name="speaker">Speaker</string>
-    <string name="speaker_error">Speaker: %1$s</string>
     <string name="startup_failed">Startup failed: %1$s</string>
     <string name="status_save_failed">Could not save state version</string>
     <string name="stereo_unsupported">This device does not support 48 kHz stereo playback</string>

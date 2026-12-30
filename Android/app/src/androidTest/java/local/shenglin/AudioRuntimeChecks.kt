@@ -40,6 +40,7 @@ import uniffi.shenglin_core.sha256
 object AudioRuntimeChecks {
     // Use an isolated preference file and the just-paired Android identity. Never request a permitted stream.
     internal fun checkSelection(test: Instrumentation, peer: AudioPeer) {
+        checkListenerIsolation(test)
         val file = "input-check-" + SystemClock.elapsedRealtime()
         val context = object : ContextWrapper(test.targetContext) {
             override fun getSharedPreferences(name: String, mode: Int) = super.getSharedPreferences(file, mode)
@@ -246,19 +247,25 @@ object AudioRuntimeChecks {
     }
 
     private fun checkListenerIsolation(test: Instrumentation) {
-        var failures = 0
+        val failures = java.util.concurrent.atomic.AtomicInteger()
         ServerSocket(0).use { occupied ->
             val blocked = AudioPeer("busy", "Mac", randomBytes(32u), "responder", occupied.localPort)
             val port = ServerSocket(0).use { it.localPort }
             val other = blocked.copy(id = "other", key = randomBytes(32u), directAudioPort = port)
-            val server = PeerAudioServer(test.targetContext, AudioKind.MICROPHONE, { failures++ }) { _, _, _ -> }
+            val server = PeerAudioServer(test.targetContext, AudioKind.MICROPHONE, { failures.incrementAndGet() }) { _, _, _ -> }
             try {
                 test.runOnMainSync {
                     server.update(null, listOf(blocked))
                     server.update(null, listOf(blocked, other))
                 }
-                check(failures == 1) { "一个监听失败后应只延迟重试该监听" }
+                test.waitForIdleSync()
+                check(failures.get() == 1 && server.failure?.contains(blocked.name) == true) { "一个监听失败后应只延迟重试该监听" }
                 Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 500) }
+                val released = occupied.localPort
+                occupied.close()
+                await { failures.get() == 2 }
+                check(server.failure == null)
+                Socket().use { it.connect(InetSocketAddress("127.0.0.1", released), 500) }
             } finally { test.runOnMainSync { server.close() } }
         }
     }

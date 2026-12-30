@@ -16,6 +16,7 @@
     <string name="audio_discovery_failed">%1$s发现服务失败：%2$d</string>
     <string name="audio_interrupted">%1$s连接服务中断：%2$s</string>
     <string name="audio_name_conflict">%1$s服务名称冲突</string>
+    <string name="audio_retry">%1$s · %2$s，正在重试…</string>
     <string name="audio_service_failed">%1$s服务启动失败：%2$s</string>
     <string name="waiting_for_paired_receiver">等待配对接收设备</string>
     <string name="auto_coordination">自动协同</string>
@@ -195,7 +196,6 @@
     <string name="show_code">显示本机配对码</string>
     <string name="show_code_instructions">将两台设备连接到同一局域网，在另一台设备上显示配对码。</string>
     <string name="speaker">扬声器</string>
-    <string name="speaker_error">扬声器：%1$s</string>
     <string name="startup_failed">启动失败：%1$s</string>
     <string name="status_save_failed">无法保存状态版本</string>
     <string name="stereo_unsupported">设备不支持 48 kHz 立体声播放</string>

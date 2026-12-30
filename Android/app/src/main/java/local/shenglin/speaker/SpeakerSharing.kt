@@ -25,11 +25,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal class SpeakerSharing(private val context: Context, private val changed: () -> Unit) : Closeable {
     private val main = Handler(Looper.getMainLooper())
     private val power = context.getSystemService(PowerManager::class.java)
-    private val server = PeerAudioServer(context, AudioKind.SPEAKER, ::report) { peer, wire, _ -> serve(peer, wire) }
+    private val server = PeerAudioServer(context, AudioKind.SPEAKER, changed) { peer, wire, _ -> serve(peer, wire) }
     private val inUse = AtomicBoolean()
     private var availability = UiMessage(R.string.reception_off)
     private var message = availability
-    val status get() = message.resolve(context)
+    val status get() = server.failure?.takeUnless { inUse.get() } ?: message.resolve(context)
 
     fun update(enabled: Boolean, address: InetAddress?, peers: List<AudioPeer>) {
         val waiting = when {
@@ -45,7 +45,6 @@ internal class SpeakerSharing(private val context: Context, private val changed:
         server.update(address, if (enabled) peers else emptyList())
     }
 
-    private fun report(reason: String) = report(UiMessage(R.string.speaker_error, listOf(reason)))
     private fun report(value: UiMessage) {
         if (message != value) {
             message = value
