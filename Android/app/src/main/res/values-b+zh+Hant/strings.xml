@@ -17,7 +17,6 @@
     <string name="audio_interrupted">%1$s連線服務中斷：%2$s</string>
     <string name="audio_name_conflict">%1$s服務名稱衝突</string>
     <string name="audio_service_failed">%1$s服務啟動失敗：%2$s</string>
-    <string name="waiting_for_paired_mac">等待配對 Mac</string>
     <string name="waiting_for_paired_receiver">等待配對接收裝置</string>
     <string name="auto_coordination">自動協同</string>
     <string name="auto_description">開啟後，與同一空間內已配對的裝置協調音量。</string>
@@ -59,7 +58,6 @@
     <string name="connection">協同連線</string>
     <string name="connection_not_ready">裝置連線服務尚未就緒</string>
     <string name="connection_summary">已連線 %1$d 台，共配對 %2$d 台</string>
-    <string name="connections_required">開啟自動協同、麥克風分享或遠端揚聲器後，可以新增裝置。</string>
     <string name="coordination_settings">協同設定</string>
     <string name="corrupt_pairing">配對記錄損壞</string>
     <string name="create_peripheral_failed">無法建立藍牙外設服務</string>
@@ -72,14 +70,10 @@
     <string name="discovery_failed">配對裝置發現失敗：%1$d</string>
     <string name="either_required">藍牙或網路滿足其一</string>
     <string name="eligible_count">%1$d 台符合協同空間條件</string>
-    <string name="enable_auto">開啟自動協同</string>
-    <string name="enable_connections">先開啟裝置連線</string>
-    <string name="enable_features">請先開啟自動協同或遠端音訊</string>
     <string name="enabled">已開啟</string>
     <string name="enter_code">請輸入 6 位配對碼</string>
     <string name="enter_here_elsewhere">讓另一台裝置輸入本機碼</string>
     <string name="enter_peer_code">或輸入另一台裝置的碼</string>
-    <string name="finish_mac_pairing">請先完成與 Mac 的配對</string>
     <string name="finish_pairing">請先完成配對</string>
     <string name="fixed_volume">此裝置使用固定音量，暫不調整音量</string>
     <string name="follow_system">跟隨系統</string>
@@ -199,9 +193,8 @@
     <string name="sharing_off">分享已關閉</string>
     <string name="sharing_stopped">分享已停止</string>
     <string name="show_code">顯示本機配對碼</string>
-    <string name="show_code_instructions">先在 Mac、iPad 或 Android 的聲鄰中顯示驗證碼，並連線同一區域網路。</string>
+    <string name="show_code_instructions">將兩台裝置連接到同一區域網路，在另一台裝置上顯示配對碼。</string>
     <string name="speaker">揚聲器</string>
-    <string name="speaker_busy">另一台 Mac 正在投放</string>
     <string name="speaker_error">揚聲器：%1$s</string>
     <string name="startup_failed">啟動失敗：%1$s</string>
     <string name="status_save_failed">無法儲存狀態版本</string>
@@ -239,7 +232,6 @@
     <string name="volume_rejected">錯誤：系統未接受音量調整</string>
     <string name="volume_restored">媒體音量已恢復</string>
     <string name="volume_unchanged">媒體音量保持原狀</string>
-    <string name="waiting_for_mac">等待 Mac 投放</string>
     <string name="waiting_for_receiver">等待接收裝置使用</string>
     <string name="waiting_lan">等待區域網路連線</string>
     <string name="waiting_proximity">等待空間條件</string>
@@ -253,4 +245,10 @@
     <string name="input_source">輸入來源 · %1$s</string>
     <string name="sharing_scope">目前和以後配對的裝置都能透過附近或跨網連線使用已開啟的分享功能。</string>
     <string name="back_mic">背面麥克風</string>
+    <string name="waiting_for_pairing_audio">尚未配對裝置</string>
+    <string name="waiting_for_audio">等待音訊投放</string>
+    <string name="speaker_busy">另一台裝置正在投放</string>
+    <string name="all_microphones">全部麥克風</string>
+    <string name="no_inputs_selected">未選擇麥克風</string>
+    <string name="connected_waiting_audio">已連接 %1$s，等待音訊投放</string>
 </resources>

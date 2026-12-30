@@ -6,7 +6,7 @@ import ShenglinCore
 
 extension MicrophoneStore {
     static func peer(_ id: String) throws -> PairedPeer {
-        guard let peer = try PairingStore.audioPeers().first(where: { MicrophoneProtocol.peerID($0) == id }) else {
+        guard let peer = try PairingStore.peers().first(where: { MicrophoneProtocol.peerID($0) == id }) else {
             throw MicrophoneProtocol.failure(L("Paired device not found"))
         }
         return peer
@@ -34,13 +34,7 @@ extension MicrophoneStore {
         }
     }
 
-    func needsMicrophoneDiscovery(peerID: String, multipleInputs: Bool) -> Bool {
-        guard devices.count < Self.maxDevices else { return false }
-        // Phones and tablets expose a single built-in input. Once accounted for,
-        // it needs no periodic network requests, including during recording.
-        return multipleInputs || (!devices.contains { $0.remoteSource?.peerID == peerID } &&
-            removedRemoteInputs?.contains { $0.peerID == peerID } != true)
-    }
+    var hasRoomForMicrophones: Bool { devices.count < Self.maxDevices }
 
     static func mountDiscovered(peerID: String, microphones: [PeerMicrophone]) throws {
         // Recheck the pairing after the network round trip. Merge with the latest

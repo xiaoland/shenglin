@@ -19,7 +19,8 @@ final class Speaker {
     var advertised = [String: NWEndpoint]()
     var probes = [String: Probe]()
     var nextProbe = [String: Double]()
-    var capabilities = [String: Bool]()
+    var lanOnline = Set<String>()
+    var probeDirectNext = Set<String>()
     var polls = 0
     func poll() { polls += 1 }
 """ + callback + """
@@ -34,7 +35,7 @@ final class Speaker {
         probes["pad"] = pending
         nextProbe["phone"] = 10
         updateAdvertisements(["pad": lan, "phone": lan])
-        precondition(!pending.cancelled && nextProbe["phone"] == 10)
+        precondition(!pending.cancelled && nextProbe["phone"] == nil)
 
         updateAdvertisements([:])
         probes.removeAll()
@@ -43,10 +44,11 @@ final class Speaker {
         precondition(nextProbe["pad"] == nil)
 
         updateAdvertisements([:])
-        capabilities["pad"] = true
+        lanOnline.insert("pad")
+        probeDirectNext.insert("pad")
         nextProbe["pad"] = 20
         updateAdvertisements(["pad": lan])
-        precondition(nextProbe["pad"] == 20)
+        precondition(nextProbe["pad"] == nil && lanOnline.isEmpty && probeDirectNext.isEmpty)
     }
 }
 Speaker().check()

@@ -51,6 +51,8 @@ internal fun inputIDs(ports: List<InputPort>): List<String> {
     return ids.zip(ports) { id, port -> if (counts[id] == 1) id else "$id.${port.id}" }
 }
 
+internal fun Set<String>?.allows(id: String) = this == null || id in this
+
 /** 配对与网络由 PeerTransport 持有；这里仅提供本机选中输入的按需音频。 */
 internal class MicrophoneSharing(
     private val context: Context,
@@ -69,8 +71,16 @@ internal class MicrophoneSharing(
     val status get() = message.resolve(context)
     val capturing get() = ownSession != null
 
-    @Volatile var sourceID = context.getSharedPreferences("preferences", Context.MODE_PRIVATE)
-        .getString("sharedInputUID", null) ?: "android.builtin"
+    private val preferences = context.getSharedPreferences("preferences", Context.MODE_PRIVATE)
+    // null follows current and future inputs. An explicit set never falls back to another route.
+    @Volatile var selection = preferences.getStringSet("sharedInputUIDs", null)?.toSet()
+        ?: preferences.getString("sharedInputUID", null)?.let { setOf(it) }
+        private set
+
+    fun select(ids: Set<String>?) {
+        selection = ids
+        preferences.edit().remove("sharedInputUID").putStringSet("sharedInputUIDs", ids).apply()
+    }
 
     private fun devices(): Map<String, AudioDeviceInfo> {
         val ports = audio.getDevices(AudioManager.GET_DEVICES_INPUTS).filter {
@@ -103,13 +113,14 @@ internal class MicrophoneSharing(
     }
 
     fun update(enabled: Boolean, address: InetAddress?, peers: List<AudioPeer>) {
-        val available = enabled && sourceID in devices()
+        val available = enabled && devices().keys.any { selection.allows(it) }
         server.update(address, if (available) peers else emptyList())
         if (!enabled) report(R.string.sharing_off)
+        else if (selection?.isEmpty() == true) report(R.string.no_inputs_selected)
         else if (!available) report(R.string.mic_unavailable)
         else if (address == null && peers.none { it.directAudioPort != null }) report(R.string.waiting_lan)
         else if (peers.isEmpty()) report(R.string.waiting_for_paired_receiver)
-        else if (!capturing && message.id in setOf(R.string.sharing_off, R.string.mic_unavailable, R.string.waiting_lan, R.string.waiting_for_paired_receiver)) report(R.string.waiting_for_receiver)
+        else if (!capturing && message.id in setOf(R.string.sharing_off, R.string.no_inputs_selected, R.string.mic_unavailable, R.string.waiting_lan, R.string.waiting_for_paired_receiver)) report(R.string.waiting_for_receiver)
     }
 
     private fun report(id: Int) = report(UiMessage(id))
@@ -119,15 +130,17 @@ internal class MicrophoneSharing(
     }
 
     private fun serve(wire: PeerAudioWire, request: AudioRequest) {
-        val selected = sourceID
+        val allowed = selection
         if (request == AudioRequest.List) {
             val sources = JSONArray()
-            inputs()[selected]?.let { sources.put(JSONObject().put("id", selected).put("name", it).put("sampleRate", 48000).put("channels", 1)) }
+            inputs().forEach { (id, name) ->
+                if (allowed.allows(id)) sources.put(JSONObject().put("id", id).put("name", name).put("sampleRate", 48000).put("channels", 1))
+            }
             return wire.respond(JSONObject().put("sources", sources))
         }
-        require(request is AudioRequest.Stream && request.source == selected) { context.getString(R.string.mic_denied) }
+        require(request is AudioRequest.Stream && allowed.allows(request.source)) { context.getString(R.string.mic_denied) }
         check(captureLock.tryLock()) { context.getString(R.string.mic_busy) }
-        try { capture(wire, selected) }
+        try { capture(wire, request.source) }
         catch (error: Exception) {
             if (wire.isOpen && error !is java.io.IOException) report(error.message ?: context.getString(R.string.capture_failed))
             throw error
@@ -145,7 +158,7 @@ internal class MicrophoneSharing(
             .setAudioFormat(AudioFormat.Builder().setSampleRate(48000).setChannelMask(AudioFormat.CHANNEL_IN_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
             .setBufferSizeInBytes(maxOf(min, 960 * 2 * 4)).build()
         try {
-            check(wire.isOpen) { context.getString(R.string.sharing_stopped) }
+            if (!wire.isOpen || !selection.allows(selected)) return
             check(recorder.state == AudioRecord.STATE_INITIALIZED && recorder.setPreferredDevice(input)) { context.getString(R.string.select_mic_failed) }
             ownSession = recorder.audioSessionId
             recorder.startRecording()
@@ -160,13 +173,14 @@ internal class MicrophoneSharing(
                 var offset = 0
                 val deadline = SystemClock.elapsedRealtime() + 2000
                 while (offset < samples.size) {
-                    check(wire.isOpen) { context.getString(R.string.sharing_stopped) }
+                    if (!wire.isOpen || !selection.allows(selected)) return
                     val count = recorder.read(samples, offset, samples.size - offset, AudioRecord.READ_NON_BLOCKING)
                     check(count >= 0) { context.getString(R.string.recording_read_failed, count) }
                     if (count == 0) { check(SystemClock.elapsedRealtime() < deadline) { context.getString(R.string.no_audio) }; Thread.sleep(5) }
                     offset += count
                 }
-                check(sourceID == selected && recorder.routedDevice?.id == input.id) { context.getString(R.string.input_changed) }
+                if (!selection.allows(selected)) return
+                check(recorder.routedDevice?.id == input.id) { context.getString(R.string.input_changed) }
                 if (Build.VERSION.SDK_INT >= 29) check(recorder.activeRecordingConfiguration?.isClientSilenced != true) { context.getString(R.string.system_muted) }
                 packet.clear(); packet.put(2); samples.forEach { packet.putFloat(it / 32768f) }
                 wire.send(packet.array())

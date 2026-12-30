@@ -28,9 +28,6 @@ impl Peer {
     pub fn id(&self) -> String {
         shenglin_core::service_name(self.key.clone())
     }
-    fn confirmed_mac(&self) -> bool {
-        self.pending_until.is_none() && self.platform == "mac"
-    }
     pub fn remote_role(&self) -> &str {
         if self.role == "initiator" {
             "responder"
@@ -50,8 +47,11 @@ pub struct Config {
     // Never interpret it as consent to share with every pairing.
     #[serde(default, rename = "receiveAudio")]
     pub speaker_enabled: bool,
+    // None follows hotplug. Some(empty) is an explicit selection of no inputs.
     #[serde(default)]
-    pub shared_sources: Vec<String>,
+    pub selected_inputs: Option<Vec<String>>,
+    #[serde(default, rename = "sharedSources", skip_serializing)]
+    pub legacy_inputs: Vec<String>,
     #[serde(default)]
     pub microphone_enabled: bool,
     #[serde(default)]
@@ -63,11 +63,20 @@ impl Config {
         // Keep the previous input selection without granting any new pairing access.
         for peer in &mut self.peers {
             for id in std::mem::take(&mut peer.legacy_sources) {
-                if peer.pending_until.is_none() && !self.shared_sources.contains(&id) {
-                    self.shared_sources.push(id);
+                if peer.pending_until.is_none() && !self.legacy_inputs.contains(&id) {
+                    self.legacy_inputs.push(id);
                 }
             }
         }
+        if !self.legacy_inputs.is_empty() {
+            self.selected_inputs = Some(std::mem::take(&mut self.legacy_inputs));
+        }
+    }
+
+    pub fn selects(&self, id: &str) -> bool {
+        self.selected_inputs
+            .as_ref()
+            .is_none_or(|ids| ids.iter().any(|s| s == id))
     }
 
     pub fn allows_coordination(&self, wifi: bool) -> bool {
@@ -75,14 +84,17 @@ impl Config {
     }
 
     pub fn allows_audio(&self, peer: &Peer, kind: AudioKind) -> bool {
-        match kind {
-            AudioKind::Microphone => {
-                self.microphone_enabled
-                    && peer.pending_until.is_none()
-                    && !self.shared_sources.is_empty()
+        peer.pending_until.is_none()
+            && match kind {
+                AudioKind::Microphone => {
+                    self.microphone_enabled
+                        && self
+                            .selected_inputs
+                            .as_ref()
+                            .is_none_or(|ids| !ids.is_empty())
+                }
+                AudioKind::Speaker => self.speaker_enabled,
             }
-            AudioKind::Speaker => self.speaker_enabled && peer.confirmed_mac(),
-        }
     }
 
     // Ports are addresses, not grants. Only shared sources and authorized speakers
@@ -91,7 +103,7 @@ impl Config {
         let mut used = std::collections::HashSet::new();
         for peer in &mut self.peers {
             peer.direct_audio_port = peer.direct_audio_port.filter(|port| {
-                peer.confirmed_mac()
+                peer.pending_until.is_none()
                     && (42470..=49150).contains(port)
                     && port % 2 == 0
                     && used.insert(*port)
@@ -99,7 +111,7 @@ impl Config {
         }
         let mut available = (42470..=49150).step_by(2).filter(|p| !used.contains(p));
         for peer in &mut self.peers {
-            if peer.confirmed_mac() && peer.direct_audio_port.is_none() {
+            if peer.pending_until.is_none() && peer.direct_audio_port.is_none() {
                 peer.direct_audio_port = Some(
                     available
                         .next()
@@ -118,7 +130,8 @@ impl Default for Config {
             gain: 0.2,
             network_scope: "lan".into(),
             speaker_enabled: false,
-            shared_sources: vec![],
+            selected_inputs: None,
+            legacy_inputs: vec![],
             microphone_enabled: false,
             mount: None,
             peers: vec![],
@@ -298,13 +311,32 @@ mod tests {
         let mut saved: Config = serde_json::from_value(old).unwrap();
         saved.restore_inputs();
         assert!(!saved.speaker_enabled && !saved.microphone_enabled);
-        assert_eq!(saved.shared_sources, ["usb"]);
+        assert_eq!(saved.selected_inputs.as_ref().unwrap(), &["usb"]);
         assert!(!saved.allows_audio(&saved.peers[0], AudioKind::Microphone));
         assert_eq!(saved.peers.len(), 1);
     }
 
     #[test]
-    fn audio_ports_follow_confirmed_macs_and_preserve_grants() {
+    fn legacy_empty_default_and_explicit_empty_have_different_grants() {
+        let mut saved = serde_json::to_value(Config::default()).unwrap();
+        saved.as_object_mut().unwrap().remove("selectedInputs");
+        saved["sharedSources"] = serde_json::json!([]);
+        let mut config: Config = serde_json::from_value(saved.clone()).unwrap();
+        config.restore_inputs();
+        assert!(config.selects("new"));
+        config.selected_inputs = Some(vec![]);
+        let mut restored: Config =
+            serde_json::from_value(serde_json::to_value(config).unwrap()).unwrap();
+        restored.restore_inputs();
+        assert!(!restored.selects("new"));
+        saved["sharedSources"] = serde_json::json!(["front", "usb"]);
+        let mut custom: Config = serde_json::from_value(saved).unwrap();
+        custom.restore_inputs();
+        assert!(custom.selects("front") && custom.selects("usb") && !custom.selects("new"));
+    }
+
+    #[test]
+    fn audio_ports_follow_confirmed_peers_and_preserve_grants() {
         let first: Peer = serde_json::from_value(serde_json::json!({
             "key": vec![1; 32], "name": "Mac", "platform": "mac", "role": "initiator"
         }))
@@ -320,7 +352,9 @@ mod tests {
         assert_eq!(config.peers[0].direct_audio_port, Some(42470));
         assert_eq!(config.peers[1].direct_audio_port, None);
         assert!(!config.allows_audio(&first, AudioKind::Microphone));
-        config.shared_sources.push("usb".into());
+        assert!(config.selects("usb"));
+        config.selected_inputs = Some(vec!["usb".into()]);
+        assert!(!config.selects("new"));
         config.microphone_enabled = true;
         config.speaker_enabled = true;
         for kind in [AudioKind::Microphone, AudioKind::Speaker] {
@@ -337,6 +371,7 @@ mod tests {
         assert!(config.allows_audio(&config.peers[0], AudioKind::Microphone));
         config.peers[0].platform = "android".into();
         config.assign_audio_ports().unwrap();
-        assert_eq!(config.peers[0].direct_audio_port, None);
+        assert_eq!(config.peers[0].direct_audio_port, Some(42472));
+        assert!(config.allows_audio(&config.peers[0], AudioKind::Speaker));
     }
 }

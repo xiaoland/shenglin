@@ -357,7 +357,7 @@ public final class PeerAudioConnection: @unchecked Sendable {
         else if let address = peer.effectiveAudioAddress { try startDirect(address) }
         else { throw audioFailure(L("No audio address configured")) }
         try authenticate(peer, service: .audio(kind: kind))
-        try request(.probe, invitations: peer.platform == .ipad ? invitations : [])
+        try request(.probe, invitations: invitations)
         let reply = try response([String: Bool].self)
         guard reply["available"] == true else { throw audioFailure(L("The other device did not confirm access")) }
         return Capabilities(volume: reply["volume"] == true)
@@ -431,7 +431,7 @@ public final class PeerAudioConnection: @unchecked Sendable {
     public func accept(_ candidate: NWConnection, peer: PairedPeer, direct: Bool = false) throws {
         try start(candidate)
         if direct {
-            guard peer.directAudioPort != nil && peer.platform == .mac else { throw audioFailure(L("Invalid cross-network audio port")) }
+            guard peer.directAudioPort != nil else { throw audioFailure(L("Invalid cross-network audio port")) }
         } else {
             guard let path = candidate.currentPath,
                   path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet) else {

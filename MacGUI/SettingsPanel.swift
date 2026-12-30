@@ -217,23 +217,24 @@ struct SettingsPanel: View {
 
     @ViewBuilder private var audio: some View {
         Section {
-            SwitchRow(L("Share this Mac’s microphone"), isOn: Binding(
-                get: { model.microphoneSharing },
-                set: { model.shareInput(model.sharedInputUID, enabled: $0) }))
-                .disabled(!model.microphoneSharing && model.sharedInputUID == nil)
-            Picker(L("Input source"), selection: Binding(
-                get: { model.sharedInputUID ?? "" },
-                set: { model.shareInput($0, enabled: model.microphoneSharing) }
-            )) {
-                if model.sharedInputUID == nil { Text(L("Choose a microphone")).tag("") }
-                if let uid = model.sharedInputUID, model.physicalInputNames[uid] == nil {
-                    Text(L("Microphone unavailable or access denied")).tag(uid)
-                }
-                ForEach(model.physicalInputNames.keys.sorted(), id: \.self) { uid in
-                    Text(model.physicalInputNames[uid] ?? uid).tag(uid)
+            SwitchRow(L("Share microphone"), isOn: Binding(
+                get: { model.microphoneSharing }, set: model.setMicrophoneSharing))
+            let inputs = model.sharedInputs
+            let available = model.physicalInputNames.keys.sorted()
+            DisclosureGroup(inputs.ids == nil ? L("All microphones") : L("Selected microphones")) {
+                Toggle(L("All microphones"), isOn: Binding(
+                    get: { inputs.ids == nil },
+                    set: { model.selectMicrophones(SharedInputs($0 ? nil : [])) }))
+                    .toggleStyle(.checkbox)
+                ForEach(available + (inputs.ids ?? []).subtracting(available).sorted(), id: \.self) { id in
+                    Toggle(model.physicalInputNames[id] ?? L("Source disconnected"), isOn: Binding(
+                        get: { inputs.allows(id) },
+                        set: { _ in model.selectMicrophones(inputs.toggling(id, available: available)) }))
+                        .toggleStyle(.checkbox)
                 }
             }
-        } footer: { note(L("Share this microphone with all paired Windows devices, including future pairings.")) }
+            if inputs.ids?.isEmpty == true { Text(L("No microphones selected")).foregroundStyle(.secondary) }
+        } footer: { note(L("All current and future paired devices can use shared audio on any reachable network.")) }
 
         Section {
             if model.virtualMicrophoneAvailable {

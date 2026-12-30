@@ -33,15 +33,13 @@ import ShenglinCore
 
     // Keychain access and slow or unreachable peers must not stall audio demand polling.
     private nonisolated static func discover(_ services: [String: NWEndpoint]) async {
-        guard let peers = try? PairingStore.audioPeers(), let settings = try? MicrophoneStore.load() else { return }
+        guard let peers = try? PairingStore.peers(), let settings = try? MicrophoneStore.load(), settings.hasRoomForMicrophones else { return }
         await withTaskGroup(of: Void.self) { group in
             for peer in peers {
                 let id = MicrophoneProtocol.peerID(peer)
                 let service = PeerAudioKind.microphone.instanceName(for: peer, role: peer.localRole.remote)
                 let endpoint = services[service]
-                guard endpoint != nil || peer.effectiveAudioAddress != nil,
-                      settings.needsMicrophoneDiscovery(peerID: id, multipleInputs: peer.platform == .windows)
-                else { continue }
+                guard endpoint != nil || peer.effectiveAudioAddress != nil else { continue }
 
                 group.addTask(priority: .utility) {
                     guard let sources = try? MicrophoneProtocol.sources(peer: peer, discoveredEndpoint: endpoint),

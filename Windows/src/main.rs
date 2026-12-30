@@ -75,10 +75,6 @@ fn run() -> Result<()> {
         "microphone" => {
             if args.len() == 2 && matches!(args[1].as_str(), "on" | "off") {
                 return store.change(|config| {
-                    ensure!(
-                        args[1] == "off" || !config.shared_sources.is_empty(),
-                        tr!(share_usage)
-                    );
                     config.microphone_enabled = args[1] == "on";
                     Ok(())
                 });
@@ -132,22 +128,30 @@ fn run() -> Result<()> {
         "speaker" => set_speaker(&store, &args[1..])?,
         "share" | "unshare" => {
             ensure!(args.len() == 2, tr!(share_usage));
-            if command == "share" {
-                ensure!(
-                    audio::sources()?.iter().any(|source| source.id == args[1]),
-                    tr!(input_missing)
-                );
-            }
+            let all = args[1] == "all";
+            let sources = if all { vec![] } else { audio::sources()? };
             store.change(|config| {
-                config.shared_sources.retain(|source| source != &args[1]);
                 if command == "share" {
-                    if !config.microphone_enabled {
-                        config.shared_sources.clear();
+                    if all {
+                        config.selected_inputs = None;
+                    } else {
+                        ensure!(sources.iter().any(|s| s.id == args[1]), tr!(input_missing));
+                        let selected = config.selected_inputs.get_or_insert_with(Vec::new);
+                        if !selected.contains(&args[1]) {
+                            selected.push(args[1].clone());
+                        }
                     }
-                    config.shared_sources.push(args[1].clone());
                     config.microphone_enabled = true;
-                } else if config.shared_sources.is_empty() {
-                    config.microphone_enabled = false;
+                } else if all {
+                    config.selected_inputs = Some(vec![]);
+                } else {
+                    if config.selected_inputs.is_none() {
+                        ensure!(sources.iter().any(|s| s.id == args[1]), tr!(input_missing));
+                    }
+                    let selected = config
+                        .selected_inputs
+                        .get_or_insert_with(|| sources.into_iter().map(|s| s.id).collect());
+                    selected.retain(|source| source != &args[1]);
                 }
                 Ok(())
             })?;
@@ -293,7 +297,7 @@ fn print_status(store: &Store) -> Result<()> {
     );
     println!(
         "{}",
-        json!({"version":env!("CARGO_PKG_VERSION"),"name":c.name,"enabled":c.enabled,"gain":c.gain,"networkScope":c.network_scope,"microphoneMount":c.mount,"speakerEnabled":c.speaker_enabled,"sharedSources":c.shared_sources,"microphoneEnabled":c.microphone_enabled,
+        json!({"version":env!("CARGO_PKG_VERSION"),"name":c.name,"enabled":c.enabled,"gain":c.gain,"networkScope":c.network_scope,"microphoneMount":c.mount,"speakerEnabled":c.speaker_enabled,"shareAllInputs":c.selected_inputs.is_none(),"sharedSources":c.selected_inputs.as_deref().unwrap_or_default(),"microphoneEnabled":c.microphone_enabled,
         "peers":c.peers.iter().map(|p|json!({"id":p.id(),"name":p.name,"platform":p.platform,"pending":p.pending_until.is_some(),"directAudioPort":p.direct_audio_port})).collect::<Vec<_>>(),"runtime":runtime})
     );
     Ok(())

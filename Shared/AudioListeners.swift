@@ -25,7 +25,7 @@ import Network
         }
         for (id, peer) in peers {
             var bindings = [Binding(peerID: id, port: nil)]
-            if let port = peer.directAudioPort, peer.platform == .mac {
+            if let port = peer.directAudioPort {
                 bindings.append(Binding(peerID: id, port: port))
             }
             for key in bindings where listeners[key] == nil {

@@ -27,7 +27,6 @@ public enum PeerName {
 
 public enum PeerPlatform: String, Codable, Sendable {
     case mac, ipad, android, windows
-    public var providesAudio: Bool { self != .mac }
     public var displayName: String { switch self { case .mac: "Mac"; case .ipad: "iPad"; case .android: "Android"; case .windows: "Windows" } }
 }
 
@@ -46,7 +45,7 @@ public struct PairedPeer: Codable, Sendable {
     public let localRole: PeerRole
     public var peripheralID: UUID?
     public let transport: PeerTransport?
-    /// On the sharing device, a stable port pair for this Mac. Listeners follow the local sharing switches.
+    /// On the sharing device, a stable port pair for this peer. Listeners follow the local sharing switches.
     public var directAudioPort: UInt16?
     /// A stable listening port assigned to each confirmed Mac on the iPad.
     public var directControlPort: UInt16?
@@ -68,8 +67,12 @@ public struct PairedPeer: Codable, Sendable {
             peers[i].directControlPort = port
             used.insert(port)
         }
+        try assignAudioPorts(&peers)
+    }
+
+    static func assignAudioPorts(_ peers: inout [PairedPeer]) throws {
         var audio = Set(peers.compactMap(\.directAudioPort))
-        for i in peers.indices where peers[i].platform == .mac && peers[i].directAudioPort == nil {
+        for i in peers.indices where peers[i].directAudioPort == nil {
             guard let port = stride(from: DirectAudioAddress.firstPort, through: 49150, by: 2)
                 .first(where: { !audio.contains($0) }) else { throw PairingError.invalidMessage }
             peers[i].directAudioPort = port

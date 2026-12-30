@@ -41,6 +41,7 @@ struct PeerDisplay: Identifiable, Equatable {
         return "\(name) · \(transport) · \(spaceAllowed ? (connected ? L("Coordination allowed") : L("Reconnection grace period")) : L("Waiting for proximity requirements"))"
     }
     var control: DirectStatus = .unconfigured
+    var microphonePort: UInt16?
     var acceptsRemote = false
     var direct: Bool { control.connected }
 
@@ -79,7 +80,7 @@ struct PeerDisplay: Identifiable, Equatable {
         return PeerDisplay(id: id, name: peer.name, platform: peer.platform, kind: kind,
                            bluetooth: bluetooth.isReady, lan: lan?.verified == true,
                            spaceAllowed: allowed, pending: pending, control: control?.status ?? .unconfigured,
-                           acceptsRemote: peer.remoteDucking == true)
+                           microphonePort: peer.directAudioPort, acceptsRemote: peer.remoteDucking == true)
     }
 
     func publish() {
@@ -227,29 +228,23 @@ struct PeerDisplay: Identifiable, Equatable {
 
     private let sharing = MicrophoneSharing()
 
-    @Published private(set) var sharedInputUID = MacPreferences.defaults.string(forKey: "sharedInputUID")
+    @Published private(set) var sharedInputs = SharedInputs(defaults: MacPreferences.defaults)
     @Published private(set) var microphoneSharing = MacPreferences.defaults.bool(forKey: "shareAudioInput")
 
-    func shareInput(_ uid: String?, enabled: Bool) {
-        do { try setSharedInput(uid, enabled: enabled) }
-        catch { errorMessage = error.localizedDescription }
+    func selectMicrophones(_ selection: SharedInputs) {
+        sharedInputs = selection
+        selection.save(to: preferences)
+        refreshSharing()
     }
 
-    private func setSharedInput(_ uid: String?, enabled: Bool) throws {
-        if enabled || uid != sharedInputUID {
-            guard let uid, PhysicalInputSource.available().contains(where: { $0.id == uid }) else {
-                throw MicrophoneProtocol.failure(L("Microphone unavailable or access denied"))
-            }
-        }
-        sharedInputUID = uid
-        preferences.set(uid, forKey: "sharedInputUID")
+    func setMicrophoneSharing(_ enabled: Bool) {
         microphoneSharing = enabled
         preferences.set(enabled, forKey: "shareAudioInput")
         refreshSharing()
     }
 
     private func refreshSharing() {
-        sharing.refresh(input: microphoneSharing ? sharedInputUID : nil)
+        sharing.refresh(enabled: microphoneSharing, selection: sharedInputs)
     }
 
     func start() {
@@ -650,7 +645,10 @@ struct PeerDisplay: Identifiable, Equatable {
 
     private func refreshPhysicalInputNames() {
         let names = Dictionary(uniqueKeysWithValues: PhysicalInputSource.available().map { ($0.id, $0.name) })
-        if physicalInputNames != names { physicalInputNames = names }
+        if physicalInputNames != names {
+            physicalInputNames = names
+            if microphoneSharing { refreshSharing() }
+        }
     }
 
     private func performServiceOperation<T: Sendable>(_ operation: @escaping @Sendable () throws -> T) async throws -> T {
@@ -1184,13 +1182,22 @@ struct PeerDisplay: Identifiable, Equatable {
             case .inputs:
                 return .init(microphones: MicrophoneSharing.inputs())
             case .share, .unshare:
-                guard request.value == nil else { throw PairingError.invalidMessage }
-                let enable = request.command == .share
-                try setSharedInput(enable ? request.sourceID : sharedInputUID, enabled: enable)
+                if request.command == .share {
+                    if let ids = request.sourceIDs ?? request.sourceID.map({ [$0] }) {
+                        let available = Set(MicrophoneSharing.inputs().map(\.id))
+                        guard !ids.isEmpty, Set(ids).isSubset(of: available) else {
+                            throw MicrophoneProtocol.failure(L("Microphone unavailable or access denied"))
+                        }
+                        selectMicrophones(SharedInputs(Set(ids)))
+                    } else if request.value == "all" { selectMicrophones(SharedInputs(nil)) }
+                    else { throw PairingError.invalidMessage }
+                }
+                setMicrophoneSharing(request.command == .share)
                 return .init()
             case .peers:
-                return .init(microphonePeers: try PairingStore.audioPeers().map {
-                    ControlMicrophonePeer(id: MicrophoneProtocol.peerID($0), name: $0.name, platform: $0.platform, sharedInputUID: $0.platform == .windows && microphoneSharing ? sharedInputUID : nil)
+                let shared = microphoneSharing ? MicrophoneSharing.inputs().map(\.id).filter(sharedInputs.allows) : []
+                return .init(microphonePeers: try PairingStore.peers().map {
+                    ControlMicrophonePeer(id: MicrophoneProtocol.peerID($0), name: $0.name, platform: $0.platform, sharedInputUIDs: shared)
                 })
             case .mounts:
                 return .init(mounts: try MicrophoneStore.load().devices.filter { $0.remoteSource != nil })

@@ -54,6 +54,8 @@ private struct SpeakerControls {
     private var paired = [String: PairedPeer]()
     private var advertised = [String: NWEndpoint]()
     private var directOnline = Set<String>()
+    private var lanOnline = Set<String>()
+    private var probeDirectNext = Set<String>()
     private let invitations = SpeakerInvitationServer()
     private var probes = [String: PeerAudioConnection]()
     private var nextProbe = [String: TimeInterval]()
@@ -91,7 +93,7 @@ private struct SpeakerControls {
 
     private func refreshPeers() {
         let previous = paired
-        paired = Dictionary(((try? PairingStore.audioPeers()) ?? []).map { peer in
+        paired = Dictionary(((try? PairingStore.peers()) ?? []).map { peer in
             (PeerAudioKind.speaker.instanceName(for: peer, role: peer.localRole.remote), peer)
         }, uniquingKeysWith: { first, _ in first })
         let receivers = Set(paired.compactMap { id, peer in
@@ -101,6 +103,8 @@ private struct SpeakerControls {
             invitations.remove(id)
         }
         invitations.update(peers: receivers)
+        lanOnline.formIntersection(paired.keys)
+        probeDirectNext.removeAll()
         capabilities = capabilities.filter { paired[$0.key] != nil }
         for wire in probes.values { wire.cancel() }
         probes.removeAll()
@@ -125,10 +129,10 @@ private struct SpeakerControls {
     }
 
     private func updateAdvertisements(_ services: [String: NWEndpoint]) {
-        // A direct probe can start before Bonjour finds the iPad. Its timeout
-        // must not count as the first capability check on the new LAN route.
-        for (id, endpoint) in services where advertised[id] != endpoint &&
-            paired[id]?.platform == .ipad && capabilities[id] == nil {
+        // A new advertisement must earn its own authenticated LAN result.
+        for id in paired.keys where advertised[id] != services[id] {
+            lanOnline.remove(id)
+            probeDirectNext.remove(id)
             probes.removeValue(forKey: id)?.cancel()
             nextProbe[id] = nil
         }
@@ -141,9 +145,8 @@ private struct SpeakerControls {
         for (id, peer) in paired where probes[id] == nil &&
             playback?.id != id && now >= nextProbe[id, default: 0] {
             if invitations.isWaiting(id) && !directOnline.contains(id) { continue }
-            // Probe a newly advertised iPad on LAN first, then resume direct standby probes.
-            let endpoint = peer.platform == .ipad && (peer.effectiveAudioAddress == nil || nextProbe[id] == nil && capabilities[id] == nil)
-                ? advertised[id] : nil
+            // Check both paths when available. A failed manual address must not hide a working LAN receiver.
+            let endpoint = probeDirectNext.remove(id) == nil ? advertised[id] : nil
             guard endpoint != nil || peer.effectiveAudioAddress != nil else { continue }
             let probe = PeerAudioConnection(kind: .speaker)
             let tickets = invitations.invitations(for: id)
@@ -153,12 +156,16 @@ private struct SpeakerControls {
                 DispatchQueue.main.async {
                     guard let self, self.probes[id] === probe else { return }
                     self.probes[id] = nil
-                    let starting = (endpoint != nil && peer.effectiveAudioAddress != nil) ||
+                    if endpoint != nil && peer.effectiveAudioAddress != nil { self.probeDirectNext.insert(id) }
+                    let starting = self.probeDirectNext.contains(id) ||
                         (tickets.isEmpty && !self.invitations.invitations(for: id).isEmpty)
                     self.nextProbe[id] = ProcessInfo.processInfo.systemUptime + (starting ? 0 : 10)
                     guard self.playback?.id != id else { return }
                     if let result { self.capabilities[id] = result }
-                    if endpoint == nil {
+                    if endpoint != nil {
+                        if result != nil { self.lanOnline.insert(id) }
+                        else { self.lanOnline.remove(id) }
+                    } else {
                         if result != nil { self.directOnline.insert(id) }
                         else { self.directOnline.remove(id) }
                     }
@@ -179,8 +186,7 @@ private struct SpeakerControls {
             // Discovery can expire while the authenticated stream is still healthy.
             if playback?.id == id || directOnline.contains(id) || invitations.isWaiting(id) { return true }
             // Avoid replacing a newly selected LAN device when its first probe completes.
-            if paired[id]?.platform == .ipad && capabilities[id] == nil && nextProbe[id] == nil { return false }
-            return advertised[id] != nil
+            return lanOnline.contains(id)
         }.sorted().prefix(32)
         let online = Dictionary(uniqueKeysWithValues: onlineIDs.compactMap { id in paired[id].map { (id, $0) } })
         let volumeDriver = driver != nil && Self.supportsVolume
@@ -189,7 +195,7 @@ private struct SpeakerControls {
             let clean = peer.name.replacingOccurrences(of: "\0", with: "")
             let label = PeerName.display(clean, fallback: peer.platform.displayName)
             specs[id] = SpeakerSpec(name: String(decoding: label.utf8.prefix(156), as: UTF8.self),
-                                    volume: volumeDriver && peer.platform == .ipad && capabilities[id]?.volume == true)
+                                    volume: volumeDriver && capabilities[id]?.volume == true)
         }
         let route = try? OutputRoute.current()
         let system = AudioObjectID(kAudioObjectSystemObject)
@@ -240,7 +246,7 @@ private struct SpeakerControls {
         lastFailure = nil
         // Respect an explicit mapping. An automatically learned VPN address
         // should not displace Bonjour when the devices are back on the LAN.
-        let manual = peer.audioAddress != nil && (directOnline.contains(peerID) || invitations.isWaiting(peerID))
+        let manual = !lanOnline.contains(peerID) || peer.audioAddress != nil && (directOnline.contains(peerID) || invitations.isWaiting(peerID))
         start(peer: peer, endpoint: manual ? nil : advertised[peerID], id: peerID)
     }
 
@@ -285,7 +291,7 @@ private struct SpeakerControls {
             do {
                 // Only the first challenge needs time for the background invitation.
                 try wire.connect(peer: peer, discoveredEndpoint: endpoint, waitingForWake: wakingReceiver)
-                let encoder = peer.platform == .ipad ? SpeakerOpusEncoder() : nil
+                let encoder = SpeakerOpusEncoder()
                 let tickets = try DispatchQueue.main.sync {
                     guard let self, self.playback?.wire === wire else { throw audioFailure(L("System audio output changed")) }
                     self.playback?.phase = .requesting

@@ -106,7 +106,7 @@ final class DirectCoordinationTests: XCTestCase {
         }
     }
 
-    func testUpgradeAssignsStablePortsOnlyToMacsWithoutChangingGrants() throws {
+    func testUpgradeAssignsStableAudioPortsToAllPeersWithoutChangingGrants() throws {
         func peer(_ n: UInt8, _ platform: PeerPlatform) throws -> PairedPeer {
             try PairedPeer(key: Data(repeating: n, count: 32), name: "Test", platform: platform, localRole: .responder)
         }
@@ -117,12 +117,12 @@ final class DirectCoordinationTests: XCTestCase {
         var peers = try [peer(2, .mac), existing, peer(3, .android), peer(4, .mac)]
         try PairedPeer.assignDevicePorts(&peers)
         XCTAssertEqual(peers.map(\.directControlPort), [42469, 42468, nil, 42467])
-        XCTAssertEqual(peers.map(\.directAudioPort), [42470, 42472, nil, 42474])
+        XCTAssertEqual(peers.map(\.directAudioPort), [42470, 42472, 42474, 42476])
         XCTAssertEqual(peers.map(\.remoteDucking), [nil, true, nil, nil])
         peers.removeFirst()
         try PairedPeer.assignDevicePorts(&peers)
         XCTAssertEqual(peers.map(\.directControlPort), [42468, nil, 42467])
-        XCTAssertEqual(peers.map(\.directAudioPort), [42472, nil, 42474])
+        XCTAssertEqual(peers.map(\.directAudioPort), [42472, 42474, 42476])
     }
 
     @MainActor func testDiscoveryRoutesAndMediaPortValidation() throws {

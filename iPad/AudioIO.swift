@@ -9,7 +9,7 @@ import Foundation
     private var tapped = false
     private var activated = false
     static let builtInID = "ipad.builtin"
-    private let sourceID: String
+    let sourceID: String
     init(sourceID: String) { self.sourceID = sourceID }
     private static func id(_ port: AVAudioSessionPortDescription) -> String {
         port.portType == .builtInMic ? builtInID : "ipad.port." + port.uid
@@ -116,7 +116,7 @@ import Foundation
         let containsSignal = onFirstAudio != nil && (0..<Int(buffer.frameLength)).contains {
             abs(channels[0][$0]) > 0.0001 || abs(channels[1][$0]) > 0.0001
         }
-        // Idle packets keep control flowing before the Mac starts playing.
+        // Idle packets keep control flowing before playback starts.
         // Counting those toward pre-roll can leave an empty queue at the first note.
         if onFirstAudio != nil && !containsSignal {
             slots.signal()

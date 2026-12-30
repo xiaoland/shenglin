@@ -17,7 +17,6 @@ import java.io.PrintWriter
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import local.shenglin.transport.PeerTransport
-import local.shenglin.transport.AudioKind
 import uniffi.shenglin_core.QuietDemand
 import local.shenglin.speaker.SpeakerSharing
 
@@ -36,7 +35,7 @@ data class ServiceUiState(
     val speakerStatus: String = "",
     val statusIsError: Boolean = false,
     val inputs: Map<String, String> = emptyMap(),
-    val inputID: String = "android.builtin",
+    val inputIDs: Set<String>? = null,
     val needsPermission: Boolean = false,
 )
 
@@ -234,11 +233,8 @@ class PeerService : Service() {
         transport?.setEnabled(false)
         updateLifetime(); reconcile()
     }
-    fun selectMicrophone(id: String) {
-        if (id == microphone.sourceID || id !in microphone.inputs()) return
-        microphone.update(false, null, emptyList())
-        preferences.edit().putString("sharedInputUID", id).apply()
-        microphone.sourceID = id
+    fun selectMicrophones(ids: Set<String>?) {
+        microphone.select(ids)
         inputsChanged()
     }
 
@@ -256,12 +252,24 @@ class PeerService : Service() {
         if (enabled || microphoneEnabled) promote(microphoneEnabled, false)
         updateLifetime(); publish()
     }
+    private var addingDevice = false
+
+    fun setAddingDevice(visible: Boolean) {
+        addingDevice = visible
+        // Pairing can use the bound activity without starting recording observation or a foreground service.
+        if (!running) {
+            if (visible) transport?.start() else transport?.stop()
+        }
+        publish()
+    }
+
     private fun updateLifetime() {
         val active = enabled || microphoneEnabled || speakerEnabled
         if (active && !running) {
             running = true; transport?.start(); observer.start(); handler.post(tick)
         } else if (!active) {
-            running = false; handler.removeCallbacks(tick); observer.stop(); transport?.stop()
+            running = false; handler.removeCallbacks(tick); observer.stop()
+            if (!addingDevice) transport?.stop()
             stopForeground(STOP_FOREGROUND_REMOVE); foreground = false; notificationText = ""; stopSelf()
         }
     }
@@ -274,8 +282,8 @@ class PeerService : Service() {
     }
     private fun refreshAudio() {
         val peers = transport ?: return
-        if (microphoneEnabled) microphone.update(true, peers.audioAddress(), peers.audioPeers(AudioKind.MICROPHONE))
-        if (speakerEnabled) speaker.update(true, peers.audioAddress(), peers.audioPeers(AudioKind.SPEAKER))
+        if (microphoneEnabled) microphone.update(true, peers.audioAddress(), peers.audioPeers())
+        if (speakerEnabled) speaker.update(true, peers.audioAddress(), peers.audioPeers())
     }
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
@@ -294,7 +302,7 @@ class PeerService : Service() {
             transport?.pairingSnapshot() ?: PairingState.Idle, wantsInput,
             if (needsPermission) getString(R.string.mic_permission_denied) else microphone.status,
             microphone.capturing, preferences.getBoolean("receiveAudio", false), speaker.status, statusIsError,
-            microphone.inputs(), microphone.sourceID, needsPermission)
+            microphone.inputs(), microphone.selection, needsPermission)
         val text = "$enabled|$microphoneEnabled|${microphone.status}|$speakerEnabled|${speaker.status}"
         if (foreground && text != notificationText) { notificationText = text; getSystemService(NotificationManager::class.java).notify(1, notification(microphoneEnabled, speakerEnabled)) }
     }
@@ -318,7 +326,6 @@ class PeerService : Service() {
     fun forget(id: String) { checkNotNull(transport) { getString(R.string.connection_not_ready) }.forget(id) }
     fun refreshBluetooth() { transport?.refreshBluetooth(); publish() }
     private fun requireTransport(): PeerTransport {
-        check(enabled || microphoneEnabled || speakerEnabled) { getString(R.string.enable_features) }
         return checkNotNull(transport) { getString(R.string.connection_not_ready) }
     }
     override fun onBind(intent: Intent): IBinder = binder
@@ -327,6 +334,7 @@ class PeerService : Service() {
         microphoneEnabled = false; speakerEnabled = false
         getSystemService(AudioManager::class.java).unregisterAudioDeviceCallback(deviceChanges)
         enabled = false
+        addingDevice = false
         transport?.setEnabled(false)
         updateLifetime()
         reconcile()

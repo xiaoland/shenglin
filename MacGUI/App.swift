@@ -204,22 +204,23 @@ private struct PeerRow: View {
             } else {
                 VStack(alignment: .leading, spacing: 11) {
                     HStack {
-                        if peer.platform.providesAudio {
-                            NativeButton(peer.platform == .ipad ? L("Manual Address…") : L("Direct Audio…")) { editingAudio = true }
-                                .sheet(isPresented: $editingAudio) { AudioAddressSheet(model: model, peer: peer) }
-                            NativeButton(L("Mount Microphone…")) { showingMicrophone = true }
-                                .disabled(!model.virtualMicrophoneAvailable)
-                                .help(model.virtualMicrophoneAvailable ? L("Choose an authorized microphone") : L("Install the driver in Audio Devices first"))
-                                .sheet(isPresented: $showingMicrophone) {
-                                    RemoteMicrophonePanel(model: model, initialPeer: peer.id)
-                                }
-                        }
+                        NativeButton(peer.platform == .ipad ? L("Manual Address…") : L("Direct Audio…")) { editingAudio = true }
+                            .sheet(isPresented: $editingAudio) { AudioAddressSheet(model: model, peer: peer) }
+                        NativeButton(L("Mount Microphone…")) { showingMicrophone = true }
+                            .disabled(!model.virtualMicrophoneAvailable)
+                            .help(model.virtualMicrophoneAvailable ? L("Choose an authorized microphone") : L("Install the driver in Audio Devices first"))
+                            .sheet(isPresented: $showingMicrophone) {
+                                RemoteMicrophonePanel(model: model, initialPeer: peer.id)
+                            }
                         Spacer()
                         NativeButton(L("Unpair…"), flat: true, destructive: true) { confirmingRemoval = true }
                             .confirmationDialog(L("Unpair %@?", peer.name), isPresented: $confirmingRemoval) {
                                 Button(L("Unpair"), role: .destructive) { model.removePeer(peer.id) }
                                 Button(L("Keep Paired"), role: .cancel) {}
                             } message: { Text(L("Coordination will stop for this device only.")) }
+                    }
+                    if let port = peer.microphonePort {
+                        LabeledContent(L("Microphone port"), value: String(port))
                     }
                     if case .pad(_, let target) = peer.kind, peer.bluetooth || peer.lan || !peer.direct {
                         if let target {

@@ -26,6 +26,7 @@ struct ControlRequest: Codable, Sendable {
     var value: String?
     var browser: BrowserSnapshot?
     var sourceID: String?
+    var sourceIDs: [String]?
     var gain: Float?
 }
 
@@ -64,7 +65,7 @@ struct ControlStatus: Codable {
     let error: String
 }
 
-struct ControlMicrophonePeer: Codable { let id: String; let name: String; let platform: PeerPlatform; var sharedInputUID: String? }
+struct ControlMicrophonePeer: Codable { let id: String; let name: String; let platform: PeerPlatform; var sharedInputUIDs: [String] }
 
 struct ControlResponse: Codable, Sendable {
     var ok = true

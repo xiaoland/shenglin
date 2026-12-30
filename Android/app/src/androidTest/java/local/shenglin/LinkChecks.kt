@@ -3,8 +3,8 @@ package local.shenglin
 import android.app.Instrumentation
 import android.content.ContextWrapper
 import android.net.nsd.NsdServiceInfo
+import android.net.nsd.NsdManager
 import android.os.SystemClock
-import local.shenglin.transport.AudioKind
 import local.shenglin.transport.PairingState
 import local.shenglin.transport.PeerTransport
 import org.json.JSONObject
@@ -12,7 +12,7 @@ import java.io.File
 import java.util.concurrent.FutureTask
 
 /** Independent app identities using Android NSD, real TCP sockets and encrypted stores. */
-internal fun Instrumentation.checkLinks() {
+internal fun Instrumentation.checkLinks(audioOnly: Boolean) {
     fun <T> main(action: () -> T) = FutureTask(action).apply { runOnMainSync(this) }.get()
     val root = File(targetContext.cacheDir, "links-${SystemClock.elapsedRealtime()}")
     val events = mutableListOf<String>()
@@ -29,7 +29,7 @@ internal fun Instrumentation.checkLinks() {
         return PeerTransport(targetContext, listener, SecureStore(isolated)).apply {
             setDeviceName(name)
             setNetworkScope("lan")
-            setEnabled(true)
+            setEnabled(!audioOnly)
             start()
         }
     }
@@ -46,6 +46,24 @@ internal fun Instrumentation.checkLinks() {
     fun PeerTransport.ready() = peers().singleOrNull()?.let { it.lanConnected && it.spaceEligible && !it.pending } == true
     try {
         await("network") { listOf(a, b, marker).all { JSONObject(it.diagnostics()).getBoolean("lanNetworkAvailable") } }
+        if (audioOnly) {
+            // The three isolated identities share one system NSD resolver on older phones.
+            // Only B needs to browse for the pairing code in this check.
+            val name = "InputCheck" + SystemClock.elapsedRealtime()
+            main {
+                marker.stop()
+                targetContext.getSystemService(NsdManager::class.java).stopServiceDiscovery(checkNotNull(a.pairDiscovery))
+                a.setDeviceName(name)
+                a.beginPairing()
+            }
+            await("discover while paused") { b.discovered().any { it.name == name } }
+            main { b.pair(name, (a.pairingSnapshot() as PairingState.Waiting).code) }
+            await("pairing while paused") {
+                listOf(a, b).all { it.peers().singleOrNull()?.run { lanConnected && !spaceEligible && !pending } == true }
+            }
+            AudioRuntimeChecks.checkSelection(this, main { a.audioPeers().single() })
+            return
+        }
         val failed = main { checkNotNull(b.pairDiscovery) }
         main { failed.onStartDiscoveryFailed(PeerTransport.Service.PAIR.type, 3) }
         await("pair search restarted") { b.pairDiscovery != null && b.pairDiscovery !== failed }
@@ -78,8 +96,8 @@ internal fun Instrumentation.checkLinks() {
         await("authentication") { a.ready() && b.ready() }
         main {
             val id = a.peers().single().id
-            check(a.audioPeers(AudioKind.MICROPHONE).single().id == id)
-            check(a.audioPeers(AudioKind.SPEAKER).isEmpty())
+            check(a.audioPeers().single().id == id)
+            check(a.audioPeers().single().directAudioPort != null)
             check("audio" in events)
             a.setLocalRecording(true)
         }
@@ -117,7 +135,7 @@ internal fun Instrumentation.checkLinks() {
         main { marker.pair("CheckA", (a.pairingSnapshot() as PairingState.Waiting).code) }
         await("two distinct links") {
             marker.ready() && b.ready() && a.peers().size == 2 && a.peers().all { it.lanConnected && !it.pending } &&
-                a.audioPeers(AudioKind.MICROPHONE).size == 2
+                a.audioPeers().size == 2
         }
         main {
             check(a.stateDiscovery === search && b.stateDiscovery == null && marker.stateDiscovery == null)

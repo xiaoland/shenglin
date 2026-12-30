@@ -25,6 +25,9 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.List
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
@@ -34,6 +37,9 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -117,10 +123,23 @@ class MainActivity : ComponentActivity() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun ShenglinApp(state: ServiceUiState, service: PeerService?, prefs: SharedPreferences, toggle: (Boolean) -> Unit, microphone: (Boolean) -> Unit, speaker: (Boolean) -> Unit, bluetooth: () -> Unit) {
     val context = LocalContext.current
-    val connectionsEnabled = state.enabled || state.microphoneEnabled || state.speakerEnabled
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     var page by rememberSaveable { mutableStateOf("home") }
+    if (page == "add" && service != null) {
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        DisposableEffect(service, lifecycle) {
+            val observer = object : DefaultLifecycleObserver {
+                override fun onStart(owner: LifecycleOwner) = service.setAddingDevice(true)
+                override fun onStop(owner: LifecycleOwner) = service.setAddingDevice(false)
+            }
+            lifecycle.addObserver(observer)
+            onDispose {
+                lifecycle.removeObserver(observer)
+                service.setAddingDevice(false)
+            }
+        }
+    }
     var parentPage by rememberSaveable { mutableStateOf("devices") }
     var detailId by rememberSaveable { mutableStateOf<String?>(null) }
     var pairId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -171,24 +190,32 @@ class MainActivity : ComponentActivity() {
                                 Switch(state.microphoneEnabled, onCheckedChange = microphone, enabled = service != null,
                                     modifier = Modifier.semantics { contentDescription = context.getString(R.string.share_mic) })
                             }
-                            if (state.inputs.size > 1 || state.inputID != "android.builtin") {
-                                var expanded by remember { mutableStateOf(false) }
-                                Box {
-                                    TextButton(onClick = { expanded = true }) {
-                                        Text(context.getString(R.string.input_source, state.inputs[state.inputID] ?: context.getString(R.string.mic_unavailable)))
-                                        Icon(Icons.Outlined.ArrowDropDown, null)
-                                    }
-                                    DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
-                                        state.inputs.forEach { (id, name) ->
-                                            DropdownMenuItem(text = { Text(name) }, onClick = {
-                                                expanded = false
-                                                service?.selectMicrophone(id)
-                                            })
-                                        }
+                            var expanded by remember { mutableStateOf(false) }
+                            val selected = state.inputIDs
+                            val summary = selected?.let { ids ->
+                                ids.joinToString { state.inputs[it] ?: context.getString(R.string.mic_unavailable) }
+                                    .ifEmpty { context.getString(R.string.no_inputs_selected) }
+                            } ?: context.getString(R.string.all_microphones)
+                            Box {
+                                TextButton(onClick = { expanded = true }) {
+                                    Text(context.getString(R.string.input_source, summary))
+                                    Icon(Icons.Outlined.ArrowDropDown, null)
+                                }
+                                DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+                                    DropdownMenuItem(text = { Text(context.getString(R.string.all_microphones)) },
+                                        modifier = Modifier.semantics { role = Role.Checkbox; toggleableState = ToggleableState(selected == null) },
+                                        leadingIcon = { Checkbox(selected == null, null) },
+                                        onClick = { service?.selectMicrophones(if (selected == null) emptySet() else null) })
+                                    val checked = selected ?: state.inputs.keys
+                                    (state.inputs.keys + checked).forEach { id ->
+                                        DropdownMenuItem(text = { Text(state.inputs[id] ?: context.getString(R.string.mic_unavailable)) },
+                                            modifier = Modifier.semantics { role = Role.Checkbox; toggleableState = ToggleableState(id in checked) },
+                                            leadingIcon = { Checkbox(id in checked, null) },
+                                            onClick = { service?.selectMicrophones(if (id in checked) checked - id else checked + id) })
                                     }
                                 }
                             }
-                            Text(state.microphoneStatus)
+                            if (summary != state.microphoneStatus) Text(state.microphoneStatus)
                             if (state.needsPermission) TextButton(onClick = { microphone(true) }) { Text(context.getString(R.string.permissions)) }
                         } }
                     }
@@ -238,7 +265,6 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 "add" -> {
-                    if (!connectionsEnabled) item { InfoCard(context.getString(R.string.enable_connections), context.getString(R.string.connections_required)); Button(onClick = { toggle(true) }) { Text(context.getString(R.string.enable_auto)) } }
                     item { Text(context.getString(R.string.enter_here_elsewhere), style = MaterialTheme.typography.titleMedium) }
                     item {
                         OutlinedCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -247,13 +273,13 @@ class MainActivity : ComponentActivity() {
                                 Text(pairing.code, style = MaterialTheme.typography.displaySmall, fontFamily = FontFamily.Monospace)
                                 Text(context.getString(R.string.code_instructions, prefs.getString("name", Build.MODEL)))
                                 TextButton(onClick = { service?.cancelPairing() }) { Text(context.getString(R.string.cancel_code)) }
-                            } else Button(onClick = { act { service?.beginPairing() } }, enabled = connectionsEnabled) { Text(context.getString(R.string.show_code)) }
+                            } else Button(onClick = { act { service?.beginPairing() } }, enabled = service != null) { Text(context.getString(R.string.show_code)) }
                             context.pairingMessage(pairing)?.let { Text(it, color = if (pairing == PairingState.Failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant) }
                         } }
                     }
                     item { Text(context.getString(R.string.enter_peer_code), style = MaterialTheme.typography.titleMedium); Text(context.getString(R.string.show_code_instructions)) }
                     items(state.discovered, key = { it.id }) { peer ->
-                        OutlinedCard(onClick = { pairId = peer.id; code = "" }, enabled = connectionsEnabled, modifier = Modifier.fillMaxWidth()) {
+                        OutlinedCard(onClick = { pairId = peer.id; code = "" }, enabled = service != null, modifier = Modifier.fillMaxWidth()) {
                             ListItem(headlineContent = { Text(peer.name) }, supportingContent = { Text(context.platform(peer.platform)) }, trailingContent = { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null) })
                         }
                     }

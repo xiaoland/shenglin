@@ -9,6 +9,8 @@ import android.net.nsd.NsdServiceInfo
 import android.os.Bundle
 import android.os.IBinder
 import android.os.SystemClock
+import local.shenglin.microphone.MicrophoneSharing
+import local.shenglin.speaker.SpeakerSharing
 import local.shenglin.transport.AudioKind
 import local.shenglin.transport.AudioPeer
 import local.shenglin.transport.PeerAudioServer
@@ -36,6 +38,53 @@ import uniffi.shenglin_core.sha256
 
 /** 临时配对只用于本机认证客户端；保留原有关系，不保存音频或输出密钥。 */
 object AudioRuntimeChecks {
+    // Use an isolated preference file and the just-paired Android identity. Never request a permitted stream.
+    internal fun checkSelection(test: Instrumentation, peer: AudioPeer) {
+        val file = "input-check-" + SystemClock.elapsedRealtime()
+        val context = object : ContextWrapper(test.targetContext) {
+            override fun getSharedPreferences(name: String, mode: Int) = super.getSharedPreferences(file, mode)
+        }
+        val mic = MicrophoneSharing(context, {}, {})
+        val speaker = SpeakerSharing(context) {}
+        val address = InetSocketAddress("127.0.0.1", checkNotNull(peer.directAudioPort))
+        val output = InetSocketAddress("127.0.0.1", address.port + 1)
+        fun list() = Client(address, peer.key).use { client ->
+            client.request(JSONObject().put("operation", "list"))
+            val rows = client.json().getJSONArray("sources")
+            (0 until rows.length()).map { rows.getJSONObject(it).getString("id") }.toSet()
+        }
+        try {
+            test.runOnMainSync {
+                mic.update(false, null, listOf(peer))
+                speaker.update(false, null, listOf(peer))
+            }
+            checkClosed(address)
+            checkClosed(output)
+            test.runOnMainSync { speaker.update(true, null, listOf(peer)) }
+            Client(output, peer.key, "speaker").use { it.probe() }
+            checkClosed(address)
+            test.runOnMainSync { mic.update(true, null, listOf(peer)) }
+            val all = mic.inputs().keys
+            check(all.isNotEmpty() && list() == all)
+            if (all.size > 1) {
+                val excluded = all.first()
+                test.runOnMainSync { mic.select(all - excluded) }
+                check(list() == all - excluded)
+                Client(address, peer.key).use { client ->
+                    client.request(JSONObject().put("operation", "stream").put("sourceID", excluded))
+                    check(client.json().getString("error") == context.getString(R.string.mic_denied))
+                }
+            }
+            test.runOnMainSync { mic.select(null); mic.update(false, null, listOf(peer)) }
+            checkClosed(address)
+            Client(output, peer.key, "speaker").use { it.probe() }
+            check(!mic.capturing)
+        } finally {
+            test.runOnMainSync { mic.close(); speaker.close() }
+            context.deleteSharedPreferences(file)
+        }
+    }
+
     @JvmStatic fun run(test: Instrumentation, result: Bundle, speaker: Boolean) {
         val context = test.targetContext
         val preferences = context.getSharedPreferences("preferences", Context.MODE_PRIVATE)
@@ -50,7 +99,7 @@ object AudioRuntimeChecks {
         val root = saved?.let { JSONObject(String(it, Charsets.UTF_8)) } ?: JSONObject()
         val peers = root.optJSONArray("peers") ?: JSONArray().also { root.put("peers", it) }
         peers.put(JSONObject().put("id", id).put("key", Base64.getEncoder().encodeToString(key)).put("role", "responder")
-            .put("name", "音频验收客户端").put("platform", "mac").put("pending", false))
+            .put("name", "音频验收客户端").put("platform", "android").put("pending", false))
         store.write(root.toString().toByteArray(Charsets.UTF_8))
         var service: PeerService? = null
         val bound = CountDownLatch(1)
@@ -95,7 +144,8 @@ object AudioRuntimeChecks {
             Client(endpoint, key).use { list ->
                 list.request(JSONObject().put("operation", "list"))
                 val sources = list.json().getJSONArray("sources")
-                check(sources.length() == 1 && sources.getJSONObject(0).getString("id") == "android.builtin")
+                val expected = state().inputs.keys.intersect(state().inputIDs ?: state().inputs.keys)
+                check((0 until sources.length()).map { sources.getJSONObject(it).getString("id") }.toSet() == expected)
             }
             check(!state().microphoneCapturing) { "列出输入不能开始采集" }
             test.runOnMainSync { activity.moveTaskToBack(true) }

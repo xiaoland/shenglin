@@ -22,7 +22,7 @@
 | A | 分别启停协同、供音和接收。暂停协同应保留仍在使用的共享会话 | [Android 服务存活条件与前台类型](../../Android/app/src/main/java/local/shenglin/PeerService.kt)、[Mac 后台代理](../../Mac/MicrophoneAgent.swift)、[Windows 服务主循环](../../Windows/src/main.rs)及 iPad 的前后台策略 |
 | B | 以验证码建立信任，确认后激活、同步名称、单独移除设备。过期验证码退出等待 | [配对状态与握手](../../Shared/WiFiPairing.swift)、[SPAKE2 和角色认证](../../Core/src/lib.rs)、各端密钥存储与待激活记录 |
 | C | 每对设备只按选定的 Wi-Fi 或 LAN 证据及可用的蓝牙条件协同。短断连有宽限，主动暂停或变更条件后重算 | [RustSpaceGate](../../Core/src/lib.rs) 的证据组合、20 秒宽限和各端证据生命周期。Windows 仅提供网络证据 |
-| D | 共享选定的麦克风给所有已配对设备，关闭后停止供音 | [共享开关和输入列表](../../Windows/src/store.rs)与移动端的输入选择 |
+| D | 向所有已配对设备共享麦克风，默认全部，可多选，关闭后停止供音 | [共享开关和输入列表](../../Windows/src/store.rs)与移动端的输入选择 |
 | E | 独立接受已配对设备的扬声器请求 | [接收开关和已激活的配对](../../iPad/AudioSharing.swift) |
 | F | 在物理局域网发布和发现获准的音频用途，单个监听失败不阻塞其他监听 | [Bonjour 与 NSD 绑定](../../Android/app/src/main/java/local/shenglin/transport/PeerAudioServer.kt)按关系、用途、地址维护，独立重试 |
 | G | 每项音频授权适用于所有网络。撤权关闭该项的所有路径，探测不占用硬件 | [直连端口对与单独监听](../../Shared/AudioListeners.swift)、[地址、认证与探测](../../Shared/PeerAudioConnection.swift)。麦克风和扬声器仍各自验权 |

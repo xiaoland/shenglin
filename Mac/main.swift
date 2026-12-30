@@ -49,12 +49,16 @@ case "microphone", "control":
         send(.init(command: command, value: parts.last))
     }
     if remote {
-        if parts.count == 2, parts[0] == "share" { send(.init(command: .share, sourceID: parts[1])) }
+        if parts.first == "share", parts.count >= 2 {
+            let ids = Array(parts.dropFirst())
+            if ids == ["all"] { send(.init(command: .share, value: "all")) }
+            send(.init(command: .share, sourceIDs: ids))
+        }
         if parts.count == 3, parts[0] == "mount" { send(.init(command: .mount, value: parts[1], sourceID: parts[2])) }
         if parts.count == 3, parts[0] == "gain", let gain = Float(parts[2]), MicrophoneGain.values.contains(gain) {
             send(.init(command: .gain, value: parts[1], gain: gain))
         }
-        print(L("Microphone operation failed: %@", L("Usage: microphone peers|inputs|share <input ID>|unshare|mounts|sources <peer ID>|mount <peer ID> <input ID>|unmount <selector>|gain <selector> <1|2|4|8>")))
+        print(L("Microphone operation failed: %@", L("Usage: microphone peers|inputs|share all|<input ID>...|unshare|mounts|sources <peer ID>|mount <peer ID> <input ID>|unmount <selector>|gain <selector> <1|2|4|8>")))
         exit(1)
     }
     if parts == ["pair", "code"] {

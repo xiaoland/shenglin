@@ -35,12 +35,12 @@ internal class SpeakerSharing(private val context: Context, private val changed:
         val waiting = when {
             !enabled -> UiMessage(R.string.reception_off)
             address == null && peers.none { it.directAudioPort != null } -> UiMessage(R.string.waiting_lan)
-            peers.isEmpty() -> UiMessage(R.string.waiting_for_paired_mac)
-            else -> UiMessage(R.string.waiting_for_mac)
+            peers.isEmpty() -> UiMessage(R.string.waiting_for_pairing_audio)
+            else -> UiMessage(R.string.waiting_for_audio)
         }
         if (waiting != availability) {
             availability = waiting
-            report(waiting)
+            if (!inUse.get() || !enabled) report(waiting)
         }
         server.update(address, if (enabled) peers else emptyList())
     }
@@ -80,7 +80,7 @@ internal class SpeakerSharing(private val context: Context, private val changed:
             track.play()
             check(track.playState == AudioTrack.PLAYSTATE_PLAYING) { context.getString(R.string.playback_denied) }
             wire.respond(JSONObject().put("ready", true))
-            main.post { if (wire.isOpen) report(UiMessage(R.string.playing_from, listOf(peer.name))) }
+            main.post { if (wire.isOpen) report(UiMessage(R.string.connected_waiting_audio, listOf(peer.name))) }
             val samples = FloatArray(SpeakerPcm.samplesPerPacket)
             var packets = 0
             while (wire.isOpen) {
@@ -94,6 +94,7 @@ internal class SpeakerSharing(private val context: Context, private val changed:
                     if (written == 0) Thread.sleep(4)
                     offset += written
                 }
+                if (packets == 0) main.post { if (wire.isOpen) report(UiMessage(R.string.playing_from, listOf(peer.name))) }
                 packets++
                 if (packets % SpeakerPcm.acknowledgementInterval == 0) wire.send(byteArrayOf(3))
             }

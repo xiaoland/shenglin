@@ -5,14 +5,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AudioBindingTest {
-    @Test fun supportedAudioKinds() {
-        assertEquals(AudioKind.entries, audioKinds("mac"))
-        for (platform in listOf("android", "ipad", "windows")) {
-            assertEquals(listOf(AudioKind.MICROPHONE), audioKinds(platform))
-        }
-    }
-
-    private val peer = AudioPeer("id", "Mac", ByteArray(32), "responder", null)
+    private val peer = AudioPeer("id", "Studio", ByteArray(32), "responder", null)
     private val lan = InetAddress.getByName("192.0.2.2")
 
     @Test fun assignsFreeEvenPortsWithoutReusingSavedPairs() {

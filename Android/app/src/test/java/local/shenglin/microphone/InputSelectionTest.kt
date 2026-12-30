@@ -9,6 +9,16 @@ class InputSelectionTest {
     private val back = bottom.copy(id = 24, address = "back")
     private val usb = InputPort(31, AudioDeviceInfo.TYPE_USB_DEVICE, "card=1", "USB")
 
+    @Test fun allInputsFollowHotplugButExplicitSelectionsNeverExpand() {
+        val (a, b, c) = inputIDs(listOf(bottom, back, usb))
+        val all: Set<String>? = null
+        assertTrue(listOf(a, b, c).all { all.allows(it) })
+        val selected = setOf(b, c)
+        assertEquals(listOf(c, b), listOf(c, a, b).filter { selected.allows(it) })
+        assertFalse(selected.allows(a))
+        assertFalse(emptySet<String>().allows(a))
+    }
+
     @Test fun builtInRoutesStayDistinctWhenReorderedOrUnplugged() {
         assertEquals(listOf("android.back", "android.builtin"), inputIDs(listOf(back, bottom)))
         assertEquals(listOf("android.back"), inputIDs(listOf(back)))

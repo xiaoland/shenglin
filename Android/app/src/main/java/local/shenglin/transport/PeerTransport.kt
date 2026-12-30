@@ -372,13 +372,13 @@ class PeerTransport(private val context: Context, private val listener: Listener
     }
 
     internal fun audioAddress(): InetAddress? = lan?.address
-    internal fun audioPeers(kind: AudioKind) = peers.values.filter { !it.pending && kind in audioKinds(it.platform) }
+    internal fun audioPeers() = peers.values.filterNot { it.pending }
         .map { AudioPeer(it.id, it.name, it.key.clone(), it.localRole, it.directAudioPort) }
 
     private fun assignAudioPorts() {
         val used = peers.values.mapNotNullTo(mutableSetOf()) { it.directAudioPort }
         for (peer in peers.values) {
-            if (!peer.pending && peer.platform == "mac" && peer.directAudioPort == null) {
+            if (!peer.pending && peer.directAudioPort == null) {
                 peer.directAudioPort = nextAudioPort(used)
                 peer.directAudioPort?.let { used.add(it) }
             }
@@ -857,7 +857,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
             val peer = PeerRecord(key, item.getString("name"), platform, role).apply {
                 pendingExpiresAtMillis = expiresAt.takeIf { pending }
                 if (!pending) {
-                    if (platform == "mac") directAudioPort = item.optInt("directAudioPort").takeIf { it in 42470..49150 && it % 2 == 0 }
+                    directAudioPort = item.optInt("directAudioPort").takeIf { it in 42470..49150 && it % 2 == 0 }
                 }
             }
             if (peer.id != item.getString("id")) throw JSONException(context.getString(R.string.invalid_id))

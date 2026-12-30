@@ -48,7 +48,7 @@ struct RemoteMicrophonePanel: View {
         .padding(24).frame(width: 520)
         .task {
             do {
-                peers = try PairingStore.audioPeers()
+                peers = try PairingStore.peers()
                 if let initialPeer { selected = MicrophoneProtocol.peerID(try model.audioPeer(initialPeer)) }
             } catch { message = error.localizedDescription }
         }

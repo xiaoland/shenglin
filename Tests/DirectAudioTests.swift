@@ -4,6 +4,25 @@ import XCTest
 @testable import ShenglinCore
 
 final class DirectAudioTests: XCTestCase {
+    func testSharedInputsFollowRoutesUntilCustomized() throws {
+        let name = "inputs-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let all = SharedInputs(defaults: defaults)
+        XCTAssertTrue(all.allows("hotplug"))
+        defaults.set("usb", forKey: "sharedInputUID")
+        XCTAssertEqual(SharedInputs(defaults: defaults).ids, ["usb"])
+        let two = all.toggling("front", available: ["front", "back", "usb"])
+        two.save(to: defaults)
+        XCTAssertEqual(SharedInputs(defaults: defaults).ids, ["back", "usb"])
+        XCTAssertFalse(two.allows("hotplug"))
+        XCTAssertFalse(two.allows("front"))
+        SharedInputs([]).save(to: defaults)
+        XCTAssertFalse(SharedInputs(defaults: defaults).allows("usb"))
+        all.save(to: defaults)
+        XCTAssertNil(SharedInputs(defaults: defaults).ids)
+    }
+
     func testAddressAndPorts() throws {
         for name in ["100.64.0.3", "192.168.1.42", "speaker", "speaker.example.net", "2001:db8::9"] {
             XCTAssertEqual(try DirectAudioAddress(host: name).host, name)
@@ -20,7 +39,7 @@ final class DirectAudioTests: XCTestCase {
                           server: @escaping (PeerAudioConnection) throws -> Void,
                           client: (PairedPeer) throws -> Void) throws {
         let key = Data(repeating: 0x57, count: 32)
-        var remote = try PairedPeer(key: key, name: "Mac", platform: .mac, localRole: .responder)
+        var remote = try PairedPeer(key: key, name: "Studio", platform: .android, localRole: .responder)
         if allowed { remote.directAudioPort = 42470 }
         let receiver = remote
         var peer = try PairedPeer(key: wrongKey ? Data(repeating: 0x99, count: 32) : key,

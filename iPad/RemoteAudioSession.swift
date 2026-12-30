@@ -31,7 +31,7 @@ import Foundation
             case (.microphone, .microphone): throw audioFailure(L("Another device is using the microphone"))
             case (.microphone, .speaker): throw audioFailure(L("Stop using the iPad as a remote microphone first"))
             case (.speaker, .microphone): throw audioFailure(L("Stop remote playback on the iPad first"))
-            case (.speaker, .speaker): throw audioFailure(L("Another Mac is streaming audio"))
+            case (.speaker, .speaker): throw audioFailure(L("Another device is streaming audio"))
             }
         }
         if S.kind == .microphone { try prepareCapture() }

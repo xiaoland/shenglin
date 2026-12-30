@@ -22,7 +22,7 @@ struct PairedPeer {
 }
 enum PairingStore {
     static var saved = [PairedPeer()]
-    static func audioPeers() throws -> [PairedPeer] { saved }
+    static func peers() throws -> [PairedPeer] { saved }
 }
 enum PeerAudioKind {
     case microphone
@@ -83,7 +83,7 @@ try MicrophoneStore.apply(select, to: local)
 try MicrophoneStore.apply(.addDefault(name: "C"), to: local)
 let peerID = MicrophoneProtocol.peerID(PairedPeer())
 let beforeDiscovery = try MicrophoneStore.load()
-precondition(beforeDiscovery.needsMicrophoneDiscovery(peerID: peerID, multipleInputs: false))
+precondition(beforeDiscovery.hasRoomForMicrophones)
 await RemoteMicrophoneDiscovery.check([:])
 let denied = try MicrophoneStore.load()
 precondition(denied == beforeDiscovery && MicrophoneProtocol.queries == 1)
@@ -99,12 +99,12 @@ try MicrophoneStore.update { $0 = beforeDiscovery }
 PairingStore.saved = [PairedPeer()]
 await RemoteMicrophoneDiscovery.check([:])
 await RemoteMicrophoneDiscovery.check([:])
-precondition(MicrophoneProtocol.queries == 3)
+// A phone may expose another input after the first successful mount.
+precondition(MicrophoneProtocol.queries == 4)
 try MicrophoneStore.mountDiscovered(peerID: peerID, microphones: [phone, phone])
 let discovered = try MicrophoneStore.load()
 precondition(discovered.devices.count == 2 && discovered.devices.contains(lanMic))
-precondition(!discovered.needsMicrophoneDiscovery(peerID: peerID, multipleInputs: false))
-precondition(discovered.needsMicrophoneDiscovery(peerID: peerID, multipleInputs: true))
+precondition(discovered.hasRoomForMicrophones)
 let remote = try mount().selector
 try MicrophoneStore.apply(.gain(4), to: remote)
 try MicrophoneStore.mountDiscovered(peerID: peerID, microphones: [phone])
@@ -145,7 +145,7 @@ for (selector, scope) in [(local, MicrophoneStore.Removal.any), (remote, .remote
 // A list request may finish after explicit removal. It cannot undo the edit.
 try MicrophoneStore.mountDiscovered(peerID: peerID, microphones: [phone])
 let devices = try MicrophoneStore.load()
-precondition(devices.devices.isEmpty && !devices.needsMicrophoneDiscovery(peerID: peerID, multipleInputs: false))
+precondition(devices.devices.isEmpty && devices.hasRoomForMicrophones)
 let other = PeerMicrophone(id: "other", name: "Other", sampleRate: 48000, channels: 1)
 try MicrophoneStore.mountDiscovered(peerID: peerID, microphones: [phone, other])
 let onlyOther = try MicrophoneStore.load().devices

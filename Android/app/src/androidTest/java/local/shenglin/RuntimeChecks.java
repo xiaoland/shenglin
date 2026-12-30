@@ -43,8 +43,14 @@ public final class RuntimeChecks extends Instrumentation {
                 finish(Activity.RESULT_OK, result);
                 return;
             }
+            if ("audio-scope".equals(mode)) {
+                LinkChecksKt.checkLinks(this, true);
+                result.putString("stream", "暂停协同时配对、默认关闭、扬声器独立探测、输入列表与未选输入拒绝通过");
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
             if ("links".equals(mode)) {
-                LinkChecksKt.checkLinks(this);
+                LinkChecksKt.checkLinks(this, false);
                 result.putString("stream", "搜索恢复、配对、授权撤销、暂停释放、重连、多设备共用搜索和逐台移除通过\n");
                 finish(Activity.RESULT_OK, result);
                 return;

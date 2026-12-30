@@ -113,6 +113,32 @@ public struct RemoteMicrophoneSource: Codable, Hashable, Sendable {
     }
 }
 
+/// nil follows hotplug. An empty explicit selection never grants access to a fallback.
+public struct SharedInputs: Equatable, Sendable {
+    public let ids: Set<String>?
+
+    public init(_ ids: Set<String>?) { self.ids = ids }
+
+    public init(defaults: UserDefaults) {
+        if let stored = defaults.stringArray(forKey: "sharedInputUIDs") { ids = Set(stored) }
+        else if let legacy = defaults.string(forKey: "sharedInputUID") { ids = [legacy] }
+        else { ids = nil }
+    }
+
+    public func save(to defaults: UserDefaults) {
+        defaults.set(ids?.sorted(), forKey: "sharedInputUIDs")
+        defaults.removeObject(forKey: "sharedInputUID")
+    }
+
+    public func allows(_ id: String) -> Bool { ids?.contains(id) ?? true }
+
+    public func toggling(_ id: String, available: [String]) -> SharedInputs {
+        var selected = ids ?? Set(available)
+        if allows(id) { selected.remove(id) } else { selected.insert(id) }
+        return SharedInputs(selected)
+    }
+}
+
 public struct PeerMicrophone: Codable, Identifiable, Sendable {
     public let id: String
     public let name: String

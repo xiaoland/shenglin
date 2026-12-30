@@ -17,7 +17,6 @@
     <string name="audio_interrupted">%1$s connection interrupted: %2$s</string>
     <string name="audio_name_conflict">%1$s service name conflict</string>
     <string name="audio_service_failed">%1$s service startup failed: %2$s</string>
-    <string name="waiting_for_paired_mac">Waiting for a paired Mac</string>
     <string name="waiting_for_paired_receiver">Waiting for a paired receiver</string>
     <string name="auto_coordination">Auto Coordination</string>
     <string name="auto_description">Coordinate volume with paired devices nearby.</string>
@@ -59,7 +58,6 @@
     <string name="connection">Connection</string>
     <string name="connection_not_ready">The connection service is not ready</string>
     <string name="connection_summary">Connected: %1$d of %2$d paired</string>
-    <string name="connections_required">Turn on Auto Coordination, microphone sharing or Remote Speaker to add a device.</string>
     <string name="coordination_settings">Coordination Settings</string>
     <string name="corrupt_pairing">Corrupt pairing record</string>
     <string name="create_peripheral_failed">Could not create Bluetooth peripheral service</string>
@@ -72,14 +70,10 @@
     <string name="discovery_failed">Pairing discovery failed: %1$d</string>
     <string name="either_required">Bluetooth or network</string>
     <string name="eligible_count">Devices meeting proximity requirements: %1$d</string>
-    <string name="enable_auto">Turn on Auto Coordination</string>
-    <string name="enable_connections">Enable device connections first</string>
-    <string name="enable_features">Turn on Auto Coordination or remote audio first</string>
     <string name="enabled">On</string>
     <string name="enter_code">Enter the 6-digit pairing code</string>
     <string name="enter_here_elsewhere">Enter this device’s code on another device</string>
     <string name="enter_peer_code">Or enter the other device’s code</string>
-    <string name="finish_mac_pairing">Finish pairing with the Mac first</string>
     <string name="finish_pairing">Finish pairing first</string>
     <string name="fixed_volume">Volume is fixed on this device. No adjustment made.</string>
     <string name="follow_system">Follow System</string>
@@ -199,9 +193,8 @@
     <string name="sharing_off">Sharing off</string>
     <string name="sharing_stopped">Sharing stopped</string>
     <string name="show_code">Show Pairing Code</string>
-    <string name="show_code_instructions">Connect to the same LAN and show the code in Shenglin on a Mac, iPad or Android device.</string>
+    <string name="show_code_instructions">Connect both devices to the same LAN and show the pairing code on the other device.</string>
     <string name="speaker">Speaker</string>
-    <string name="speaker_busy">Another Mac is streaming audio</string>
     <string name="speaker_error">Speaker: %1$s</string>
     <string name="startup_failed">Startup failed: %1$s</string>
     <string name="status_save_failed">Could not save state version</string>
@@ -239,7 +232,6 @@
     <string name="volume_rejected">The system rejected the volume adjustment</string>
     <string name="volume_restored">Media volume restored</string>
     <string name="volume_unchanged">Media volume unchanged</string>
-    <string name="waiting_for_mac">Waiting for audio from a Mac</string>
     <string name="waiting_for_receiver">Waiting for a device to use the microphone</string>
     <string name="waiting_lan">Waiting for LAN connection</string>
     <string name="waiting_proximity">Waiting for proximity requirements</string>
@@ -253,4 +245,10 @@
     <string name="input_source">Input source · %1$s</string>
     <string name="sharing_scope">All current and future paired devices can use shared audio on any reachable network.</string>
     <string name="back_mic">Back microphone</string>
+    <string name="waiting_for_pairing_audio">No paired devices</string>
+    <string name="waiting_for_audio">Waiting for audio</string>
+    <string name="speaker_busy">Another device is streaming audio</string>
+    <string name="all_microphones">All microphones</string>
+    <string name="no_inputs_selected">No microphones selected</string>
+    <string name="connected_waiting_audio">Connected to %1$s. Waiting for audio.</string>
 </resources>

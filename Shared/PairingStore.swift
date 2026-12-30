@@ -41,15 +41,11 @@ public enum PairingStore {
               Set(peers.map(\.key)).count == peers.count else { throw PairingError.invalidMessage }
         #if !os(macOS)
         try PairedPeer.assignDevicePorts(&peers)
+        #else
+        try PairedPeer.assignAudioPorts(&peers)
         #endif
         return peers
     }
-
-    #if os(macOS)
-    public static func audioPeers() throws -> [PairedPeer] {
-        try peers().filter { $0.platform.providesAudio }
-    }
-    #endif
 
     private static func add(_ peer: PairedPeer) throws -> PairedPeer {
         var saved = try peers()
@@ -58,6 +54,8 @@ public enum PairingStore {
         saved.append(peer)
         #if !os(macOS)
         try PairedPeer.assignDevicePorts(&saved)
+        #else
+        try PairedPeer.assignAudioPorts(&saved)
         #endif
         try store(saved, peersAccount)
         return saved[index]
@@ -182,7 +180,6 @@ public enum PairingStore {
             guard peer.platform == .ipad else { throw PairingError.invalidMessage }
             peer.discoveredRoute = route
         case .address(let address):
-            guard peer.platform.providesAudio else { throw PairingError.invalidMessage }
             peer.audioAddress = address
         #endif
         }

@@ -17,7 +17,8 @@ import UIKit
     private var notifications = [NSObjectProtocol]()
     private var permissionRequest = 0
     private var preference: String { kind == .microphone ? "shareAudioInput" : "receiveAudio" }
-    private(set) var sourceID = UserDefaults.standard.string(forKey: "sharedInputUID") ?? MicrophoneCapture.builtInID
+    private(set) var selection = SharedInputs(defaults: .standard)
+    private var sharedInputs: [PeerMicrophone] { inputs.filter { selection.allows($0.id) } }
     private(set) var inputs = [PeerMicrophone]()
     private var permitted: Bool { kind == .speaker || AVAudioApplication.shared.recordPermission == .granted }
     private var interrupted = false
@@ -55,7 +56,7 @@ import UIKit
 
     deinit { notifications.forEach(NotificationCenter.default.removeObserver) }
 
-    // Give the Mac time to discover the listener and finish selecting the output.
+    // Give the sender time to discover the listener and finish selecting the output.
     // Once audio starts the playback session owns background execution.
     private func beginHandoff() {
         guard enabled, !peers.isEmpty, handoff == .invalid, session.stream(SpeakerPlayback.self)?.hasPlayedAudio != true,
@@ -93,15 +94,17 @@ import UIKit
             }
             let wasPlaying = kind == .speaker && running
             if interrupted || note.name != AVAudioSession.interruptionNotification { stopStream() }
-            reconcile(message: wasPlaying ? LocalizedStatus("Playback interrupted. Start playback again from your Mac.") : nil)
+            reconcile(message: wasPlaying ? LocalizedStatus("Playback interrupted. Restart playback on the sending device.") : nil)
         }
     }
 
-    func selectInput(_ id: String) {
-        guard kind == .microphone, sourceID != id, inputs.contains(where: { $0.id == id }) else { return }
-        stopStream()
-        sourceID = id
-        UserDefaults.standard.set(id, forKey: "sharedInputUID")
+    func selectInputs(_ selection: SharedInputs) {
+        guard kind == .microphone else { return }
+        self.selection = selection
+        selection.save(to: .standard)
+        if let capture = session.stream(MicrophoneCapture.self), !selection.allows(capture.sourceID) {
+            stopStream()
+        }
         reconcile()
     }
 
@@ -126,8 +129,7 @@ import UIKit
     }
 
     func update(peers: [PairedPeer]) {
-        let allowed = peers.filter { kind == .microphone || $0.platform == .mac }
-        self.peers = Dictionary(uniqueKeysWithValues: allowed.map { (MicrophoneProtocol.peerID($0), $0) })
+        self.peers = Dictionary(uniqueKeysWithValues: peers.map { (MicrophoneProtocol.peerID($0), $0) })
         reconcile()
     }
 
@@ -141,7 +143,7 @@ import UIKit
             }
             inputs = MicrophoneCapture.inputs()
         }
-        let missing = kind == .microphone && !inputs.contains(where: { $0.id == sourceID })
+        let missing = kind == .microphone && sharedInputs.isEmpty
         let available = !interrupted && permitted && (kind == .speaker || (foreground && !missing))
         if kind == .speaker {
             SpeakerInvitations.shared.retainOnly(enabled ? Set(peers.keys) : [])
@@ -158,13 +160,14 @@ import UIKit
         else if kind == .microphone {
             if running { status = LocalizedStatus("Sharing microphone") }
             else if !foreground { status = LocalizedStatus("Return to the iPad to use it again") }
+            else if selection.ids?.isEmpty == true { status = LocalizedStatus("No microphones selected") }
             else if missing { status = LocalizedStatus("Source disconnected") }
             else { status = peers.isEmpty ? LocalizedStatus("No devices added") : LocalizedStatus("Waiting for a device to use the microphone") }
         } else if let activeID, let peerID = clients[activeID]?.binding.peerID, let name = peers[peerID]?.name {
             status = session.stream(SpeakerPlayback.self)?.hasPlayedAudio == true ? LocalizedStatus("Playing audio from %@", name) :
                 LocalizedStatus("Connected to %@. Waiting for audio.", name)
         } else {
-            status = peers.isEmpty ? LocalizedStatus("No devices added") : LocalizedStatus("Waiting for audio from a Mac")
+            status = peers.isEmpty ? LocalizedStatus("No devices added") : LocalizedStatus("Waiting for audio")
         }
         changed()
         listeners.update(enabled && available ? peers : [:], accept: { [weak self] connection, peer, binding in
@@ -216,12 +219,12 @@ import UIKit
                 case .list:
                     let sources = DispatchQueue.main.sync {
                         guard let self, self.clients[id] != nil else { return [PeerMicrophone]() }
-                        return self.inputs.filter { $0.id == self.sourceID }
+                        return self.sharedInputs
                     }
                     try wire.respond(["sources": sources])
                 case .stream(let source):
                     let samples = try DispatchQueue.main.sync {
-                        guard let self, self.sourceID == source else { throw audioFailure(L("Microphone unavailable or access denied")) }
+                        guard let self, self.sharedInputs.contains(where: { $0.id == source }) else { throw audioFailure(L("Microphone unavailable or access denied")) }
                         return try self.start(MicrophoneCapture(sourceID: source), for: id).samples
                     }
                     try wire.respond(MicrophoneFormat())
@@ -246,7 +249,7 @@ import UIKit
                         let audio = edit == nil ? frame : try wire.next()
                         let pcm = try decoder?.decode(audio) ?? SpeakerPlayback.uncompressed(audio)
                         guard slots.wait(timeout: .now() + 0.3) == .success else {
-                            problem = LocalizedStatus("Playback is falling behind. Start streaming again from your Mac.")
+                            problem = LocalizedStatus("Playback is falling behind. Restart playback on the sending device.")
                             throw audioFailure(L("Remote playback buffer full"))
                         }
                         received += 1

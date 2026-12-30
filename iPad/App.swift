@@ -58,13 +58,20 @@ private struct MainView: View {
 
                 Section {
                     DeviceSwitch(L("Share microphone"), value: Binding(get: { server.microphoneEnabled }, set: server.setMicrophoneEnabled))
-                    if server.microphoneInputs.count > 1 || server.microphoneSource != MicrophoneCapture.builtInID {
-                        Picker(L("Input source"), selection: Binding(get: { server.microphoneSource }, set: server.selectMicrophone)) {
-                            if !server.microphoneInputs.contains(where: { $0.id == server.microphoneSource }) {
-                                Text(L("Source disconnected")).tag(server.microphoneSource)
-                            }
-                            ForEach(server.microphoneInputs, id: \.id) { input in Text(input.name).tag(input.id) }
+                    let selection = server.microphoneSelection
+                    let inputs = server.microphoneInputs
+                    let available = inputs.map(\.id)
+                    DisclosureGroup {
+                        Toggle(L("All microphones"), isOn: Binding(
+                            get: { selection.ids == nil },
+                            set: { server.selectMicrophones(SharedInputs($0 ? nil : [])) }))
+                        ForEach(available + (selection.ids ?? []).subtracting(available).sorted(), id: \.self) { id in
+                            Toggle(inputs.first(where: { $0.id == id })?.name ?? L("Source disconnected"), isOn: Binding(
+                                get: { selection.allows(id) },
+                                set: { _ in server.selectMicrophones(selection.toggling(id, available: available)) }))
                         }
+                    } label: {
+                        Text(selection.ids == nil ? L("All microphones") : L("Selected microphones"))
                     }
                     Text(server.microphoneStatus.description).foregroundStyle(.secondary)
                     DeviceSwitch(L("Use as Remote Speaker"), value: Binding(get: { server.speakerEnabled }, set: server.setSpeakerEnabled))
@@ -101,15 +108,13 @@ private struct MainView: View {
                         DisclosureGroup {
                             LabeledContent(L("Connection"), value: peer.link)
                             LabeledContent(L("Automatic volume reduction"), value: server.enabled ? peer.space : L("Paused"))
-                            if peer.isMac {
-                                if let port = peer.directControlPort {
-                                    DisclosureGroup(L("Manual connection details")) {
+                            if let audio = peer.directAudioPort {
+                                DisclosureGroup(L("Manual connection details")) {
+                                    if let port = peer.directControlPort {
                                         LabeledContent(L("Device port"), value: String(port))
-                                        if let audio = peer.directAudioPort {
-                                            LabeledContent(L("Microphone port"), value: String(audio))
-                                            LabeledContent(L("Speaker port"), value: String(Int(audio) + 1))
-                                        }
                                     }
+                                    LabeledContent(L("Microphone port"), value: String(audio))
+                                    LabeledContent(L("Speaker port"), value: String(Int(audio) + 1))
                                 }
                             }
                             Button(L("Unpair"), role: .destructive) {

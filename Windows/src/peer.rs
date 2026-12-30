@@ -267,7 +267,7 @@ fn microphone_session(
     }
     let sources = crate::audio::sources()?
         .into_iter()
-        .filter(|s| config.shared_sources.contains(&s.id))
+        .filter(|s| config.selects(&s.id))
         .collect::<Vec<_>>();
     let id = match &request {
         AudioRequest::List => return wire.json(json!({"sources":sources})),
@@ -393,7 +393,7 @@ impl AudioEndpoint {
     fn allows_source(self, config: &Config, peer: &Peer, id: &str) -> bool {
         self.authorized(config, peer, AudioKind::Microphone)
             .is_some()
-            && config.shared_sources.iter().any(|s| s == id)
+            && config.selects(id)
     }
 
     // Recheck grants and port ownership after a handshake and during capture.
@@ -506,7 +506,6 @@ mod tests {
             ..Config::default()
         };
         config.microphone_enabled = true;
-        config.shared_sources.push("mic".into());
         let lan = AudioEndpoint::Lan("192.168.1.2".parse().unwrap());
         let mic = AudioEndpoint::direct(&peer, Microphone).unwrap();
         let speaker = AudioEndpoint::direct(&peer, Speaker).unwrap();
@@ -516,13 +515,20 @@ mod tests {
         config.speaker_enabled = true;
         assert!(speaker.authorized(&config, &peer, Speaker).is_some());
         assert!(mic.authorized(&config, &peer, Speaker).is_none());
+        assert!(mic.allows_source(&config, &peer, "hotplug"));
+        config.selected_inputs = Some(vec!["mic".into()]);
+        assert!(!mic.allows_source(&config, &peer, "hotplug"));
         config.enabled = false;
-        config.shared_sources.push("other".into());
+        config
+            .selected_inputs
+            .as_mut()
+            .unwrap()
+            .push("other".into());
         for path in [lan, mic] {
             assert!(path.allows_source(&config, &peer, "mic"));
             assert!(path.allows_source(&config, &peer, "other"));
         }
-        config.shared_sources.remove(0);
+        config.selected_inputs.as_mut().unwrap().remove(0);
         for path in [lan, mic] {
             assert!(!path.allows_source(&config, &peer, "mic"));
             assert!(path.allows_source(&config, &peer, "other"));
@@ -532,9 +538,9 @@ mod tests {
         assert!(mic.authorized(&config, &peer, Microphone).is_none());
         assert!(speaker.authorized(&config, &peer, Speaker).is_none());
         assert!(lan.authorized(&config, &peer, Microphone).is_some());
-        config.shared_sources.clear();
+        config.selected_inputs.as_mut().unwrap().clear();
         assert!(lan.authorized(&config, &peer, Microphone).is_none());
-        config.shared_sources.push("mic".into());
+        config.selected_inputs = Some(vec!["mic".into()]);
         config.peers[0] = peer.clone();
         config.peers[0].pending_until = Some(123);
         assert!(lan.authorized(&config, &peer, Microphone).is_none());

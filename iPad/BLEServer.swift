@@ -166,8 +166,8 @@ struct PairedPeerDisplay: Identifiable, Equatable {
     }
 
     var microphoneInputs: [PeerMicrophone] { microphone.inputs }
-    var microphoneSource: String { microphone.sourceID }
-    func selectMicrophone(_ id: String) { microphone.selectInput(id) }
+    var microphoneSelection: SharedInputs { microphone.selection }
+    func selectMicrophones(_ inputs: SharedInputs) { microphone.selectInputs(inputs) }
 
     func setSpeakerEnabled(_ value: Bool) { speaker.setEnabled(value) }
 

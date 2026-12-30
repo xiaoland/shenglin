@@ -64,7 +64,7 @@ do {
     try PairingStore.change(.remoteDucking(true), for: wifi.key)
     preconditionFailure("Android cannot be granted direct coordination")
 } catch PairingError.invalidMessage {}
-try check(PairingStore.audioPeers().map(\.key) == [wifi.key], "confirmed Android provides audio")
+try check(PairingStore.peers().map(\.key) == [wifi.key], "confirmed Android provides audio")
 let renamed = try PairingStore.change(.name("  Renamed  "), for: wifi.key)
 check(renamed.name == "Renamed", "live state must use the persisted display name")
 try check(PairingStore.peers().first?.audioAddress == address, "renaming must preserve the audio address")

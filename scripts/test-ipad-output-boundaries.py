@@ -13,9 +13,9 @@ volume_state = volume[volume.index('    private var snapshot:'):volume.index('  
 volume_methods = volume[volume.index('    func setSpeakerVolume('):volume.rindex('\n}')].replace('UserDefaults.standard', 'preferences')
 server_methods = server[server.index('    private func prepareForSharedInput('):server.index('    private func receivePeerUpdate(')].replace('UserDefaults.standard', 'preferences')
 sharing = (root / 'iPad/AudioSharing.swift').read_text()
-events = sharing[sharing.index('    private func handle('):sharing.index('    func selectInput(')]
+events = sharing[sharing.index('    private func handle('):sharing.index('    func selectInputs(')]
 save = sharing[sharing.index('    private func saveEnabled('):sharing.index('    func update(peers:')].replace('UserDefaults.standard', 'preferences')
-preference = sharing[sharing.index('    private var preference:'):sharing.index('    private(set) var sourceID')]
+preference = sharing[sharing.index('    private var preference:'):sharing.index('    private(set) var selection')]
 restore = next(line for line in sharing.splitlines() if 'enabled = UserDefaults.standard.bool' in line).replace('UserDefaults.standard', 'preferences')
 source = r'''import Foundation
 import AVFAudio
