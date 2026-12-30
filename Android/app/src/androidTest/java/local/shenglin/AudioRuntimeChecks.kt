@@ -63,6 +63,15 @@ object AudioRuntimeChecks {
             checkClosed(output)
             test.runOnMainSync { speaker.update(true, null, listOf(peer)) }
             Client(output, peer.key, "speaker").use { it.probe() }
+            Client(output, peer.key, "speaker").use { client ->
+                val audio = context.getSystemService(AudioManager::class.java)
+                val baseline = audio.activePlaybackConfigurations.size
+                client.startPlayback()
+                client.playPackets(8, silent = true)
+                test.waitForIdleSync()
+                check(speaker.status == context.getString(R.string.connected_waiting_audio, peer.name))
+                check(audio.activePlaybackConfigurations.size == baseline)
+            }
             checkClosed(address)
             test.runOnMainSync { mic.update(true, null, listOf(peer)) }
             val all = mic.inputs().keys
@@ -341,10 +350,10 @@ object AudioRuntimeChecks {
             request(JSONObject().put("operation", "play"))
             check(json().getBoolean("ready"))
         }
-        fun playPackets(count: Int) {
+        fun playPackets(count: Int, silent: Boolean = false) {
             val packet = ByteBuffer.allocate(7681).order(ByteOrder.LITTLE_ENDIAN).put(2)
             repeat(960) {
-                val wave = kotlin.math.sin(2 * Math.PI * it / 96).toFloat()
+                val wave = if (silent) 0f else kotlin.math.sin(2 * Math.PI * it / 96).toFloat()
                 packet.putFloat(wave * 0.03f).putFloat(wave * 0.015f)
             }
             repeat(count) {

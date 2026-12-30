@@ -76,14 +76,23 @@ internal class SpeakerSharing(private val context: Context, private val changed:
         try {
             check(wire.isOpen && track.state == AudioTrack.STATE_INITIALIZED) { context.getString(R.string.output_unavailable) }
             wake.acquire()
-            track.play()
-            check(track.playState == AudioTrack.PLAYSTATE_PLAYING) { context.getString(R.string.playback_denied) }
             wire.respond(JSONObject().put("ready", true))
             main.post { if (wire.isOpen) report(UiMessage(R.string.connected_waiting_audio, listOf(peer.name))) }
             val samples = FloatArray(SpeakerPcm.samplesPerPacket)
             var packets = 0
+            var playing = false
             while (wire.isOpen) {
                 SpeakerPcm.decode(wire.next(), samples)
+                packets++
+                // The sender keeps the connection alive with silent frames before audio starts.
+                if (!playing && samples.none { kotlin.math.abs(it) > 0.0001f }) {
+                    if (packets % SpeakerPcm.acknowledgementInterval == 0) wire.send(byteArrayOf(3))
+                    continue
+                }
+                if (!playing) {
+                    track.play()
+                    check(track.playState == AudioTrack.PLAYSTATE_PLAYING) { context.getString(R.string.playback_denied) }
+                }
                 val deadline = SystemClock.elapsedRealtime() + 300
                 var offset = 0
                 while (offset < samples.size) {
@@ -93,8 +102,10 @@ internal class SpeakerSharing(private val context: Context, private val changed:
                     if (written == 0) Thread.sleep(4)
                     offset += written
                 }
-                if (packets == 0) main.post { if (wire.isOpen) report(UiMessage(R.string.playing_from, listOf(peer.name))) }
-                packets++
+                if (!playing) {
+                    playing = true
+                    main.post { if (wire.isOpen) report(UiMessage(R.string.playing_from, listOf(peer.name))) }
+                }
                 if (packets % SpeakerPcm.acknowledgementInterval == 0) wire.send(byteArrayOf(3))
             }
         } finally {

@@ -33,9 +33,12 @@ internal fun Instrumentation.checkLinks(audioOnly: Boolean) {
             start()
         }
     }
-    val a = main { device("CheckA") }
+    val suffix = SystemClock.elapsedRealtime()
+    val offerName = "CheckA$suffix"
+    val markerName = "CheckC$suffix"
+    val a = main { device(offerName) }
     val b = main { device("CheckB") }
-    val marker = main { device("CheckC") }
+    val marker = main { device(markerName) }
     fun await(step: String, condition: () -> Boolean) {
         repeat(180) {
             if (main(condition)) return
@@ -64,34 +67,40 @@ internal fun Instrumentation.checkLinks(audioOnly: Boolean) {
             AudioRuntimeChecks.checkSelection(this, main { a.audioPeers().single() })
             return
         }
+        // All three identities run in one process. Legacy NSD only accepts one
+        // pending resolution per client, so let only the pairing initiator browse.
+        fun stopBrowsing(device: PeerTransport) {
+            targetContext.getSystemService(NsdManager::class.java).stopServiceDiscovery(checkNotNull(device.pairDiscovery))
+        }
+        main { stopBrowsing(a); stopBrowsing(marker) }
         val failed = main { checkNotNull(b.pairDiscovery) }
         main { failed.onStartDiscoveryFailed(PeerTransport.Service.PAIR.type, 3) }
         await("pair search restarted") { b.pairDiscovery != null && b.pairDiscovery !== failed }
         main { a.beginPairing() }
-        await("discovery") { b.discovered().any { it.name == "CheckA" } }
+        await("discovery") { b.discovered().any { it.name == offerName } }
         // Withdraw a real, resolvable service in the same main-loop turn as its lookup.
         val browser = main { checkNotNull(b.pairDiscovery) }
-        val offer = NsdServiceInfo().apply { serviceName = "CheckA"; serviceType = PeerTransport.Service.PAIR.type }
+        val offer = NsdServiceInfo().apply { serviceName = offerName; serviceType = PeerTransport.Service.PAIR.type }
         main { failed.onServiceLost(offer) }
-        main { check(b.discovered().any { it.id == "CheckA" }) }
+        main { check(b.discovered().any { it.id == offerName }) }
         main { browser.onServiceFound(offer); browser.onServiceLost(offer) }
-        await("withdrawn") { b.discovered().none { it.id == "CheckA" } }
+        await("withdrawn") { b.discovered().none { it.id == offerName } }
         // B resolves one service at a time. Seeing C means A's lookup is finished.
         main { marker.beginPairing() }
-        await("next resolution") { b.discovered().any { it.id == "CheckC" } }
+        await("next resolution") { b.discovered().any { it.id == markerName } }
         main {
-            check(b.discovered().none { it.id == "CheckA" }) { "已撤下的设备被迟到的 NSD 回调重新显示" }
-            check(a.discovered().none { it.id == "CheckA" })
+            check(b.discovered().none { it.id == offerName }) { "已撤下的设备被迟到的 NSD 回调重新显示" }
+            check(a.discovered().none { it.id == offerName })
             browser.onServiceFound(offer)
         }
-        await("rediscovery") { b.discovered().any { it.id == "CheckA" } }
+        await("rediscovery") { b.discovered().any { it.id == offerName } }
         main { marker.cancelPairing() }
-        await("unregister") { b.discovered().none { it.id == "CheckC" } }
+        await("unregister") { b.discovered().none { it.id == markerName } }
         main {
             val code = (a.pairingSnapshot() as PairingState.Waiting).code
-            b.pair("CheckA", code)
+            b.pair(offerName, code)
             b.cancelPairing()
-            b.pair("CheckA", code)
+            b.pair(offerName, code)
         }
         await("authentication") { a.ready() && b.ready() }
         main {
@@ -130,9 +139,15 @@ internal fun Instrumentation.checkLinks(audioOnly: Boolean) {
         // A dials B and C. The two authenticated sockets have one browsing lifetime.
         val search = main { checkNotNull(a.stateDiscovery) }
         val first = main { a.peers().single().id }
-        main { a.beginPairing() }
-        await("second offer") { marker.discovered().any { it.name == "CheckA" } }
-        main { marker.pair("CheckA", (a.pairingSnapshot() as PairingState.Waiting).code) }
+        main {
+            stopBrowsing(a)
+            stopBrowsing(b)
+            marker.stop()
+            marker.start()
+            a.beginPairing()
+        }
+        await("second offer") { marker.discovered().any { it.name == offerName } }
+        main { marker.pair(offerName, (a.pairingSnapshot() as PairingState.Waiting).code) }
         await("two distinct links") {
             marker.ready() && b.ready() && a.peers().size == 2 && a.peers().all { it.lanConnected && !it.pending } &&
                 a.audioPeers().size == 2
