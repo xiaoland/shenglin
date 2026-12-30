@@ -35,7 +35,7 @@ internal class SpeakerSharing(private val context: Context, private val changed:
         val waiting = when {
             !enabled -> UiMessage(R.string.reception_off)
             address == null && peers.none { it.directAudioPort != null } -> UiMessage(R.string.waiting_lan)
-            peers.isEmpty() -> UiMessage(R.string.authorize_mac)
+            peers.isEmpty() -> UiMessage(R.string.waiting_for_paired_mac)
             else -> UiMessage(R.string.waiting_for_mac)
         }
         if (waiting != availability) {

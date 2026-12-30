@@ -78,12 +78,9 @@ internal fun Instrumentation.checkLinks() {
         await("authentication") { a.ready() && b.ready() }
         main {
             val id = a.peers().single().id
-            events.clear()
-            a.setShared(id, AudioKind.MICROPHONE, true)
-            check(AudioKind.MICROPHONE in a.peers().single().shared)
-            a.setShared(id, AudioKind.MICROPHONE, true)
-            a.setShared(id, AudioKind.MICROPHONE, false)
-            check(AudioKind.MICROPHONE !in a.peers().single().shared && events == listOf("audio", "audio"))
+            check(a.audioPeers(AudioKind.MICROPHONE).single().id == id)
+            check(a.audioPeers(AudioKind.SPEAKER).isEmpty())
+            check("audio" in events)
             a.setLocalRecording(true)
         }
         await("demand") { JSONObject(b.diagnostics()).getInt("activeLeaseCount") == 1 }
@@ -119,7 +116,8 @@ internal fun Instrumentation.checkLinks() {
         await("second offer") { marker.discovered().any { it.name == "CheckA" } }
         main { marker.pair("CheckA", (a.pairingSnapshot() as PairingState.Waiting).code) }
         await("two distinct links") {
-            marker.ready() && b.ready() && a.peers().size == 2 && a.peers().all { it.lanConnected && !it.pending }
+            marker.ready() && b.ready() && a.peers().size == 2 && a.peers().all { it.lanConnected && !it.pending } &&
+                a.audioPeers(AudioKind.MICROPHONE).size == 2
         }
         main {
             check(a.stateDiscovery === search && b.stateDiscovery == null && marker.stateDiscovery == null)

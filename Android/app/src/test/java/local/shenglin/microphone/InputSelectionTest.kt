@@ -1,0 +1,24 @@
+package local.shenglin.microphone
+
+import android.media.AudioDeviceInfo
+import org.junit.Assert.*
+import org.junit.Test
+
+class InputSelectionTest {
+    private val bottom = InputPort(22, AudioDeviceInfo.TYPE_BUILTIN_MIC, "bottom", "Phone")
+    private val back = bottom.copy(id = 24, address = "back")
+    private val usb = InputPort(31, AudioDeviceInfo.TYPE_USB_DEVICE, "card=1", "USB")
+
+    @Test fun builtInRoutesStayDistinctWhenReorderedOrUnplugged() {
+        assertEquals(listOf("android.back", "android.builtin"), inputIDs(listOf(back, bottom)))
+        assertEquals(listOf("android.back"), inputIDs(listOf(back)))
+        assertEquals(listOf("android.builtin"), inputIDs(listOf(bottom)))
+    }
+
+    @Test fun externalSelectionTracksAddressAndNeverBecomesTheBuiltInInput() {
+        val selected = inputIDs(listOf(bottom, usb)).last()
+        assertEquals(selected, inputIDs(listOf(usb.copy(id = 42), bottom)).first())
+        assertFalse(selected in inputIDs(listOf(bottom, usb.copy(address = "card=2"))))
+        assertEquals(2, inputIDs(listOf(usb, usb.copy(id = 43))).distinct().size)
+    }
+}

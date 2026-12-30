@@ -11,16 +11,14 @@
     <string name="advertise_failed">無法啟動藍牙廣播</string>
     <string name="advertise_restart_failed">無法重啟藍牙廣播</string>
     <string name="advertising_failed">藍牙廣播失敗：%1$d</string>
-    <string name="allow_mic">允許使用內建麥克風</string>
-    <string name="allow_playback">允許投放音訊</string>
     <string name="already_paired">該裝置已經配對</string>
     <string name="app_name">聲鄰</string>
     <string name="audio_discovery_failed">%1$s發現服務失敗：%2$d</string>
     <string name="audio_interrupted">%1$s連線服務中斷：%2$s</string>
     <string name="audio_name_conflict">%1$s服務名稱衝突</string>
     <string name="audio_service_failed">%1$s服務啟動失敗：%2$s</string>
-    <string name="authorize_mac">請在裝置詳情中授權 Mac</string>
-    <string name="authorize_receiver">請在裝置詳情中授權接收裝置</string>
+    <string name="waiting_for_paired_mac">等待配對 Mac</string>
+    <string name="waiting_for_paired_receiver">等待配對接收裝置</string>
     <string name="auto_coordination">自動協同</string>
     <string name="auto_description">開啟後，與同一空間內已配對的裝置協調音量。</string>
     <string name="auto_paused">自動協同已暫停</string>
@@ -70,7 +68,7 @@
     <string name="device_details">裝置詳情</string>
     <string name="device_unpaired">此裝置已取消配對</string>
     <string name="devices">裝置</string>
-    <string name="direct_ports">麥克風和揚聲器授權適用於所有可連線的網路。\n手動連線 · 麥克風 TCP %1$d · 揚聲器 TCP %2$d</string>
+    <string name="direct_ports">手動連線 · 麥克風 TCP %1$d · 揚聲器 TCP %2$d</string>
     <string name="discovery_failed">配對裝置發現失敗：%1$d</string>
     <string name="either_required">藍牙或網路滿足其一</string>
     <string name="eligible_count">%1$d 台符合協同空間條件</string>
@@ -103,12 +101,11 @@
     <string name="last_event">最近事件 · %1$s</string>
     <string name="last_volume">最近一次音量操作</string>
     <string name="message_too_large">訊息過大</string>
-    <string name="mic_busy">內建麥克風正供另一接收裝置使用</string>
+    <string name="mic_busy">麥克風正供另一台裝置使用</string>
     <string name="mic_denied">麥克風不存在或未授權</string>
     <string name="mic_permission_denied">麥克風權限未授予，無法分享輸入。</string>
     <string name="mic_revoked">麥克風權限已撤銷，請重新開啟分享</string>
-    <string name="mic_save_failed">無法儲存麥克風授權</string>
-    <string name="mic_unavailable">內建麥克風不可用</string>
+    <string name="mic_unavailable">麥克風未連接</string>
     <string name="microphone">麥克風</string>
     <string name="microphone_error">麥克風：%1$s</string>
     <string name="microphone_sharing">麥克風分享</string>
@@ -194,11 +191,11 @@
     <string name="search_again">配對裝置已不可用，請重新查詢</string>
     <string name="searching_paired">已連線區域網路，正在查詢已配對裝置</string>
     <string name="securing_connection">配對碼已驗證，正在建立安全鏈路</string>
-    <string name="select_mic_failed">無法選擇內建麥克風</string>
+    <string name="select_mic_failed">無法選擇麥克風</string>
     <string name="service_failed">無法開啟服務：%1$s</string>
     <string name="settings">設定</string>
-    <string name="share_mic">分享內建麥克風</string>
-    <string name="sharing_builtin">正在分享內建麥克風</string>
+    <string name="share_mic">分享麥克風</string>
+    <string name="sharing_microphone">正在分享麥克風</string>
     <string name="sharing_off">分享已關閉</string>
     <string name="sharing_stopped">分享已停止</string>
     <string name="show_code">顯示本機配對碼</string>
@@ -206,7 +203,6 @@
     <string name="speaker">揚聲器</string>
     <string name="speaker_busy">另一台 Mac 正在投放</string>
     <string name="speaker_error">揚聲器：%1$s</string>
-    <string name="speaker_save_failed">無法儲存揚聲器授權</string>
     <string name="startup_failed">啟動失敗：%1$s</string>
     <string name="status_save_failed">無法儲存狀態版本</string>
     <string name="stereo_unsupported">裝置不支援 48 kHz 立體聲播放</string>
@@ -225,7 +221,7 @@
     <string name="unknown_route">目前媒體輸出路由無法確認，暫不調整音量</string>
     <string name="unpair">取消配對</string>
     <string name="unpair_name">取消與「%1$s」的配對？</string>
-    <string name="unpair_warning">將停止與這台裝置協同，並撤銷麥克風分享授權。再次連線需要重新驗證配對碼。</string>
+    <string name="unpair_warning">這台裝置將無法再使用分享的音訊和音量協同。再次配對需要新的驗證碼。</string>
     <string name="unpaired_name">已取消與「%1$s」的配對</string>
     <string name="unsupported_mic_request">不支援的麥克風請求</string>
     <string name="unsupported_speaker_request">不支援的揚聲器請求</string>
@@ -254,4 +250,7 @@
     <string name="wrong_code">驗證碼錯誤或配對訊息已遭修改</string>
     <string name="wrong_session">配對工作階段不符，請重新配對。</string>
     <string name="wrong_step">配對步驟異常，請重新配對。</string>
+    <string name="input_source">輸入來源 · %1$s</string>
+    <string name="sharing_scope">目前和以後配對的裝置都能透過附近或跨網連線使用已開啟的分享功能。</string>
+    <string name="back_mic">背面麥克風</string>
 </resources>

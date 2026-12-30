@@ -5,8 +5,8 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AudioBindingTest {
-    @Test fun supportedAudioAndLegacyGrantKeys() {
-        assertEquals(listOf("microphoneShared", "speakerShared"), audioKinds("mac").map { it.grantKey })
+    @Test fun supportedAudioKinds() {
+        assertEquals(AudioKind.entries, audioKinds("mac"))
         for (platform in listOf("android", "ipad", "windows")) {
             assertEquals(listOf(AudioKind.MICROPHONE), audioKinds(platform))
         }

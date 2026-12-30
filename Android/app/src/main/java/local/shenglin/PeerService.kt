@@ -9,6 +9,8 @@ import android.content.res.Configuration
 import android.content.res.Resources
 import local.shenglin.microphone.MicrophoneSharing
 import android.media.AudioManager
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.os.*
 import java.io.FileDescriptor
 import java.io.PrintWriter
@@ -33,6 +35,9 @@ data class ServiceUiState(
     val speakerEnabled: Boolean = false,
     val speakerStatus: String = "",
     val statusIsError: Boolean = false,
+    val inputs: Map<String, String> = emptyMap(),
+    val inputID: String = "android.builtin",
+    val needsPermission: Boolean = false,
 )
 
 class PeerService : Service() {
@@ -53,6 +58,12 @@ class PeerService : Service() {
     private var enabled = false
     private var microphoneEnabled = false
     private var speakerEnabled = false
+    private val deviceChanges = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) = inputsChanged()
+        override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) = inputsChanged()
+    }
+    private fun inputsChanged() { refreshAudio(); publish() }
+
     private var running = false
     private var foreground = false
     private var notificationText = ""
@@ -85,7 +96,7 @@ class PeerService : Service() {
         writer.println("speakerEnabled=${snapshot.speakerEnabled}")
         writer.println("transport=${transport?.diagnostics() ?: "unavailable"}")
         snapshot.peers.forEachIndexed { index, peer ->
-            writer.println("peer[$index] platform=${peer.platform} lan=${peer.lanConnected} ble=${peer.bleConnected} spaceEligible=${peer.spaceEligible} microphoneShared=${AudioKind.MICROPHONE in peer.shared}")
+            writer.println("peer[$index] platform=${peer.platform} lan=${peer.lanConnected} ble=${peer.bleConnected} spaceEligible=${peer.spaceEligible}")
         }
     }
     // A foreground service survives activity recreation. Swap only its translated
@@ -111,6 +122,7 @@ class PeerService : Service() {
         volumeStatus = volume.restoreNow()
         microphone = MicrophoneSharing(this, ::publish) { observer.sample() }
         speaker = SpeakerSharing(this, ::publish)
+        audio.registerAudioDeviceCallback(deviceChanges, handler)
         observer = RecordingObserver(audio, handler, { microphone.ownSession }) { value ->
             recording = value
             transport?.setLocalRecording(value)
@@ -145,17 +157,24 @@ class PeerService : Service() {
             "STOP_MICROPHONE" -> stopMicrophone()
             "STOP_SPEAKER" -> stopSpeaker()
             else -> {
-                val startMicrophone = intent?.action == "START_MICROPHONE"
-                val startSpeaker = intent?.action == "START_SPEAKER"
+                val restoring = intent?.action == "RESTORE"
+                val startMicrophone = intent?.action == "START_MICROPHONE" || (restoring &&
+                    preferences.getBoolean("shareAudioInput", false) &&
+                    checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED)
+                val startSpeaker = intent?.action == "START_SPEAKER" || (restoring && preferences.getBoolean("receiveAudio", false))
+                val startCoordination = if (restoring) preferences.getBoolean("enabled", false) else intent?.action == null
                 try {
                     promote(microphoneEnabled || startMicrophone, speakerEnabled || startSpeaker)
                     if (startupFailed) { stopForeground(STOP_FOREGROUND_REMOVE); foreground = false; stopSelf(); return START_NOT_STICKY }
                     if (startMicrophone) microphoneEnabled = true
-                    else if (startSpeaker) speakerEnabled = true
-                    else {
+                    if (startSpeaker) speakerEnabled = true
+                    if (startCoordination && !enabled) {
                         enabled = true; status = { getString(R.string.connecting_peers) }
-                        preferences.edit().putBoolean("enabled", true).apply()
                         transport?.setEnabled(true)
+                    }
+                    if (!restoring) {
+                        val key = if (startMicrophone) "shareAudioInput" else if (startSpeaker) "receiveAudio" else "enabled"
+                        preferences.edit().putBoolean(key, true).apply()
                     }
                     updateLifetime()
                     refreshAudio()
@@ -215,13 +234,23 @@ class PeerService : Service() {
         transport?.setEnabled(false)
         updateLifetime(); reconcile()
     }
+    fun selectMicrophone(id: String) {
+        if (id == microphone.sourceID || id !in microphone.inputs()) return
+        microphone.update(false, null, emptyList())
+        preferences.edit().putString("sharedInputUID", id).apply()
+        microphone.sourceID = id
+        inputsChanged()
+    }
+
     fun stopMicrophone() {
+        preferences.edit().putBoolean("shareAudioInput", false).apply()
         microphoneEnabled = false
         microphone.update(false, null, emptyList())
         if (enabled || speakerEnabled) promote(false, speakerEnabled)
         updateLifetime(); reconcile()
     }
     fun stopSpeaker() {
+        preferences.edit().putBoolean("receiveAudio", false).apply()
         speakerEnabled = false
         speaker.update(false, null, emptyList())
         if (enabled || microphoneEnabled) promote(microphoneEnabled, false)
@@ -258,9 +287,14 @@ class PeerService : Service() {
         publish()
     }
     private fun publish() {
+        val wantsInput = preferences.getBoolean("shareAudioInput", false)
+        val needsPermission = wantsInput && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED
         mutableState.value = ServiceUiState(enabled, recording, status(), volumeStatus.resolve(this),
             transport?.peers().orEmpty(), transport?.discovered().orEmpty(),
-            transport?.pairingSnapshot() ?: PairingState.Idle, microphoneEnabled, microphone.status, microphone.capturing, speakerEnabled, speaker.status, statusIsError)
+            transport?.pairingSnapshot() ?: PairingState.Idle, wantsInput,
+            if (needsPermission) getString(R.string.mic_permission_denied) else microphone.status,
+            microphone.capturing, preferences.getBoolean("receiveAudio", false), speaker.status, statusIsError,
+            microphone.inputs(), microphone.sourceID, needsPermission)
         val text = "$enabled|$microphoneEnabled|${microphone.status}|$speakerEnabled|${speaker.status}"
         if (foreground && text != notificationText) { notificationText = text; getSystemService(NotificationManager::class.java).notify(1, notification(microphoneEnabled, speakerEnabled)) }
     }
@@ -281,7 +315,6 @@ class PeerService : Service() {
     fun beginPairing() { requireTransport().beginPairing(); publish() }
     fun cancelPairing() { transport?.cancelPairing(); publish() }
     fun pair(id: String, code: String) { requireTransport().pair(id, code); publish() }
-    fun setShared(id: String, kind: AudioKind, shared: Boolean) { transport?.setShared(id, kind, shared) }
     fun forget(id: String) { checkNotNull(transport) { getString(R.string.connection_not_ready) }.forget(id) }
     fun refreshBluetooth() { transport?.refreshBluetooth(); publish() }
     private fun requireTransport(): PeerTransport {
@@ -292,6 +325,11 @@ class PeerService : Service() {
     override fun onDestroy() {
         preferences.unregisterOnSharedPreferenceChangeListener(languageChanged)
         microphoneEnabled = false; speakerEnabled = false
-        pause(); microphone.close(); speaker.close(); super.onDestroy()
+        getSystemService(AudioManager::class.java).unregisterAudioDeviceCallback(deviceChanges)
+        enabled = false
+        transport?.setEnabled(false)
+        updateLifetime()
+        reconcile()
+        microphone.close(); speaker.close(); super.onDestroy()
     }
 }

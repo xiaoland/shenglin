@@ -11,16 +11,14 @@
     <string name="advertise_failed">无法启动蓝牙广播</string>
     <string name="advertise_restart_failed">无法重启蓝牙广播</string>
     <string name="advertising_failed">蓝牙广播失败：%1$d</string>
-    <string name="allow_mic">允许使用内置麦克风</string>
-    <string name="allow_playback">允许投放音频</string>
     <string name="already_paired">该设备已经配对</string>
     <string name="app_name">声邻</string>
     <string name="audio_discovery_failed">%1$s发现服务失败：%2$d</string>
     <string name="audio_interrupted">%1$s连接服务中断：%2$s</string>
     <string name="audio_name_conflict">%1$s服务名称冲突</string>
     <string name="audio_service_failed">%1$s服务启动失败：%2$s</string>
-    <string name="authorize_mac">请在设备详情中授权 Mac</string>
-    <string name="authorize_receiver">请在设备详情中授权接收设备</string>
+    <string name="waiting_for_paired_mac">等待配对 Mac</string>
+    <string name="waiting_for_paired_receiver">等待配对接收设备</string>
     <string name="auto_coordination">自动协同</string>
     <string name="auto_description">开启后，与同一空间内的已配对设备协调音量。</string>
     <string name="auto_paused">自动协同已暂停</string>
@@ -70,7 +68,7 @@
     <string name="device_details">设备详情</string>
     <string name="device_unpaired">此设备已取消配对</string>
     <string name="devices">设备</string>
-    <string name="direct_ports">麦克风和扬声器授权适用于所有可达网络。\n手动连接 · 麦克风 TCP %1$d · 扬声器 TCP %2$d</string>
+    <string name="direct_ports">手动连接 · 麦克风 TCP %1$d · 扬声器 TCP %2$d</string>
     <string name="discovery_failed">配对设备发现失败：%1$d</string>
     <string name="either_required">蓝牙或网络满足其一</string>
     <string name="eligible_count">%1$d 台符合协同空间条件</string>
@@ -103,12 +101,11 @@
     <string name="last_event">最近事件 · %1$s</string>
     <string name="last_volume">最近一次音量操作</string>
     <string name="message_too_large">消息过大</string>
-    <string name="mic_busy">内置麦克风正供另一接收设备使用</string>
+    <string name="mic_busy">麦克风正供另一台设备使用</string>
     <string name="mic_denied">麦克风不存在或未授权</string>
     <string name="mic_permission_denied">麦克风权限未授予，无法共享输入。</string>
     <string name="mic_revoked">麦克风权限已撤销，请重新开启共享</string>
-    <string name="mic_save_failed">无法保存麦克风授权</string>
-    <string name="mic_unavailable">内置麦克风不可用</string>
+    <string name="mic_unavailable">麦克风未连接</string>
     <string name="microphone">麦克风</string>
     <string name="microphone_error">麦克风：%1$s</string>
     <string name="microphone_sharing">麦克风共享</string>
@@ -194,11 +191,11 @@
     <string name="search_again">配对设备已不可用，请重新查找</string>
     <string name="searching_paired">已连接局域网，正在查找已配对设备</string>
     <string name="securing_connection">配对码已验证，正在建立安全链路</string>
-    <string name="select_mic_failed">无法选择内置麦克风</string>
+    <string name="select_mic_failed">无法选择麦克风</string>
     <string name="service_failed">无法开启服务：%1$s</string>
     <string name="settings">设置</string>
-    <string name="share_mic">共享内置麦克风</string>
-    <string name="sharing_builtin">正在共享内置麦克风</string>
+    <string name="share_mic">共享麦克风</string>
+    <string name="sharing_microphone">正在共享麦克风</string>
     <string name="sharing_off">共享已关闭</string>
     <string name="sharing_stopped">共享已停止</string>
     <string name="show_code">显示本机配对码</string>
@@ -206,7 +203,6 @@
     <string name="speaker">扬声器</string>
     <string name="speaker_busy">另一台 Mac 正在投放</string>
     <string name="speaker_error">扬声器：%1$s</string>
-    <string name="speaker_save_failed">无法保存扬声器授权</string>
     <string name="startup_failed">启动失败：%1$s</string>
     <string name="status_save_failed">无法保存状态版本</string>
     <string name="stereo_unsupported">设备不支持 48 kHz 立体声播放</string>
@@ -225,7 +221,7 @@
     <string name="unknown_route">当前媒体输出路由无法确认，暂不调整音量</string>
     <string name="unpair">取消配对</string>
     <string name="unpair_name">取消与「%1$s」的配对？</string>
-    <string name="unpair_warning">将停止与这台设备协同，并撤销麦克风共享授权。再次连接需要重新验证配对码。</string>
+    <string name="unpair_warning">这台设备将不能再使用共享音频和音量协同。再次配对需要新的验证码。</string>
     <string name="unpaired_name">已取消与“%1$s”的配对</string>
     <string name="unsupported_mic_request">不支持的麦克风请求</string>
     <string name="unsupported_speaker_request">不支持的扬声器请求</string>
@@ -254,4 +250,7 @@
     <string name="wrong_code">验证码错误或配对消息已被修改</string>
     <string name="wrong_session">配对会话不匹配，请重新配对。</string>
     <string name="wrong_step">配对步骤异常，请重新配对。</string>
+    <string name="input_source">输入来源 · %1$s</string>
+    <string name="sharing_scope">当前和以后配对的设备都能通过附近或跨网连接使用已开启的共享功能。</string>
+    <string name="back_mic">背面麦克风</string>
 </resources>

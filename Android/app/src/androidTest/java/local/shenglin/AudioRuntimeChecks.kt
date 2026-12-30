@@ -39,6 +39,8 @@ object AudioRuntimeChecks {
     @JvmStatic fun run(test: Instrumentation, result: Bundle, speaker: Boolean) {
         val context = test.targetContext
         val preferences = context.getSharedPreferences("preferences", Context.MODE_PRIVATE)
+        check(!preferences.getBoolean("shareAudioInput", false) && !preferences.getBoolean("receiveAudio", false))
+        check(preferences.getString("sharedInputUID", "android.builtin") == "android.builtin")
         val wasEnabled = preferences.getBoolean("enabled", false)
         preferences.edit().putBoolean("enabled", false).commit()
         val key = randomBytes(32u)
@@ -48,8 +50,7 @@ object AudioRuntimeChecks {
         val root = saved?.let { JSONObject(String(it, Charsets.UTF_8)) } ?: JSONObject()
         val peers = root.optJSONArray("peers") ?: JSONArray().also { root.put("peers", it) }
         peers.put(JSONObject().put("id", id).put("key", Base64.getEncoder().encodeToString(key)).put("role", "responder")
-            .put("name", "音频验收客户端").put("platform", "mac").put("pending", false)
-            .put("microphoneShared", !speaker).put("speakerShared", speaker))
+            .put("name", "音频验收客户端").put("platform", "mac").put("pending", false))
         store.write(root.toString().toByteArray(Charsets.UTF_8))
         var service: PeerService? = null
         val bound = CountDownLatch(1)
@@ -82,12 +83,12 @@ object AudioRuntimeChecks {
             }
             Client(direct, key).use { mic ->
                 mic.stream(); mic.packets(12)
-                test.runOnMainSync { service!!.setShared(id, AudioKind.MICROPHONE, false) }
+                test.runOnMainSync { service!!.stopMicrophone() }
                 await { !state().microphoneCapturing }
                 check(runCatching { mic.packets(50) }.exceptionOrNull() is java.io.IOException)
             }
             checkClosed(direct)
-            test.runOnMainSync { service!!.setShared(id, AudioKind.MICROPHONE, true) }
+            test.runOnMainSync { context.startForegroundService(Intent(context, PeerService::class.java).setAction("START_MICROPHONE")) }
             result.putString("direct", "麦克风直连、无采集探测及撤销功能授权通过，继续检查局域网。")
             val nsd = context.getSystemService(NsdManager::class.java)
             val endpoint = resolve(nsd, "${serviceName(key)}-responder")
@@ -114,10 +115,11 @@ object AudioRuntimeChecks {
             test.runOnMainSync { service!!.pause() }
             check(state().microphoneEnabled && !state().enabled)
             client.packets(20)
-            test.runOnMainSync { service!!.setShared(id, AudioKind.MICROPHONE, false) }
+            test.runOnMainSync { service!!.stopMicrophone() }
             await { !state().microphoneCapturing }
             client.close(); client = null
-            test.runOnMainSync { service!!.setShared(id, AudioKind.MICROPHONE, true) }
+            test.startActivitySync(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            test.runOnMainSync { context.startForegroundService(Intent(context, PeerService::class.java).setAction("START_MICROPHONE")) }
             val restored = resolve(nsd, "${serviceName(key)}-responder")
             client = Client(restored, key).also { it.stream(); it.packets(20) }
             test.runOnMainSync { service!!.stopMicrophone() }
@@ -159,12 +161,12 @@ object AudioRuntimeChecks {
             client.startPlayback()
             client.playPackets(12)
             await { mediaPlayers() > baseline }
-            test.runOnMainSync { service.setShared(id, AudioKind.SPEAKER, false) }
+            test.runOnMainSync { service.stopSpeaker() }
             await { mediaPlayers() == baseline }
             check(runCatching { client.playPackets(4) }.exceptionOrNull() is java.io.IOException)
         }
         checkClosed(direct)
-        test.runOnMainSync { service.setShared(id, AudioKind.SPEAKER, true) }
+        test.runOnMainSync { context.startForegroundService(Intent(context, PeerService::class.java).setAction("START_SPEAKER")) }
         result.putString("direct", "扬声器直连、无播放探测及撤销功能授权通过，继续检查局域网。")
         val nsd = context.getSystemService(NsdManager::class.java)
         val name = "${serviceName(key)}-responder"
@@ -178,11 +180,11 @@ object AudioRuntimeChecks {
                 busy.request(JSONObject().put("operation", "play"))
                 check(busy.json().getString("error") == context.getString(R.string.speaker_busy))
             }
-            test.runOnMainSync { service.setShared(id, AudioKind.SPEAKER, false) }
-            await { mediaPlayers() == baseline && service.state.value.speakerStatus == context.getString(R.string.authorize_mac) }
+            test.runOnMainSync { service.stopSpeaker() }
+            await { mediaPlayers() == baseline && !service.state.value.speakerEnabled }
             check(runCatching { client.playPackets(4) }.exceptionOrNull() is java.io.IOException)
         }
-        test.runOnMainSync { service.setShared(id, AudioKind.SPEAKER, true) }
+        test.runOnMainSync { context.startForegroundService(Intent(context, PeerService::class.java).setAction("START_SPEAKER")) }
         endpoint = resolve(nsd, name, "_shenglin-spk._tcp.")
         Client(endpoint, key, "speaker").use { client ->
             client.startPlayback()

@@ -2,8 +2,6 @@ package local.shenglin
 
 import local.shenglin.transport.PeerTransport.Peer
 import local.shenglin.transport.PairingState
-import local.shenglin.transport.AudioKind
-import local.shenglin.transport.audioKinds
 import android.Manifest
 import android.content.*
 import android.content.pm.PackageManager
@@ -59,7 +57,6 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         bindService(Intent(this, PeerService::class.java), connection, BIND_AUTO_CREATE)
-        if (getSharedPreferences("preferences", MODE_PRIVATE).getBoolean("enabled", false)) startForegroundService(Intent(this, PeerService::class.java))
         setContent {
             MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xFF065E6E), secondary = Color(0xFF47676C), tertiary = Color(0xFF535F7D))) {
                 val current = service
@@ -72,6 +69,16 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+    override fun onStart() {
+        super.onStart()
+        // A microphone foreground service must be started while the activity is visible.
+        val saved = getSharedPreferences("preferences", MODE_PRIVATE)
+        if (saved.getBoolean("enabled", false) || saved.getBoolean("receiveAudio", false) ||
+            saved.getBoolean("shareAudioInput", false) && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            startForegroundService(Intent(this, PeerService::class.java).setAction("RESTORE"))
+        }
+    }
+
     private fun toggleEnabled(enabled: Boolean) {
         if (enabled) {
             if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
@@ -156,6 +163,7 @@ class MainActivity : ComponentActivity() {
                             Text(state.volumeStatus)
                         } }
                     }
+                    item { Text(context.getString(R.string.sharing_scope), style = MaterialTheme.typography.bodySmall) }
                     item {
                         Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -163,7 +171,25 @@ class MainActivity : ComponentActivity() {
                                 Switch(state.microphoneEnabled, onCheckedChange = microphone, enabled = service != null,
                                     modifier = Modifier.semantics { contentDescription = context.getString(R.string.share_mic) })
                             }
+                            if (state.inputs.size > 1 || state.inputID != "android.builtin") {
+                                var expanded by remember { mutableStateOf(false) }
+                                Box {
+                                    TextButton(onClick = { expanded = true }) {
+                                        Text(context.getString(R.string.input_source, state.inputs[state.inputID] ?: context.getString(R.string.mic_unavailable)))
+                                        Icon(Icons.Outlined.ArrowDropDown, null)
+                                    }
+                                    DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+                                        state.inputs.forEach { (id, name) ->
+                                            DropdownMenuItem(text = { Text(name) }, onClick = {
+                                                expanded = false
+                                                service?.selectMicrophone(id)
+                                            })
+                                        }
+                                    }
+                                }
+                            }
                             Text(state.microphoneStatus)
+                            if (state.needsPermission) TextButton(onClick = { microphone(true) }) { Text(context.getString(R.string.permissions)) }
                         } }
                     }
                     item {
@@ -202,13 +228,6 @@ class MainActivity : ComponentActivity() {
                     else {
                         item { Text(peer.name, style = MaterialTheme.typography.headlineSmall); Text(context.platform(peer.platform)) }
                         item { InfoCard(context.getString(R.string.connection), context.connectionText(peer)); Text(if (peer.spaceEligible) context.getString(R.string.proximity_ready) else context.getString(R.string.proximity_pending), style = MaterialTheme.typography.bodyMedium) }
-                        items(audioKinds(peer.platform)) { kind ->
-                            val label = context.getString(if (kind == AudioKind.MICROPHONE) R.string.allow_mic else R.string.allow_playback)
-                            ListItem(headlineContent = { Text(label) }, trailingContent = {
-                                Switch(kind in peer.shared, onCheckedChange = { act { service?.setShared(peer.id, kind, it) } },
-                                    enabled = !peer.pending, modifier = Modifier.semantics { contentDescription = label })
-                            })
-                        }
                         peer.directAudioPort?.let { port ->
                             item {
                                 Text(context.getString(R.string.direct_ports, port, port + 1),
