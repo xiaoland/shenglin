@@ -41,10 +41,10 @@ def main():
     initial = json.loads(win('& $exe status'))
     assert initial['runtime']['running'] and initial['runtime']['current'], 'Windows 服务必须正常运行'
     assert not initial['runtime']['microphoneStreams'], '请先停止所有远端输入客户端'
-    assert any(p['id'] == peer and source in p['sources'] for p in initial['peers']), '请先向 Mac 授权输入'
+    assert initial['microphoneEnabled'] and source in initial['sharedSources'] and any(p['id'] == peer for p in initial['peers']), '请先共享输入并完成配对'
     state = next(item for item in mac('control', 'status')['status']['sources'] if item['selector'] == selector)
     assert not state['muted'] and not state['microphoneInUse'], '测试输入必须空闲且未静音'
-    grant = f'{quote(peer)} {quote(source)}'
+    grant = quote(source)
     binary = output / 'Probe'
     subprocess.run(['xcrun', 'clang++', '-std=c++17', '-O2', str(ROOT / 'experiments/VirtualMicrophoneProbe.cpp'),
         '-framework', 'CoreAudio', '-framework', 'CoreFoundation', '-framework', 'AudioUnit', '-o', str(binary)], check=True)

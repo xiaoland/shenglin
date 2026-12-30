@@ -94,7 +94,7 @@ macro_rules! tr {
     (frame_too_long) => { localized!("Status frame too long", "状态帧过长", "狀態幀過長") };
     (gain_range) => { localized!("Gain must be between 0 and 0.5", "增益必须在0至0.5之间", "增益必須在0至0.5之間") };
     (gain_usage) => { localized!("Usage: gain <0..0.5>", "用法：gain <0..0.5>", "用法：gain <0..0.5>") };
-    (help, $($arg:expr),+) => { localized!("Shenglin for Windows {}\nserve | pair [device-name code] | discover | status | sources | networks\nshare|unshare <peer ID> <input ID> | remove <peer ID> | enabled on|off | scope lan|wifi | gain <0..0.5> | name <name>\nmicrophone sources <peer ID> | mount <peer ID> <input ID> | unmount\nspeaker on|off | speaker allow|deny <Mac peer ID>\nprobe <input ID> <seconds> | version\nlanguage [system|en|zh-Hans|zh-Hant]\nOptions: --data <private data directory> --bind <local physical adapter IPv4>", "声邻 Windows {}\nserve | pair [设备名称 验证码] | discover | status | sources | networks\nshare|unshare <peer ID> <输入 ID> | remove <peer ID> | enabled on|off | scope lan|wifi | gain <0..0.5> | name <名称>\nmicrophone sources <peer ID> | mount <peer ID> <input ID> | unmount\nspeaker on|off | speaker allow|deny <Mac peer ID>\nprobe <输入 ID> <秒数> | version\nlanguage [system|en|zh-Hans|zh-Hant]\n选项：--data <私有数据目录> --bind <本机物理网络 IPv4>", "聲鄰 Windows {}\nserve | pair [裝置名稱 驗證碼] | discover | status | sources | networks\nshare|unshare <peer ID> <輸入 ID> | remove <peer ID> | enabled on|off | scope lan|wifi | gain <0..0.5> | name <名稱>\nmicrophone sources <peer ID> | mount <peer ID> <input ID> | unmount\nspeaker on|off | speaker allow|deny <Mac peer ID>\nprobe <輸入 ID> <秒數> | version\nlanguage [system|en|zh-Hans|zh-Hant]\n選項：--data <私有資料目錄> --bind <本機實體網路 IPv4>", $($arg),+) };
+    (help, $($arg:expr),+) => { localized!("Shenglin for Windows {}\nserve | pair [device-name code] | discover | status | sources | networks\nshare|unshare <input ID> | remove <peer ID> | enabled on|off | scope lan|wifi | gain <0..0.5> | name <name>\nmicrophone on|off | microphone sources <peer ID> | mount <peer ID> <input ID> | unmount\nspeaker on|off\nprobe <input ID> <seconds> | version\nlanguage [system|en|zh-Hans|zh-Hant]\nOptions: --data <private data directory> --bind <local physical adapter IPv4>", "声邻 Windows {}\nserve | pair [设备名称 验证码] | discover | status | sources | networks\nshare|unshare <输入 ID> | remove <peer ID> | enabled on|off | scope lan|wifi | gain <0..0.5> | name <名称>\nmicrophone on|off | microphone sources <peer ID> | mount <peer ID> <input ID> | unmount\nspeaker on|off\nprobe <输入 ID> <秒数> | version\nlanguage [system|en|zh-Hans|zh-Hant]\n选项：--data <私有数据目录> --bind <本机物理网络 IPv4>", "聲鄰 Windows {}\nserve | pair [裝置名稱 驗證碼] | discover | status | sources | networks\nshare|unshare <輸入 ID> | remove <peer ID> | enabled on|off | scope lan|wifi | gain <0..0.5> | name <名稱>\nmicrophone on|off | microphone sources <peer ID> | mount <peer ID> <input ID> | unmount\nspeaker on|off\nprobe <輸入 ID> <秒數> | version\nlanguage [system|en|zh-Hans|zh-Hant]\n選項：--data <私有資料目錄> --bind <本機實體網路 IPv4>", $($arg),+) };
     (inactive_pairing) => { localized!("Pairing inactive", "配对未激活", "配對未啟用") };
     (incomplete_authentication) => { localized!("Authentication incomplete", "认证未完成", "認證未完成") };
     (input_offline) => { localized!("Microphone peer offline or sharing disabled", "麦克风来源设备离线或未共享", "麥克風來源裝置離線或未共享") };
@@ -143,15 +143,14 @@ macro_rules! tr {
     (secure_directory, $($arg:expr),+) => { localized!("Could not secure the data directory. Use an administrator terminal: {}", "无法保护数据目录；请使用管理员终端：{}", "無法保護資料目錄；請使用管理員終端：{}", $($arg),+) };
     (sequence_exhausted) => { localized!("Sequence numbers exhausted", "序号耗尽", "序號耗盡") };
     (service_error, $($arg:expr),+) => { localized!("{} service failed: {}", "{}服务失败：{}", "{}服務失敗：{}", $($arg),+) };
-    (share_usage) => { localized!("Usage: share|unshare <peer ID> <input ID>", "用法：share|unshare <peer ID> <输入 ID>", "用法：share|unshare <peer ID> <輸入 ID>") };
+    (share_usage) => { localized!("Usage: share|unshare <input ID>", "用法：share|unshare <输入 ID>", "用法：share|unshare <輸入 ID>") };
     (sharing_updated) => { localized!("Sharing permissions updated", "共享授权已更新", "分享授權已更新") };
     (speaker) => { localized!("Speaker", "扬声器", "揚聲器") };
     (speaker_busy) => { localized!("Another Mac is streaming audio", "另一台 Mac 正在投放", "另一台 Mac 正在投放") };
     (speaker_disabled) => { localized!("Speaker reception disabled", "扬声器接收已关闭", "揚聲器接收已關閉") };
     (speaker_enabled) => { localized!("Speaker reception enabled", "扬声器接收已开启", "揚聲器接收已開啟") };
     (speaker_operation) => { localized!("Unsupported speaker operation", "不支持的扬声器操作", "不支援的揚聲器操作") };
-    (speaker_updated) => { localized!("Speaker access updated", "扬声器授权已更新", "揚聲器授權已更新") };
-    (speaker_usage) => { localized!("Usage: speaker on|off or speaker allow|deny <Mac peer ID>", "用法：speaker on|off 或 speaker allow|deny <Mac peer ID>", "用法：speaker on|off 或 speaker allow|deny <Mac peer ID>") };
+    (speaker_usage) => { localized!("Usage: speaker on|off", "用法：speaker on|off", "用法：speaker on|off") };
     (status_signature) => { localized!("Invalid status signature or lease", "状态签名或租约无效", "狀態簽署或租約無效") };
     (stopping) => { localized!("Stopping", "正在停止", "正在停止") };
     (streaming) => { localized!("This input is already streaming to that peer", "此输入已在向该 peer 传输", "此輸入已在向該 peer 傳輸") };

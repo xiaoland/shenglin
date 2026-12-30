@@ -73,6 +73,16 @@ fn run() -> Result<()> {
         }
         "status" => print_status(&store)?,
         "microphone" => {
+            if args.len() == 2 && matches!(args[1].as_str(), "on" | "off") {
+                return store.change(|config| {
+                    ensure!(
+                        args[1] == "off" || !config.shared_sources.is_empty(),
+                        tr!(share_usage)
+                    );
+                    config.microphone_enabled = args[1] == "on";
+                    Ok(())
+                });
+            }
             if args.len() == 2 && args[1] == "unmount" {
                 return store.change(|config| {
                     config.mount = None;
@@ -121,22 +131,23 @@ fn run() -> Result<()> {
         }
         "speaker" => set_speaker(&store, &args[1..])?,
         "share" | "unshare" => {
-            ensure!(args.len() == 3, tr!(share_usage));
+            ensure!(args.len() == 2, tr!(share_usage));
             if command == "share" {
                 ensure!(
-                    audio::sources()?.iter().any(|source| source.id == args[2]),
+                    audio::sources()?.iter().any(|source| source.id == args[1]),
                     tr!(input_missing)
                 );
             }
             store.change(|config| {
-                let peer = config
-                    .peers
-                    .iter_mut()
-                    .find(|peer| peer.id() == args[1] && peer.pending_until.is_none())
-                    .ok_or_else(|| anyhow::anyhow!(tr!(no_active_peer)))?;
-                peer.sources.retain(|source| source != &args[2]);
+                config.shared_sources.retain(|source| source != &args[1]);
                 if command == "share" {
-                    peer.sources.push(args[2].clone());
+                    if !config.microphone_enabled {
+                        config.shared_sources.clear();
+                    }
+                    config.shared_sources.push(args[1].clone());
+                    config.microphone_enabled = true;
+                } else if config.shared_sources.is_empty() {
+                    config.microphone_enabled = false;
                 }
                 Ok(())
             })?;
@@ -259,22 +270,6 @@ fn set_speaker(store: &Store, args: &[String]) -> Result<()> {
                 }
             );
         }
-        Some(action @ ("allow" | "deny")) if args.len() == 2 => {
-            store.change(|config| {
-                let peer = config
-                    .peers
-                    .iter_mut()
-                    .find(|peer| {
-                        peer.id() == args[1]
-                            && peer.platform == "mac"
-                            && peer.pending_until.is_none()
-                    })
-                    .ok_or_else(|| anyhow::anyhow!(tr!(no_active_mac)))?;
-                peer.speaker_shared = action == "allow";
-                Ok(())
-            })?;
-            println!("{}", tr!(speaker_updated));
-        }
         _ => bail!(tr!(speaker_usage)),
     }
     Ok(())
@@ -298,8 +293,8 @@ fn print_status(store: &Store) -> Result<()> {
     );
     println!(
         "{}",
-        json!({"version":env!("CARGO_PKG_VERSION"),"name":c.name,"enabled":c.enabled,"gain":c.gain,"networkScope":c.network_scope,"microphoneMount":c.mount,"speakerEnabled":c.speaker_enabled,
-        "peers":c.peers.iter().map(|p|json!({"id":p.id(),"name":p.name,"platform":p.platform,"pending":p.pending_until.is_some(),"sources":p.sources,"speakerShared":p.speaker_granted(),"directAudioPort":p.direct_audio_port})).collect::<Vec<_>>(),"runtime":runtime})
+        json!({"version":env!("CARGO_PKG_VERSION"),"name":c.name,"enabled":c.enabled,"gain":c.gain,"networkScope":c.network_scope,"microphoneMount":c.mount,"speakerEnabled":c.speaker_enabled,"sharedSources":c.shared_sources,"microphoneEnabled":c.microphone_enabled,
+        "peers":c.peers.iter().map(|p|json!({"id":p.id(),"name":p.name,"platform":p.platform,"pending":p.pending_until.is_some(),"directAudioPort":p.direct_audio_port})).collect::<Vec<_>>(),"runtime":runtime})
     );
     Ok(())
 }
@@ -588,8 +583,7 @@ mod tests {
             platform: "mac".into(),
             role: "initiator".into(),
             pending_until: None,
-            sources: vec![],
-            speaker_shared: false,
+            legacy_sources: vec![],
             direct_audio_port: None,
         };
         let mut config = store::Config::default();
@@ -642,8 +636,7 @@ mod tests {
             platform: "mac".into(),
             role: "initiator".into(),
             pending_until: None,
-            sources: vec![],
-            speaker_shared: false,
+            legacy_sources: vec![],
             direct_audio_port: None,
         };
         let ledger = DemandLedger::new();

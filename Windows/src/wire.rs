@@ -160,8 +160,7 @@ pub fn pair_server(d: &ServiceDaemon, ip: Ipv4Addr, name: &str) -> Result<Peer> 
                             platform: responder.peer_platform().unwrap(),
                             role: "responder".into(),
                             pending_until: Some(now() + 300),
-                            sources: vec![],
-                            speaker_shared: false,
+                            legacy_sources: vec![],
                             direct_audio_port: None,
                         };
                         writeln!(s, "{}", encode_pairing(finish))?;
@@ -212,8 +211,7 @@ pub fn pair_client(ip: Ipv4Addr, addr: SocketAddr, name: &str, code: &str) -> Re
         platform: p.peer_platform().unwrap(),
         role: "initiator".into(),
         pending_until: Some(now() + 300),
-        sources: vec![],
-        speaker_shared: false,
+        legacy_sources: vec![],
         direct_audio_port: None,
     })
 }
@@ -292,8 +290,7 @@ mod tests {
                 platform: "mac".into(),
                 role: "responder".into(),
                 pending_until: None,
-                sources: vec![],
-                speaker_shared: false,
+                legacy_sources: vec![],
                 direct_audio_port: None,
             };
             assert!(

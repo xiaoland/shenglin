@@ -19,10 +19,8 @@ pub struct Peer {
     pub platform: String,
     pub role: String,
     pub pending_until: Option<i64>,
-    #[serde(default)]
-    pub sources: Vec<String>,
-    #[serde(default)]
-    pub speaker_shared: bool,
+    #[serde(default, rename = "sources", skip_serializing)]
+    pub legacy_sources: Vec<String>,
     #[serde(default)]
     pub direct_audio_port: Option<u16>,
 }
@@ -32,9 +30,6 @@ impl Peer {
     }
     fn confirmed_mac(&self) -> bool {
         self.pending_until.is_none() && self.platform == "mac"
-    }
-    pub fn speaker_granted(&self) -> bool {
-        self.speaker_shared && self.confirmed_mac()
     }
     pub fn remote_role(&self) -> &str {
         if self.role == "initiator" {
@@ -51,21 +46,42 @@ pub struct Config {
     pub enabled: bool,
     pub gain: f32,
     pub network_scope: String,
-    #[serde(default)]
+    // The old speakerEnabled flag required additional per-peer grants.
+    // Never interpret it as consent to share with every pairing.
+    #[serde(default, rename = "receiveAudio")]
     pub speaker_enabled: bool,
+    #[serde(default)]
+    pub shared_sources: Vec<String>,
+    #[serde(default)]
+    pub microphone_enabled: bool,
     #[serde(default)]
     pub mount: Option<crate::microphone::Mount>,
     pub peers: Vec<Peer>,
 }
 impl Config {
+    fn restore_inputs(&mut self) {
+        // Keep the previous input selection without granting any new pairing access.
+        for peer in &mut self.peers {
+            for id in std::mem::take(&mut peer.legacy_sources) {
+                if peer.pending_until.is_none() && !self.shared_sources.contains(&id) {
+                    self.shared_sources.push(id);
+                }
+            }
+        }
+    }
+
     pub fn allows_coordination(&self, wifi: bool) -> bool {
         self.enabled && (self.network_scope == "lan" || wifi)
     }
 
     pub fn allows_audio(&self, peer: &Peer, kind: AudioKind) -> bool {
         match kind {
-            AudioKind::Microphone => peer.pending_until.is_none() && !peer.sources.is_empty(),
-            AudioKind::Speaker => self.speaker_enabled && peer.speaker_granted(),
+            AudioKind::Microphone => {
+                self.microphone_enabled
+                    && peer.pending_until.is_none()
+                    && !self.shared_sources.is_empty()
+            }
+            AudioKind::Speaker => self.speaker_enabled && peer.confirmed_mac(),
         }
     }
 
@@ -102,6 +118,8 @@ impl Default for Config {
             gain: 0.2,
             network_scope: "lan".into(),
             speaker_enabled: false,
+            shared_sources: vec![],
+            microphone_enabled: false,
             mount: None,
             peers: vec![],
         }
@@ -169,6 +187,7 @@ impl Store {
         let now = crate::wire::now();
         c.peers
             .retain(|p| p.pending_until.is_none_or(|deadline| deadline > now));
+        c.restore_inputs();
         c.assign_audio_ports()?;
         Ok(c)
     }
@@ -270,6 +289,21 @@ fn private_acl(path: &Path) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn old_profile_cannot_grant_access_to_all_devices() {
+        let mut old = serde_json::to_value(Config::default()).unwrap();
+        old.as_object_mut().unwrap().remove("receiveAudio");
+        old["speakerEnabled"] = true.into();
+        old["peers"] = serde_json::json!([{"key":vec![3;32],"name":"Mac","platform":"mac",
+            "role":"initiator","speakerShared":true,"sources":["usb"]}]);
+        let mut saved: Config = serde_json::from_value(old).unwrap();
+        saved.restore_inputs();
+        assert!(!saved.speaker_enabled && !saved.microphone_enabled);
+        assert_eq!(saved.shared_sources, ["usb"]);
+        assert!(!saved.allows_audio(&saved.peers[0], AudioKind::Microphone));
+        assert_eq!(saved.peers.len(), 1);
+    }
+
+    #[test]
     fn audio_ports_follow_confirmed_macs_and_preserve_grants() {
         let first: Peer = serde_json::from_value(serde_json::json!({
             "key": vec![1; 32], "name": "Mac", "platform": "mac", "role": "initiator"
@@ -285,15 +319,22 @@ mod tests {
         config.assign_audio_ports().unwrap();
         assert_eq!(config.peers[0].direct_audio_port, Some(42470));
         assert_eq!(config.peers[1].direct_audio_port, None);
-        assert!(config.peers[0].sources.is_empty() && !config.peers[0].speaker_granted());
+        assert!(!config.allows_audio(&first, AudioKind::Microphone));
+        config.shared_sources.push("usb".into());
+        config.microphone_enabled = true;
+        config.speaker_enabled = true;
+        for kind in [AudioKind::Microphone, AudioKind::Speaker] {
+            assert!(config.allows_audio(&first, kind));
+            assert!(!config.allows_audio(&second, kind));
+        }
         config.peers[1].pending_until = None;
-        config.peers[1].speaker_shared = true;
         config.assign_audio_ports().unwrap();
         assert_eq!(config.peers[1].direct_audio_port, Some(42472));
         config.peers.remove(0);
         config.assign_audio_ports().unwrap();
         assert_eq!(config.peers[0].direct_audio_port, Some(42472));
-        assert!(config.peers[0].speaker_granted());
+        assert!(config.allows_audio(&config.peers[0], AudioKind::Speaker));
+        assert!(config.allows_audio(&config.peers[0], AudioKind::Microphone));
         config.peers[0].platform = "android".into();
         config.assign_audio_ports().unwrap();
         assert_eq!(config.peers[0].direct_audio_port, None);
