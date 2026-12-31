@@ -1,10 +1,10 @@
 # 声邻 Windows
 
-当前开发版，适用于 x64 Windows 10/11。无需 Rust 或编译工具；通过命令行配对、授权麦克风，用 NSSM 管理后台服务。当前可把 Windows 麦克风挂载到 Mac，下方的反向挂载需要开发版和独立驱动。
+`0.2.1-beta.6`，适用于 x64 Windows 10/11。无需 Rust 或编译工具；通过命令行配对、授权麦克风，用 NSSM 管理后台服务。当前可把 Windows 麦克风挂载到 Mac，下方的反向挂载需要独立的测试驱动。
 
 ## 将 Mac 麦克风挂载到 Windows（开发版）
 
-beta.5 已包含接收服务与命令行，发布包不含驱动或测试证书。此功能仅供开发测试。两端都要更新，Windows 需另装[声邻虚拟麦克风驱动](https://github.com/xiaoland/shenglin/blob/v0.2.1-beta.5/Windows/Driver/README.md)，并以 LocalSystem 运行声邻服务。目前一台 Windows 只挂载一个输入，使用局域网自动发现。
+beta.6 已包含接收服务与命令行，发布包不含驱动或测试证书。此功能仅供开发测试。两端都要更新，Windows 需另装[声邻虚拟麦克风驱动](https://github.com/xiaoland/shenglin/blob/v0.2.1-beta.6/Windows/Driver/README.md)，并以 LocalSystem 运行声邻服务。目前一台 Windows 只挂载一个输入，使用局域网自动发现。
 
 1. 在 Mac 声邻的「设置… → 音频设备」开启「共享麦克风」。默认共享全部可用输入，也可以展开列表自行勾选。命令行可用 `shenglin microphone inputs` 查看输入，执行 `shenglin microphone share all` 或 `shenglin microphone share <输入 ID> [更多输入 ID]`。开启后，现有和以后配对的设备都能使用。
 2. 在 Windows 管理员终端运行 `shenglin.exe status`，取得对应的 Mac peer ID。运行 `shenglin.exe microphone sources <peer ID>`，再运行 `shenglin.exe microphone mount <peer ID> <输入 ID>`。更换麦克风后需重新挂载。
@@ -54,7 +54,7 @@ $nssm = "$env:ProgramFiles\Shenglin\nssm.exe"
 
 服务运行并完成双向认证后，peer 的 `pending` 应为 `false`。也可先运行 `pair --bind 192.168.1.20` 在 Windows 显示验证码，再从 Mac 输入。`microphone on` 开启共享，默认包括当前和以后接入的全部麦克风。`share <输入 ID>` 切换到指定输入并开启共享，重复执行可添加其他输入。`share all` 恢复全部麦克风。现有和以后配对的设备都能使用。
 
-Mac 需要本版 App 和已安装的声邻虚拟麦克风驱动。在“设置… → 专用麦克风”点击“挂载远端麦克风…”，选择 Windows，读取已授权输入并挂载；录音应用选择新增的“声邻 · …”输入。只有录音应用使用该输入时才会采集；静音或停止使用会释放 Windows 上游。断线时 Mac 输入静音，连接恢复后自动重新认证。
+Mac 需要本版 App 和已安装的声邻虚拟麦克风驱动。声邻会自动挂载 Windows 共享的输入；录音应用选择新增的“声邻 · …”输入。只有录音应用使用该输入时才会采集；静音或停止使用会释放 Windows 上游。断线时 Mac 输入静音，连接恢复后自动重新认证。
 
 `& $shenglin microphone off` 暂停所有输入，`& $shenglin microphone on` 恢复全部已选输入。`& $shenglin unshare '输入 ID'` 从当前列表移除单个输入。取消最后一个勾选后，列表保持为空，开关不变。`status` 中 `shareAllInputs` 为真表示随设备插拔更新，否则只共享 `sharedSources` 指定的输入。`& $shenglin remove 'peer ID'` 取消配对。
 
