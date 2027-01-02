@@ -121,6 +121,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
     internal enum class Service(val type: String) { PAIR("_shenglin-pair4._tcp."), STATE("_shenglin._tcp.") }
     private val searches = mutableMapOf<Service, Discovery>()
     internal val pairDiscovery: NsdManager.DiscoveryListener? get() = searches[Service.PAIR]
+    internal fun stateRegistration(id: String) = peers[id]?.link?.registration as? NsdManager.RegistrationListener
     internal val stateDiscovery: NsdManager.DiscoveryListener? get() = searches[Service.STATE]
     private val advertised = mutableMapOf<String, NsdServiceInfo>()
     private var activeResolve: ResolveRequest? = null
@@ -401,6 +402,7 @@ class PeerTransport(private val context: Context, private val listener: Listener
                 .put("localPairRole", peer.localRole)
                 .put("expectedRemoteRole", remoteRole(peer.localRole))
                 .put("bleCentral", BleProtocol.central(peer.platform, peer.localRole))
+                .put("lanNameConflict", peer.link?.nameConflict == true)
                 .put("lanAuthenticated", peer.online != null)
                 .put("wifiAuthenticated", peer.online?.wifi == true)
                 .put("bleAuthenticated", peer.ble)
@@ -993,9 +995,12 @@ class PeerTransport(private val context: Context, private val listener: Listener
     // Only the main thread changes phases. Workers post results with the original socket.
     private inner class StateLink(val peer: PeerRecord, val path: Lan, val address: InetAddress) {
         val stateServiceName = serviceName(peer.key)
+        var nameConflict = false
+            private set
         private val writer = Executors.newSingleThreadExecutor { task -> Thread(task, "shenglin-peer-writer").apply { isDaemon = true } }
         private var server: ServerSocket? = null
-        private var registration: Closeable? = null
+        var registration: Closeable? = null
+            private set
         private var phase: LinkPhase = LinkPhase.Waiting
         val online get() = phase as? LinkPhase.Online
 
@@ -1039,10 +1044,19 @@ class PeerTransport(private val context: Context, private val listener: Listener
             listener.reuseAddress = true
             listener.bind(java.net.InetSocketAddress(address, 0))
             fun advertiseState() {
-                registration = nsd.advertise(stateServiceName, Service.STATE.type, listener.localPort) { code ->
-                    postStatus(context.getString(R.string.lan_register_failed, code), isError = true)
+                fun retryRegistration(delayMs: Long) {
                     registration?.close()
-                    main.postDelayed({ if (peer.link === this) advertiseState() }, 2000)
+                    registration = null
+                    main.postDelayed({ if (peer.link === this) advertiseState() }, delayMs)
+                }
+                // Paired browsers look up the exact key-derived name. NSD can report
+                // success with a renamed instance after a transient network conflict.
+                registration = nsd.advertise(stateServiceName, Service.STATE.type, listener.localPort, registered = { actual ->
+                    nameConflict = actual != stateServiceName
+                    if (nameConflict) retryRegistration(5000)
+                }) { code ->
+                    postStatus(context.getString(R.string.lan_register_failed, code), isError = true)
+                    retryRegistration(2000)
                 }
             }
             advertiseState()

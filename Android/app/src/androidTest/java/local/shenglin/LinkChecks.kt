@@ -7,6 +7,7 @@ import android.net.nsd.NsdManager
 import android.os.SystemClock
 import local.shenglin.transport.PairingState
 import local.shenglin.transport.PeerTransport
+import uniffi.shenglin_core.serviceName
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.FutureTask
@@ -129,6 +130,28 @@ internal fun Instrumentation.checkLinks(audioOnly: Boolean) {
         await("drain") { !b.peers().single().lanConnected && JSONObject(b.diagnostics()).getInt("activeLeaseCount") == 0 }
         main { a.setEnabled(true); a.start() }
         await("reconnect") { a.ready() && b.ready() }
+        // Either advertiser can win a real name conflict. Deliver the OS rename
+        // directly to B's live registration, then require real NSD rediscovery.
+        val oldRegistration = main {
+            val registration = checkNotNull(b.stateRegistration(b.peers().single().id))
+            val renamed = NsdServiceInfo().apply {
+                serviceName = serviceName(b.audioPeers().single().key) + " (2)"
+                serviceType = PeerTransport.Service.STATE.type
+            }
+            registration.onServiceRegistered(renamed)
+            a.stop()
+            registration
+        }
+        await("withdraw renamed service") {
+            b.stateRegistration(b.peers().single().id) == null &&
+                JSONObject(b.diagnostics()).getJSONArray("peers").getJSONObject(0).getBoolean("lanNameConflict")
+        }
+        main { a.start() }
+        await("recover exact state name") {
+            a.ready() && b.ready() && b.stateRegistration(b.peers().single().id) !== oldRegistration &&
+                !JSONObject(b.diagnostics()).getJSONArray("peers").getJSONObject(0).getBoolean("lanNameConflict")
+        }
+        await("demand after conflict") { JSONObject(b.diagnostics()).getInt("activeLeaseCount") == 1 }
         // Restart the advertising side without waiting for its old writer to drain.
         main {
             b.stop()
