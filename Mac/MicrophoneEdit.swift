@@ -36,16 +36,21 @@ extension MicrophoneStore {
 
     var hasRoomForMicrophones: Bool { devices.count < Self.maxDevices }
 
+    private func canMount(_ source: RemoteMicrophoneSource) -> Bool {
+        hasRoomForMicrophones && removedRemoteInputs?.contains(source) != true &&
+            !devices.contains(where: { $0.remoteSource == source })
+    }
+
     static func mountDiscovered(peerID: String, microphones: [PeerMicrophone]) throws {
+        let current = try load()
+        guard microphones.contains(where: { current.canMount(.init(peerID: peerID, sourceID: $0.id)) }) else { return }
         // Recheck the pairing after the network round trip. Merge with the latest
         // edits under the same lock used by manual mount and removal.
         let peer = try peer(peerID)
         try update { settings in
             for microphone in microphones {
                 let source = RemoteMicrophoneSource(peerID: peerID, sourceID: microphone.id)
-                guard settings.removedRemoteInputs?.contains(source) != true,
-                      !settings.devices.contains(where: { $0.remoteSource == source }) else { continue }
-                guard settings.devices.count < Self.maxDevices else { break }
+                guard settings.canMount(source) else { continue }
                 let device = try remoteDevice(peerID: peerID, name: peer.name, microphone: microphone)
                 settings.devices.append(device)
             }

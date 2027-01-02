@@ -85,7 +85,7 @@ private struct SettingsSidebar: NSViewRepresentable {
 
 struct SettingsPanel: View {
     @ObservedObject var model: AppModel
-    @Bindable private var language = LanguageSettings.shared
+    @Environment(\.locale) private var locale
     @State var page = SettingsPage.coordination
     @State private var showingAppPicker = false
     @State private var addingMicrophone = false
@@ -96,7 +96,6 @@ struct SettingsPanel: View {
     var body: some View {
         HStack(spacing: 0) {
             SettingsSidebar(selection: $page)
-                .id(language.selection)
                 .padding(.horizontal, 5).padding(.top, 14)
                 .frame(maxHeight: .infinity, alignment: .top)
                 .frame(width: 186)
@@ -117,6 +116,7 @@ struct SettingsPanel: View {
                 }.formStyle(.grouped).id(page)
             }
         }
+        .id(locale)
         .onChange(of: page) { _, _ in model.cancelShortcutRecording() }
         .onDisappear { model.cancelShortcutRecording() }
         .sheet(isPresented: $showingRemoteMicrophone) { RemoteMicrophonePanel(model: model) }
@@ -279,7 +279,8 @@ struct SettingsPanel: View {
         Section {
             LabeledContent(L("Language")) {
                 NativePicker(label: L("Language"), options: AppLanguage.allCases,
-                             selection: $language.selection, title: { $0.title })
+                             selection: Binding(get: { LanguageSettings.shared.selection },
+                                                set: { LanguageSettings.shared.selection = $0 }), title: { $0.title })
             }
             SwitchRow(L("Open Shenglin at login"), isOn: Binding(
                 get: { model.loginEnabled }, set: { model.updateLoginItem($0) }))

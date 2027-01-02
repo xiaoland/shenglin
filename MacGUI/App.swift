@@ -46,11 +46,13 @@ import UniformTypeIdentifiers
 // Each AppKit host has its own SwiftUI root. Observe the setting inside the
 // view hierarchy so native titles also update when a different window changes it.
 struct InterfaceLanguage: ViewModifier {
+    var resetContent = true
     var didChange: () -> Void = {}
 
     func body(content: Content) -> some View {
         let language = LanguageSettings.shared.selection
-        content.environment(\.locale, language.locale)
+        content.id(resetContent ? language : .system)
+            .environment(\.locale, language.locale)
             .onChange(of: language) { _, _ in didChange() }
     }
 }
@@ -72,7 +74,7 @@ struct InterfaceLanguage: ViewModifier {
         Settings {
             SettingsPanel(model: delegate.model)
                 .frame(width: 724, height: 590)
-                .modifier(InterfaceLanguage())
+                .modifier(InterfaceLanguage(resetContent: false))
                 .onAppear { delegate.model.refreshSources() }
         }
 

@@ -48,7 +48,7 @@ public enum AppLanguage: String, CaseIterable {
     }
 }
 
-// Track reads inside L(), including computed view labels. Keep the actual value in
+// Keep the actual value in
 // UserDefaults so background callbacks can read it without a second mutable cache.
 @Observable public final class LanguageSettings {
     #if SWIFT_PACKAGE
@@ -59,10 +59,24 @@ public enum AppLanguage: String, CaseIterable {
     private let defaults: UserDefaults
     init(defaults: UserDefaults) { self.defaults = defaults }
 
+    private var storedLanguage: AppLanguage {
+        defaults.string(forKey: "interfaceLanguage").flatMap(AppLanguage.init(rawValue:)) ?? .system
+    }
+
+    // On Mac the SwiftUI hosts observe selection once. Tracking every L() in
+    // frequently rebuilt rows leaves observers attached until the language changes.
+    fileprivate var displayLanguage: AppLanguage {
+        #if os(macOS)
+        storedLanguage
+        #else
+        selection
+        #endif
+    }
+
     public var selection: AppLanguage {
         get {
             access(keyPath: \.selection)
-            return defaults.string(forKey: "interfaceLanguage").flatMap(AppLanguage.init(rawValue:)) ?? .system
+            return storedLanguage
         }
         set {
             withMutation(keyPath: \.selection) {
@@ -75,7 +89,7 @@ public enum AppLanguage: String, CaseIterable {
 /// English is the lookup key and fallback. Only the table provides format strings.
 /// Each %@ receives a string so names, codes and ports retain their original spelling.
 public func L(_ english: String, _ arguments: Any...) -> String {
-    LanguageSettings.shared.selection.string(english, arguments: arguments.map { String(describing: $0) })
+    LanguageSettings.shared.displayLanguage.string(english, arguments: arguments.map { String(describing: $0) })
 }
 
 /// Live status can outlast a language change. Keep its arguments until display.
@@ -88,5 +102,5 @@ struct LocalizedStatus: Equatable, CustomStringConvertible {
         self.arguments = arguments.map { String(describing: $0) }
     }
 
-    var description: String { LanguageSettings.shared.selection.string(english, arguments: arguments) }
+    var description: String { LanguageSettings.shared.displayLanguage.string(english, arguments: arguments) }
 }

@@ -22,7 +22,9 @@ struct PairedPeer {
 }
 enum PairingStore {
     static var saved = [PairedPeer()]
-    static func peers() throws -> [PairedPeer] { saved }
+    static let peersChanged = Notification.Name(UUID().uuidString)
+    static var reads = 0
+    static func peers() throws -> [PairedPeer] { reads += 1; return saved }
 }
 enum PeerAudioKind {
     case microphone
@@ -62,10 +64,17 @@ var failSave = false
 source += (root / 'Mac/RemoteMicrophoneDiscovery.swift').read_text()
 source += (root / 'Mac/MicrophoneEdit.swift').read_text() + r'''
 extension RemoteMicrophoneDiscovery {
-    nonisolated static func check(_ services: [String: NWEndpoint]) async {
+    func changed() { invalidatePeers() }
+    func check(_ services: [String: NWEndpoint]) async {
         await discover(services)
     }
 }
+// Exercise the same invalidation as a cross-process pairing change.
+@MainActor func updatePeers(_ peers: [PairedPeer]) {
+    PairingStore.saved = peers
+    discovery.changed()
+}
+let discovery = RemoteMicrophoneDiscovery()
 func rejected(_ selector: String, _ edit: MicrophoneStore.Edit) throws {
     let before = try MicrophoneStore.load()
     do { try MicrophoneStore.apply(edit, to: selector); fatalError("accepted \(edit)") } catch {}
@@ -84,23 +93,29 @@ try MicrophoneStore.apply(.addDefault(name: "C"), to: local)
 let peerID = MicrophoneProtocol.peerID(PairedPeer())
 let beforeDiscovery = try MicrophoneStore.load()
 precondition(beforeDiscovery.hasRoomForMicrophones)
-await RemoteMicrophoneDiscovery.check([:])
+await discovery.check([:])
 let denied = try MicrophoneStore.load()
 precondition(denied == beforeDiscovery && MicrophoneProtocol.queries == 1)
 MicrophoneProtocol.authorized = true
-PairingStore.saved = [PairedPeer(effectiveAudioAddress: nil)]
+updatePeers([PairedPeer(effectiveAudioAddress: nil)])
 let lan = NWEndpoint.service(name: "paired-mic", type: MicrophoneProtocol.service, domain: "local.", interface: nil)
-await RemoteMicrophoneDiscovery.check(["other": lan])
+await discovery.check(["other": lan])
 precondition(MicrophoneProtocol.queries == 1)
-await RemoteMicrophoneDiscovery.check(["paired-mic": lan])
+await discovery.check(["paired-mic": lan])
 precondition(MicrophoneProtocol.queries == 2)
 let lanMic = try MicrophoneStore.load().devices.first { $0.remoteSource != nil }!
 try MicrophoneStore.update { $0 = beforeDiscovery }
-PairingStore.saved = [PairedPeer()]
-await RemoteMicrophoneDiscovery.check([:])
-await RemoteMicrophoneDiscovery.check([:])
+updatePeers([PairedPeer()])
+await discovery.check([:])
+let readsAfterMount = PairingStore.reads
+await discovery.check([:])
 // A phone may expose another input after the first successful mount.
 precondition(MicrophoneProtocol.queries == 4)
+precondition(PairingStore.reads == readsAfterMount, "unchanged discovery must not read the Keychain")
+updatePeers([])
+await discovery.check([:])
+precondition(MicrophoneProtocol.queries == 4 && PairingStore.reads == readsAfterMount + 1)
+updatePeers([PairedPeer()])
 try MicrophoneStore.mountDiscovered(peerID: peerID, microphones: [phone, phone])
 let discovered = try MicrophoneStore.load()
 precondition(discovered.devices.count == 2 && discovered.devices.contains(lanMic))

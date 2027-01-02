@@ -50,6 +50,13 @@ final class AudioForensics {
         let minute: Int?  // Only manifests are outside the rolling history.
         let name: String
         var path: String { minute == nil ? "\(folder)/manifest.json" : "\(folder)/rolling/\(name)" }
+        static func event(folder: String, minute: Int) -> Self {
+            Self(folder: folder, minute: minute, name: "\(minute)-0-events.jsonl")
+        }
+        var eventSlot: Int? {
+            guard let minute, name == Self.event(folder: folder, minute: minute).name else { return nil }
+            return minute % 60
+        }
         var audio: Bool { name.hasSuffix(".bin") }
         var hour: Int? { minute.map { $0 / 60 } }
     }
@@ -58,6 +65,9 @@ final class AudioForensics {
     // a separate dictionary for every file in a long, mostly idle recording history.
     private final class Inventory {
         private var sizes = [Int?: [Recording: Int64]]()
+        // Idle history is one event log per minute per device. Store just its byte
+        // count, reconstructing the canonical name only when pruning. -1 means absent.
+        private var events = [Int: [String: [Int64]]]()
         private var hours = IndexSet()
         private var audio = [Recording: Date]()
         private(set) var bytes: Int64 = 0
@@ -77,15 +87,29 @@ final class AudioForensics {
             return result
         }
 
-        func size(_ file: Recording) -> Int64? { sizes[file.hour]?[file] }
+        func size(_ file: Recording) -> Int64? {
+            if let hour = file.hour, let slot = file.eventSlot {
+                guard let size = events[hour]?[file.folder]?[slot], size >= 0 else { return nil }
+                return size
+            }
+            return sizes[file.hour]?[file]
+        }
 
         func update(_ file: Recording, _ entry: Entry?) {
             let previous = size(file)
             bytes += (entry?.bytes ?? 0) - (previous ?? 0)
-            sizes[file.hour, default: [:]][file] = entry?.bytes
+            if let hour = file.hour, let slot = file.eventSlot {
+                events[hour, default: [:]][file.folder, default: Array(repeating: -1, count: 60)][slot] = entry?.bytes ?? -1
+                if entry == nil, events[hour]?[file.folder]?.allSatisfy({ $0 < 0 }) == true {
+                    events[hour]?[file.folder] = nil
+                    if events[hour]?.isEmpty == true { events[hour] = nil }
+                }
+            } else {
+                sizes[file.hour, default: [:]][file] = entry?.bytes
+            }
             guard let hour = file.hour else { return }
             if file.audio { audio[file] = entry.flatMap { $0.bytes > 0 ? $0.modified : nil } }
-            if sizes[hour]?.isEmpty == true {
+            if events[hour] == nil && sizes[hour]?.isEmpty != false {
                 sizes[hour] = nil
                 hours.remove(hour)
             } else if previous == nil {
@@ -96,8 +120,14 @@ final class AudioForensics {
         func oldest(before now: Int, limit: Int) -> [Recording] {
             var batch = [Recording]()
             for hour in hours {
-                guard hour <= now / 60, let files = sizes[hour] else { break }
-                let closed = files.keys.filter { ($0.minute ?? now) < now }.sorted {
+                guard hour <= now / 60 else { break }
+                var files = Array((sizes[hour] ?? [:]).keys)
+                for (folder, slots) in events[hour] ?? [:] {
+                    for slot in slots.indices where slots[slot] >= 0 {
+                        files.append(.event(folder: folder, minute: hour * 60 + slot))
+                    }
+                }
+                let closed = files.filter { ($0.minute ?? now) < now }.sorted {
                     $0.minute == $1.minute ? $0.path < $1.path : ($0.minute ?? now) < ($1.minute ?? now)
                 }
                 batch.append(contentsOf: closed.prefix(limit - batch.count))
