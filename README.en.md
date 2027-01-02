@@ -1,45 +1,66 @@
 <p align="center"><img src="Design/AppIcon.svg" alt="Shenglin" width="88" height="88"></p>
 <h1 align="center">Shenglin 声邻</h1>
-<p align="center"><strong>Start recording on your Mac. Music on your phone turns down, then comes back when you stop.</strong></p>
 <p align="center"><a href="https://github.com/xiaoland/shenglin/releases">Download the beta</a> · <a href="https://github.com/xiaoland/shenglin/commits/main/">Recent changes</a> · <a href="README.md">简体中文</a></p>
 
-Shenglin pairs macOS, Android, iPadOS and Windows devices directly over a local network. The apps support English, Simplified Chinese and Traditional Chinese.
+Shenglin lets you control volume and share microphones and speakers across macOS, Windows, Android and iPadOS.
 
-- **Cross-device audio ducking.** Lower the volume of nearby devices during voice typing or calls. On a Mac, keep the call audible while turning down other apps. The browser extension adds per-tab controls.
-- **Use your phone as a microphone.** Share a mic from Android, iPad or Windows and select it as a virtual microphone in a Mac meeting or recording app. Capture starts on demand.
-- **Use a tablet as a wireless speaker.** Stream Mac audio to an iPad, Android device or Windows PC by selecting it in macOS sound output settings.
+If you listen to music on your phone while working on your Mac, Shenglin can turn the music down when you start dictating and restore the volume when you finish. This is called *audio ducking*.
 
-## Download and install
+You can also record on your Mac using your phone’s microphone, or play audio from your Mac through your iPad’s speakers.
 
-Open **Assets** on the [Releases page](https://github.com/xiaoland/shenglin/releases). Each beta package is listed in `SHA256SUMS.txt`.
+## Installation
 
-| Platform | Package | Before you install |
+Shenglin is in beta. Open **Assets** on the [Releases page](https://github.com/xiaoland/shenglin/releases) to find the installers and their SHA-256 checksums in `SHA256SUMS.txt`.
+
+| System | Package | Installation notes |
 | --- | --- | --- |
-| macOS 14+, Apple Silicon | DMG | Drag Shenglin to Applications. Apple may block this development-signed, unnotarized build. Remote speakers require macOS 14.2+. |
-| Android 8+, ARM64 or ARMv7 | APK | The release build cannot replace a debug build. Uninstalling removes pairings. |
-| iPadOS 17+ | Unsigned IPA | Sign and renew it yourself, for example with AltStore Classic. Recording detection and volume control rely on private APIs that may change. |
-| Windows 10/11, x64 | ZIP | Unsigned CLI. Install NSSM and run the bundled service installer as administrator. Using a remote mic on Windows requires a separate experimental driver. |
+| macOS 14 or later (Apple Silicon) | DMG | Drag Shenglin to Applications. macOS may block the app because it has a development signature and hasn’t been notarized. |
+| Android 8 or later (ARM64 or ARMv7) | APK | The release build can’t replace a debug build. Uninstalling the debug build removes your pairings. |
+| iPadOS 17 or later | Unsigned IPA | Sign the app yourself, for example with AltStore Classic. Free Apple accounts require periodic renewal of the app signature. |
+| Windows 10 or 11 (x64) | ZIP | The unsigned command-line app uses NSSM to run as a service. Using a remote microphone on Windows requires a separate experimental driver. |
 
-## Try audio ducking
+The iPad app uses private APIs to detect recording and adjust volume. An iPadOS update could affect either feature.
 
-1. Connect your Mac and Android phone to the same Wi-Fi network. On Android, enable **Auto Coordination**, open **Devices → Add Device** and display the six-digit code.
-2. On your Mac, choose **Add Device**, select your phone and enter the code. Check that both devices show a connection.
-3. Play music on your phone. Set Shenglin’s media volume limit below the current volume. Start recording on the Mac, then stop. The music should get quieter and return to its previous volume.
+If you upgrade from a version with per-device permissions such as 0.2.1 beta.5 to [beta.6](https://github.com/xiaoland/shenglin/releases/tag/v0.2.1-beta.6), Shenglin keeps your pairings but turns off microphone and speaker sharing. Turn each feature back on as needed.
 
-Microphone sharing is optional. If your Mac uses Ethernet, choose the LAN option instead of Wi-Fi on both devices.
+## Lower the volume on your phone when your Mac starts recording
 
-## Share a microphone or speaker
+You can pair devices directly over your local network. You don’t need to share your microphone for volume control.
 
-Install or update the bundled driver in Shenglin’s audio device settings on your Mac. Enable sharing on the device providing the mic or speaker. On iPad, start microphone sharing in the foreground. An iPad cannot play remote audio and capture microphone input at the same time.
+1. Connect your Mac and Android phone to the same Wi-Fi network and open Shenglin on both.
+2. On your phone, turn on **Auto Coordination**. Open **Devices → Add Device** and choose to display a pairing code.
+3. On your Mac, click **Add Device**, select your phone and enter the six-digit code. Check that both devices show a connection.
 
-**Check your paired devices first.** Each sharing switch grants access to all current and future paired devices that can reach you over LAN, VPN or the internet. By default, microphone sharing includes newly connected mics too. Select individual inputs to limit access. Pausing audio ducking leaves sharing enabled.
+Play music on your phone and start recording on your Mac. If the music is louder than the media volume limit you set in Shenglin, the volume will drop to that limit. Stop recording and the original volume should return.
 
-Upgrading from per-device permissions to [0.2.1 beta.6](https://github.com/xiaoland/shenglin/releases/tag/v0.2.1-beta.6) keeps pairings and turns both switches off. Re-enable only the features you need.
+If you don’t hear a difference, check the limit in Shenglin on your phone. For example, if the volume and the limit are both at 20%, try lowering the limit to 10%. If your Mac uses Ethernet, select LAN on both devices.
 
-## Help and development
+### Using Shenglin on a Mac alone
 
-[Report an issue](https://github.com/xiaoland/shenglin/issues) with both device models, OS and app versions, connection type and steps to reproduce. Remove pairing codes and private addresses before posting.
+On macOS 14.2 or later, Shenglin can lower the volume of other apps during a call while keeping the call at its original volume. If you use the same browser for calls and music, the browser extension lets you specify which tabs to turn down.
 
-Detailed docs in Chinese include the [installation guide](manuals/安装与分发.md), [Windows setup](Windows/README.md), [user guide](manuals/使用指南.md), [known limitations](manuals/行为与限制.md), [device tests](docs/validation.md) and [build instructions](manuals/开发与诊断.md).
+## Using another device’s microphone or speakers on your Mac
+
+Pair your Mac with an Android device, iPad or Windows PC. In Shenglin on the Mac, open the audio device settings and install or update the included driver.
+
+**Review your paired devices before sharing.** All paired devices, including ones you add later, can use the microphone or speakers you share. They can also connect over a VPN or the internet if the network allows it. Pausing automatic volume control leaves sharing on.
+
+### Record with your phone’s microphone
+
+Turn on **Share microphone** on your phone and grant microphone access. By default, Shenglin shares all microphones, including any you connect later. You can select individual microphones instead.
+
+On your Mac, choose the virtual microphone listed under your phone’s name in the recording app. Your phone starts recording only when the app uses that microphone.
+
+### Play Mac audio through your iPad
+
+On your iPad, turn on **Use as Remote Speaker**. On your Mac, go to **System Settings → Sound → Output** and select the Shenglin device named after your iPad. This requires macOS 14.2 or later.
+
+To use the iPad’s microphone, stop remote playback first. Keep Shenglin open in the foreground on your iPad until recording starts.
+
+## Documentation and support
+
+Shenglin supports English, Simplified Chinese and Traditional Chinese. The [installation guide](manuals/安装与分发.md), [Windows instructions](Windows/README.md), [user guide](manuals/使用指南.md), [known limitations](manuals/行为与限制.md), [device test results](docs/validation.md) and [build instructions](manuals/开发与诊断.md) are in Chinese.
+
+When [reporting an issue](https://github.com/xiaoland/shenglin/issues), describe what you tried, what you expected and what happened. Include the device models, OS versions, Shenglin versions and connection type. Remove pairing codes and private network addresses before posting.
 
 [MIT license](LICENSE) · [Third-party licenses](third_party)
