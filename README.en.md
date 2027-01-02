@@ -21,7 +21,7 @@ Shenglin is in beta. Open **Assets** on the [Releases page](https://github.com/x
 
 The iPad app uses private APIs to detect recording and adjust volume. An iPadOS update could affect either feature.
 
-If you upgrade from a version with per-device permissions such as 0.2.1 beta.5 to [beta.6](https://github.com/xiaoland/shenglin/releases/tag/v0.2.1-beta.6), Shenglin keeps your pairings but turns off microphone and speaker sharing. Turn each feature back on as needed.
+If you upgrade from a version with per-device permissions such as 0.2.1 beta.5 to [beta.7](https://github.com/xiaoland/shenglin/releases/tag/v0.2.1-beta.7), Shenglin keeps your pairings but turns off microphone and speaker sharing. Turn each feature back on as needed.
 
 ## Lower the volume on your phone when your Mac starts recording
 

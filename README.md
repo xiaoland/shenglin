@@ -26,7 +26,7 @@
 
 iPad 版依赖系统私有接口来检测录音和调节音量。升级 iPadOS 后，这两项功能可能会受到影响。
 
-如果你之前用的是 0.2.1 beta.5 等需要逐台设备授权的版本，升级到 [beta.6](https://github.com/xiaoland/shenglin/releases/tag/v0.2.1-beta.6) 后，配对记录会保留。麦克风和扬声器共享需要重新开启。
+如果你之前用的是 0.2.1 beta.5 等需要逐台设备授权的版本，升级到 [beta.7](https://github.com/xiaoland/shenglin/releases/tag/v0.2.1-beta.7) 后，配对记录会保留。麦克风和扬声器共享需要重新开启。
 
 ## 让手机在电脑录音时自动调低音量
 
